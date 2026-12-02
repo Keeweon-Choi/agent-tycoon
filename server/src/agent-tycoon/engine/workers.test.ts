@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import type { EngineAction, EngineActionKind } from '../../../../core/src/messages.js';
 import { transcriptPath } from '../providers/claudeProvider.js';
 import type { AgentEntry, World } from '../providers/types.js';
@@ -712,6 +713,24 @@ describe('D3b: promoting a Worker to its project’s Lead', () => {
     expect(fs.existsSync(cfgFile(r.home, 'lead-history.json'))).toBe(false);
   });
 
+  // T-216: the Lead swap's `swapping` is never set without `running` (engine.run adds both before
+  // its first await; rename and the queue's own holders too), so a wake meets the busy refusal.
+  it('T-216: a wake while a promote holds a resting Lead is refused as busy', async () => {
+    const r = leadAndWorkers({ timing: { ...FAST, adoptMs: 200 } });
+    const e = r.boot();
+    await r.act(e, 'start', 'alpha');
+    const sid = r.agent(e, 'alpha').sessionId!;
+    fs.writeFileSync(path.join(r.home, '.claude', 'daemon.log'), `[2026-12-03T01:05:10Z] bg retire ${sid.slice(0, 8)}: idle-prompt, idle 8h\n`);
+    killFakeSessions(r.home);
+    await vi.waitFor(() => {
+      e.refresh();
+      expect(r.events.some((x) => x.type === 'orch_exit' && x.name === 'alpha')).toBe(true); // the look is over
+    }, WAIT);
+    const promoting = r.act(e, 'promote', 'alpha-a');
+    expect(await e.wake('alpha')).toEqual({ ok: false, error: koText('project_busy', { name: 'alpha' }) });
+    await promoting; // its own result is the promote's tests' business
+  });
+
   it('a message to the project after the swap reaches the new Lead, to the Worker’s name the old Lead', async () => {
     const r = seated();
     const e = r.boot();
@@ -817,7 +836,7 @@ describe('D3b: after the swap', () => {
         const t = await demoted(mode);
         if (path_ === 'wake') {
           retire(t);
-          expect(await t.e.wake('alpha-a')).toBe(mode === 'failed'); // stop: off, nothing to wake
+          expect((await t.e.wake('alpha-a')).ok).toBe(mode === 'failed'); // stop: off, nothing to wake
         } else if (path_ === 'revive') await t.e.revive();
         else await watch(t.e);
         if (mode === 'stop') noStart(t); // the user turned it off: none of them starts it
@@ -925,7 +944,7 @@ describe('D3b: after the swap', () => {
       ['promote', 'alpha-a', {}],
     ] as const)
       expect(await r.act(e, action, name, fields)).toMatchObject({ ok: false, error: SWAP_UNFINISHED });
-    expect(await e.wake('alpha')).toBe(false);
+    expect(await e.wake('alpha')).toEqual({ ok: false, error: SWAP_UNFINISHED });
     expect(e.state().warnings?.join(' ')).toContain('Lead 교체가 끝나지 않았어요(lead-swap.json)');
     expect(engineCalls(r.home).slice(t.calls).filter((c) => c.argv[0] === '--bg')).toEqual([]);
 

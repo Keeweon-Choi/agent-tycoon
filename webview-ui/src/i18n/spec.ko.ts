@@ -271,9 +271,6 @@ export const specKo = {
   'game.why.taskCommits': '{task}가 커밋 {count}개를 보고함 · 아직 직접 못 봄',
   'game.why.jobDeploy': 'exit 0 이지만 배포 확인 없음',
   'game.ov.reportedOnly': '{axis} 보고만',
-  'game.ov.waiting': '나를 기다림',
-  'game.ov.specReqs': '명세 요구사항',
-  'game.ov.doneWeek': '지난 7일 +{count}',
   'game.ov.assignee': '담당',
   'game.ov.linkedBar': '작업 연결 {count} / {total}',
   // GAME-UI-1 G2: 이번 주 수락 (agents 08), a quest card's requirement (cockpit 09)

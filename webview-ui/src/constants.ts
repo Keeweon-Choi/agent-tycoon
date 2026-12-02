@@ -2015,6 +2015,15 @@ export const TIMELINE_CARD_POINT_AT = 0.45;
 export const TIMELINE_LINK_TEXT_DY = TIMELINE_BAR_PX + 8;
 /** Room kept under the rows for the picked run's card. */
 export const TIMELINE_CARD_ROOM_PX = 190;
+/** T-228: one host day (ms); the 7일 and 30일 periods are this many host days, today included. */
+export const TIMELINE_DAY_MS = 24 * 60 * 60_000;
+export const TIMELINE_PERIOD_DAYS = { week: 7, month: 30 } as const;
+/** T-228: the hours marked once above a period's day strips (a strip is one host day, 0 to 24). */
+export const TIMELINE_DAY_MARK_HOURS = [0, 12, 24] as const;
+/** T-228: a period's records are asked for again at most this often while its view is on screen. */
+export const TIMELINE_HISTORY_REFRESH_MS = 60_000;
+/** T-228: a past day's chart, wider than its panel (a phone), opens with its first run this far right of the row heads. */
+export const TIMELINE_DAY_VIEW_PAD_PX = 24;
 
 // ── T-207: the 현황판's 실행 tab, second version (panels/RunsPanel.tsx) ──
 /** A tqdm bar that has not changed for this long is drawn quiet (a tqdm refresh is well under a second). */

@@ -57,6 +57,7 @@ import { threadLoadResult } from './messenger/roomThreadLoad.js';
 import { sideConnectionLost, sideHandleMessage, sideModelsCame } from './messenger/sideQuestionStore.js';
 import { wakeHandleMessage, wakeSettled } from './messenger/wake.js';
 import { agtyNoticeEvent, agtyNoticeReplay, agtyPreviewOpen, agtyPushState } from './notify/notices.js';
+import { runHistoryCame } from './panels/runHistory.js';
 import { partiesHandleMessage } from './party/parties.js';
 import { repoHandleMessage } from './repo/repoStore.js';
 import { askedByWorker, newlyInReview, reviewHandleMessage } from './repo/reviewStore.js';
@@ -391,6 +392,9 @@ export function agtyHandleMessage(msg: ServerMessage): void {
     case 'slashCommandsList':
       sideModelsCame(msg.models); // T-115: the side question's picker lists what the CLI lists
       messengerHandleMessage(msg);
+      return;
+    case 'runHistoryResult':
+      runHistoryCame(msg); // T-228: the 타임라인's 7일 / 30일 keep their own records
       return;
     case 'chatWakeResult':
       wakeHandleMessage(msg); // T-210: the messenger's 깨우기

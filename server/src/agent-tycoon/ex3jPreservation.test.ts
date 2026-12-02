@@ -331,7 +331,7 @@ describe('EX-3j: today’s DMs, rooms, mentions, history, queue, pins and tokens
     }
     // What a D2 office showed for these stores (derived from the fixture, not from this code).
     expect(before.view.contacts.map((c) => [c.name, c.preview])).toEqual([
-      ['alpha', '테스트 돌리는 중'],
+      ['alpha', '끝나면 이것도'], // T-227: the boss's message still waiting (time 8) is newer than its reply (5)
       ['beta', '리뷰 남겼어요'], // the room turn after it stays out of the DM (T-0119)
     ]);
     expect(before.view.rooms.map((r) => [r.name, r.members])).toEqual([

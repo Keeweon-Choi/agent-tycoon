@@ -46,9 +46,10 @@ export function wakeSend(send: (msg: { type: 'chatWake'; requestId: string; name
 }
 
 /** Its answer: a refusal or failure says why where engine errors show; a success keeps 깨우는 중…
- *  until the engine's state says it is up, so the button never flashes back or invites a second tap. */
+ *  until the engine's state says it is up, so the button never flashes back or invites a second tap.
+ *  "Already awake" is the tap's wish come true (another device's wake got there first): no error either. */
 export function wakeHandleMessage(msg: ChatWakeResult): void {
-  if (waking[msg.name] !== msg.requestId || msg.ok) return;
+  if (waking[msg.name] !== msg.requestId || msg.ok || msg.errorCode === 'wake_awake') return;
   wakeSettled(msg.name);
   engineErrorToast(msg.name, serverText(msg));
 }

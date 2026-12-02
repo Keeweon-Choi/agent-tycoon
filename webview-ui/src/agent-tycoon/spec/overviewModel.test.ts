@@ -5,7 +5,7 @@ import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
 import { SPEC_OVERVIEW_DONE_WINDOW_MS, SPEC_OVERVIEW_VIEWED } from '../../constants.js';
-import { parseViewed, pushViewed, questLights, showText, taskCounts, weekView } from './overviewModel.js';
+import { openIssues, parseViewed, pushViewed, questLights, showText, taskCounts, weekView } from './overviewModel.js';
 
 const NOW = Date.parse('2026-11-03T12:00:00Z');
 const task = (status: string, updatedAt = '2026-11-03T10:00:00Z', project = 'alpha') => ({ project, status: status as 'done', updatedAt });
@@ -15,6 +15,19 @@ describe('SPT-P3-OVERVIEW model', () => {
     const old = new Date(NOW - SPEC_OVERVIEW_DONE_WINDOW_MS - 1).toISOString();
     const c = taskCounts([task('todo'), task('doing'), task('doing'), task('review'), task('blocked'), task('done'), task('done', old), task('proposed'), task('doing', undefined, 'beta')], 'alpha', NOW);
     expect(c).toEqual({ todo: 1, doing: 2, review: 1, blocked: 1, done: 2, doneWeek: 1 });
+  });
+
+  it('T-213 openIssues: the open count, each status in board order, a press only where the board draws a column', () => {
+    const o = openIssues({ todo: 3, doing: 2, review: 0, blocked: 1 });
+    expect(o.open).toBe(6);
+    expect(o.parts).toEqual([
+      { status: 'todo', count: 3, target: 'status:todo' },
+      { status: 'doing', count: 2, target: 'status:doing' },
+      { status: 'review', count: 0, target: null },
+      { status: 'blocked', count: 1, target: 'status:blocked' },
+    ]);
+    expect(openIssues({ todo: 0, doing: 0, review: 0, blocked: 0 })).toEqual({ open: 0, parts: expect.arrayContaining([expect.objectContaining({ target: null })]) });
+    expect(openIssues({ todo: 0, doing: 0, review: 0, blocked: 0 }).parts.every((p) => p.target === null)).toBe(true);
   });
 
   it('recently viewed requirements: newest first, once, at most SPEC_OVERVIEW_VIEWED; a bad stored value is an empty list', () => {

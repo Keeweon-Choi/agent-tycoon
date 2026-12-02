@@ -18,6 +18,9 @@ import {
   TIMELINE_CARD_POINT_AT,
   TIMELINE_CARD_ROOM_PX,
   TIMELINE_CARD_SHARE,
+  TIMELINE_DAY_MARK_HOURS,
+  TIMELINE_DAY_MS,
+  TIMELINE_DAY_VIEW_PAD_PX,
   TIMELINE_HIT_PX,
   TIMELINE_LABEL_LANES,
   TIMELINE_LABEL_PX,
@@ -35,6 +38,7 @@ import {
 } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import type { ToolActivity } from '../../office/types.js';
+import { transport } from '../../transport/index.js';
 import { useEngineStore } from '../engineStore.js';
 import { timeAgo } from '../format.js';
 import { type IconName, PixelIcon } from '../game/parts.js';
@@ -48,35 +52,71 @@ import { Face } from './Dashboard.js';
 import { approvals, questionAsks } from './dashboardModel.js';
 import { codexKind, codexStatus, jobStatus, spanText } from './jobs.js';
 import { OwnerToDo } from './OwnerToDo.js';
+import { askRunHistoryAgain, type SendRunHistory, useRunHistory } from './runHistory.js';
 import { useNarrow, useRunsScope } from './runsFilter.js';
 import { RunsProjectSelect } from './RunsPanel.js';
 import {
   clockText,
+  type DayRow,
+  dayRows,
+  dayText,
+  dayWindow,
+  hostMidnight,
   inWindow,
+  isPeriod,
+  isRun,
+  periodCount,
+  periodDays,
+  periodSay,
   type Placed,
   type PlacedRow,
   placeRuns,
   tickLabels,
   ticks,
+  TIMELINE_SPANS,
   type TimelineLink,
   timelineLinks,
   type TimelineRow,
   type TimelineRun,
   timelineRuns,
   type TimelineSpan,
+  timeOn,
+  type TimeWindow,
   timeWindow,
   xOf,
 } from './timeline.js';
 
 const pct = (x: number) => `${(x * 100).toFixed(3)}%`;
+const NO_RUNS: TimelineRun[] = [];
+const sendRunHistory: SendRunHistory = (msg) => transport.send(msg);
 
-function useTicking(): number {
+/** The clock, read again every TIMELINE_TICK_MS while `on` (a past day's chart has nothing that moves). */
+function useTicking(on: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!on) return;
     const timer = window.setInterval(() => setNow(Date.now()), TIMELINE_TICK_MS);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [on]);
   return now;
+}
+
+/** T-228: the picked period, kept in this browser like the screen style (junk or a blocked store: 1시간). */
+export const TIMELINE_SPAN_KEY = 'agty.timeline-span';
+function savedSpan(): TimelineSpan {
+  try {
+    const raw = localStorage.getItem(TIMELINE_SPAN_KEY);
+    return TIMELINE_SPANS.find((s) => s === raw) ?? 'hour';
+  } catch {
+    return 'hour';
+  }
+}
+function saveSpan(span: TimelineSpan): void {
+  try {
+    localStorage.setItem(TIMELINE_SPAN_KEY, span);
+  } catch {
+    // A blocked store: the pick lasts while the tab is open.
+  }
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -209,6 +249,8 @@ function useWidths(): { box: RefObject<HTMLDivElement | null>; chart: RefObject<
     read.current();
     // Each copy is watched: a font that loads late or a switched screen style changes its width, not the chart's.
     for (const el of Array.from(box.current?.children ?? [])) ro.current?.observe(el);
+    // T-228: the chart is not there while a period lists its days: watched once it is drawn.
+    if (chart.current) ro.current?.observe(chart.current);
   });
   useEffect(() => {
     const watch = new ResizeObserver(() => read.current());
@@ -268,10 +310,26 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   const reasons = useWaitReasons();
   const { contacts } = useMessenger();
   const { projects, shown, names, scope } = useRunsScope();
-  const [span, setSpan] = useState<TimelineSpan>('hour');
+  const [span, setSpanNow] = useState<TimelineSpan>(savedSpan);
+  /** T-228: the past day opened from the 7일 / 30일 list (its host midnight); not kept. */
+  const [day, setDay] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
-  const now = useTicking();
+  const period = isPeriod(span) ? span : null;
+  const past = period !== null && day !== null;
+  const now = useTicking(!past);
   const offset = full.hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset();
+  const setSpan = (s: TimelineSpan) => {
+    // The period on screen picked again asks again (no other way to retry).
+    if (s === span && isPeriod(s)) askRunHistoryAgain();
+    setSpanNow(s);
+    saveSpan(s);
+    setDay(null);
+  };
+  const openDay = (d: number) => {
+    if (d === hostMidnight(now, offset)) return setSpan('today');
+    setPicked(null);
+    setDay(d);
+  };
 
   const inScope = (name: string, project?: string) => !names || names.includes(name) || (!!project && names.includes(project));
   const waits = approvals(reasons, full.officeSnapshot?.orchestrators ?? [], agentTools, (name) => inScope(name));
@@ -295,11 +353,36 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
     // The contacts and asks are rebuilt each render; their keys say when they changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [full, scope, names, engine, now, contactsKey, asksKey]);
-  const links = useMemo(() => timelineLinks(runs), [runs]);
-  const w = timeWindow(span, now, offset);
+  // T-228: 7일 / 30일 and a past day come from the daemon's records alone (runHistory), never from the
+  // pushed 24 hours; the issues only name what a run is recorded on (their executions are not drawn).
+  const days = period ? periodDays(period, now, offset) : [];
+  const range = period ? { from: days[days.length - 1], to: days[0] + TIMELINE_DAY_MS } : null;
+  const history = useRunHistory(sendRunHistory, range, full.officeJobs, full.codexTasks, full.subagentRuns);
+  const result = history?.result ?? null;
+  const pastRuns = useMemo(() => {
+    if (!result) return [];
+    const snap = { ...full, officeJobs: { type: 'officeJobs' as const, jobs: result.jobs }, codexTasks: { type: 'codexTasks' as const, tasks: result.codex } };
+    const scoped = scope ? scope(snap) : snap;
+    return timelineRuns({
+      jobs: scoped.officeJobs?.jobs ?? [],
+      codex: scoped.codexTasks?.tasks ?? [],
+      subagents: names ? result.subagents.filter((r) => names.includes(r.project)) : result.subagents,
+      tasks: scoped.taskBoard?.tasks ?? [],
+      leads: new Set(workbenchProjects(full.officeSnapshot, engine)),
+      executions: false,
+      now,
+    });
+    // The board's issues change often; they only name a run's issue here, read when the records come.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [result, scope, names, engine, now]);
+  const chartRuns = period ? (past ? pastRuns : NO_RUNS) : runs;
+  // A past day's door to 실행 only where the 실행 tab holds that run (it keeps 24 hours).
+  const liveKeys = useMemo(() => new Set(runs.map((r) => r.key)), [runs]);
+  const links = useMemo(() => timelineLinks(chartRuns), [chartRuns]);
+  const w: TimeWindow = period && day !== null ? dayWindow(day, now) : timeWindow(span, now, offset);
   const narrow = useNarrow();
   const { box, chart, widths, chartW } = useWidths();
-  const inView = runs.filter((r) => inWindow(r, w));
+  const inView = chartRuns.filter((r) => inWindow(r, w));
   const lay = layout(
     placeRuns(inView, w, {
       width: chartW,
@@ -324,10 +407,13 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   const cardTop = pickedRow ? pickedRow.top + pickedRow.height + TIMELINE_ROW_PAD_PX : 0;
   const nowX = xOf(now, w);
   const nowText = t('timeline.now', { time: clockText(now, offset) });
-  const tickAts = ticks(w, span, offset);
+  const tickAts = ticks(w, past ? 'today' : span, offset);
+  // A past day has no now tag for a tick's time to keep clear of.
   const tickShown = tickLabels(
     tickAts.map((at) => xOf(at, w) * chartW),
-    { tickPx: widths.tick ?? 0, nowPx: nowX * chartW, nowTagPx: widths.now ?? 0, gapPx: TIMELINE_TICK_GAP_PX },
+    past
+      ? { tickPx: widths.tick ?? 0, nowPx: -Infinity, nowTagPx: 0, gapPx: TIMELINE_TICK_GAP_PX }
+      : { tickPx: widths.tick ?? 0, nowPx: nowX * chartW, nowTagPx: widths.now ?? 0, gapPx: TIMELINE_TICK_GAP_PX },
   );
   // Opened (or switched), a chart wider than its panel (a phone) brings the now line into view, past its middle.
   const scroller = useRef<HTMLDivElement>(null);
@@ -338,27 +424,76 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
     const x = line.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft;
     el.scrollLeft = x - el.clientWidth * TIMELINE_NOW_VIEW_AT;
   }, [span]);
+  // A past day (no now line) opens on its first run, beside the row heads, once the chart has its width.
+  const laid = chartW > 0 && lay.rows.length > 0;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!past || !laid || !el) return;
+    const lefts = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="timeline-bar"]'), (b) => b.getBoundingClientRect().left);
+    const heads = el.querySelector('.tl-corner')?.getBoundingClientRect().width ?? 0;
+    if (lefts.length) el.scrollLeft += Math.min(...lefts) - el.getBoundingClientRect().left - heads - TIMELINE_DAY_VIEW_PAD_PX;
+    // Once per opened day: a later re-layout must not take the reader's scroll away.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, laid]);
 
   // The sentence under the head: counts of the window's runs (marks and the wait are not runs).
-  const shownRuns = inView.filter((r) => !r.mark && !r.dashed);
+  const shownRuns = inView.filter(isRun);
   const ended = shownRuns.filter((r) => r.end !== null).length;
   const failed = shownRuns.filter((r) => r.failed).length;
   const running = shownRuns.length - ended;
   const permissions = waits.filter((a) => a.reason === 'permission').length;
   const chartH = Math.max(lay.height, TIMELINE_ROW_MIN_PX);
+  const list = period !== null && day === null;
+  const title = period && day !== null ? dayText(day, now, offset) : t(`timeline.title.${span}`);
+  // From when the roster has every sub-agent run, when that is after the start of what is shown.
+  const subagentsFrom = result?.subagentsFrom ? Date.parse(result.subagentsFrom) : NaN;
+  const shownFrom = list && range ? range.from : w.from;
+  // The sentence: 7일 / 30일 count the period's runs; a past day its own (nothing runs "now" there).
+  let say: ReactNode;
+  if (period && !result)
+    say = <span className="tl-say-quiet" data-testid="timeline-history-state">{t(history?.failed ? 'timeline.loadFailed' : 'timeline.loading')}</span>;
+  else if (list && range) say = periodSay(period!, periodCount(pastRuns, range.from, range.to, now));
+  else if (past)
+    say =
+      shownRuns.length === 0 ? (
+        <span data-testid="timeline-empty">{t('timeline.empty.day')}</span>
+      ) : failed ? (
+        t('timeline.say.dayFailed', { total: shownRuns.length, failed })
+      ) : (
+        t('timeline.say.day', { total: shownRuns.length })
+      );
+  else
+    say =
+      shownRuns.length === 0 ? (
+        // Nothing yet: the one sentence that says so (not "0 runs, 0 ended" over a second one).
+        <span data-testid="timeline-empty">{t(`timeline.empty.${span}`)}</span>
+      ) : (
+        <>
+          {t('timeline.say.ran', { span: t(`timeline.title.${span}`), total: shownRuns.length, ended })}
+          {failed > 0 && t('timeline.say.failed', { failed })}{' '}
+          <span className="tl-say-now">{running > 0 ? t('timeline.say.running', { running }) : t('timeline.say.idle')}</span>
+        </>
+      );
 
   return (
-    <div className="sb tl-root" data-testid="timeline" data-span={span}>
+    <div className="sb tl-root" data-testid="timeline" data-span={span} data-past={past || undefined}>
       <div className="tl-cols">
-        <section className="sb-panel tl-panel" aria-label={t(`timeline.title.${span}`)} data-testid="timeline-panel">
+        <section className="sb-panel tl-panel" aria-label={title} data-testid="timeline-panel">
           <header className="tl-head-bar">
-            <PixelIcon name="clock" className="sb-head-icon" />
-            <h3 className="tl-title">{t(`timeline.title.${span}`)}</h3>
+            {past ? (
+              <button type="button" className="tl-back" data-testid="timeline-back" aria-label={t('timeline.backTo', { span: t(`timeline.span.${span}`) })} onClick={() => setDay(null)}>
+                <PixelIcon name="left" />
+                {t(`timeline.span.${span}`)}
+              </button>
+            ) : (
+              <PixelIcon name="clock" className="sb-head-icon" />
+            )}
+            <h3 className="tl-title">{title}</h3>
             <span className="tl-caption">{t('timeline.sub')}</span>
             <span className="tl-tools">
               <RunsProjectSelect projects={projects} shown={shown} />
               <span className="tl-switch" role="group" aria-label={t('timeline.span')}>
-                {(['hour', 'today'] as const).map((s) => (
+                {TIMELINE_SPANS.map((s) => (
                   <button key={s} type="button" className="tl-seg" aria-pressed={span === s} onClick={() => setSpan(s)}>
                     {t(`timeline.span.${s}`)}
                   </button>
@@ -367,112 +502,123 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
             </span>
           </header>
           <p className="tl-say" data-testid="timeline-say">
-            {shownRuns.length === 0 ? (
-              // Nothing yet: the one sentence that says so (not "0 runs, 0 ended" over a second one).
-              <span data-testid="timeline-empty">{t(`timeline.empty.${span}`)}</span>
-            ) : (
-              <>
-                {t('timeline.say.ran', { span: t(`timeline.title.${span}`), total: shownRuns.length, ended })}
-                {failed > 0 && t('timeline.say.failed', { failed })}{' '}
-                <span className="tl-say-now">{running > 0 ? t('timeline.say.running', { running }) : t('timeline.say.idle')}</span>
-              </>
-            )}
+            {say}
           </p>
-          <div className="tl-scroll" ref={scroller}>
-            <div className="tl-canvas">
-              <div className="tl-axisrow" style={{ height: TIMELINE_AXIS_PX }}>
-                <div className="tl-corner" />
-                <div className="tl-axis" aria-hidden="true">
-                  {/* A tick whose time would reach under the row heads or touch the now tag: its line stays, its time goes. */}
-                  {tickAts.map((at, i) =>
-                    tickShown[i] ? (
-                      <span key={at} className="tl-tick" data-testid="timeline-tick" style={{ left: pct(xOf(at, w)) }}>
-                        {clockText(at, offset)}
+          {list ? (
+            result && <DayList rows={dayRows(pastRuns, days, now)} now={now} offset={offset} onPick={openDay} />
+          ) : (
+            <>
+            <div className="tl-scroll" ref={scroller}>
+              <div className="tl-canvas">
+                <div className="tl-axisrow" style={{ height: TIMELINE_AXIS_PX }}>
+                  <div className="tl-corner" />
+                  <div className="tl-axis" aria-hidden="true">
+                    {/* A tick whose time would reach under the row heads or touch the now tag: its line stays, its time goes. */}
+                    {tickAts.map((at, i) =>
+                      tickShown[i] ? (
+                        <span key={at} className="tl-tick" data-testid="timeline-tick" style={{ left: pct(xOf(at, w)) }}>
+                          {clockText(at, offset)}
+                        </span>
+                      ) : null,
+                    )}
+                    {!past && (
+                      <span className="tl-now-tag" style={{ left: pct(nowX) }} data-testid="timeline-now">
+                        {nowText}
                       </span>
-                    ) : null,
-                  )}
-                  <span className="tl-now-tag" style={{ left: pct(nowX) }} data-testid="timeline-now">
-                    {nowText}
-                  </span>
-                </div>
-              </div>
-              <div className="tl-body" style={{ height: pickedAt ? Math.max(chartH, cardTop + TIMELINE_CARD_ROOM_PX) : chartH }}>
-                <div className="tl-heads">
-                  {lay.rows.map((r) => (
-                    <RowHead key={r.row} row={r.row} items={r.items} height={r.height} names={names} />
-                  ))}
-                </div>
-                <div className="tl-chart" ref={chart}>
-                  <Measure runs={inView} now={now} nowText={nowText} box={box} />
-                  <div className="tl-under" style={{ height: chartH }} aria-hidden="true">
-                    {tickAts.map((at) => (
-                      <i key={at} className="tl-gridline" style={{ left: pct(xOf(at, w)) }} />
-                    ))}
-                    {lay.rows.map((r) => (
-                      <i key={r.row} className="tl-rowline" style={{ top: r.top + r.height }} />
-                    ))}
-                    <i className="tl-future" style={{ left: pct(nowX) }} />
-                    <i className="tl-now" style={{ left: pct(nowX) }} />
+                    )}
                   </div>
-                  <Links links={links} lay={lay} height={chartH} />
-                  {lay.rows.map((r) => (
-                    <div key={r.row} data-testid="timeline-row" data-row={r.row} className="tl-row" style={{ top: r.top, height: r.height }}>
-                      {r.items.map((p) => (
-                        <Bar
-                          key={p.run.key}
-                          p={p}
-                          y={lay.at.get(p.run.key)!.y - r.top}
-                          now={now}
-                          picked={picked === p.run.key}
-                          onPick={() => setPicked(picked === p.run.key ? null : p.run.key)}
-                        />
+                </div>
+                <div className="tl-body" style={{ height: pickedAt ? Math.max(chartH, cardTop + TIMELINE_CARD_ROOM_PX) : chartH }}>
+                  <div className="tl-heads">
+                    {lay.rows.map((r) => (
+                      <RowHead key={r.row} row={r.row} items={r.items} height={r.height} names={names} />
+                    ))}
+                  </div>
+                  <div className="tl-chart" ref={chart}>
+                    <Measure runs={inView} now={now} nowText={nowText} box={box} />
+                    <div className="tl-under" style={{ height: chartH }} aria-hidden="true">
+                      {tickAts.map((at) => (
+                        <i key={at} className="tl-gridline" style={{ left: pct(xOf(at, w)) }} />
                       ))}
-                      {r.overflow.length > 0 && (
-                        <button
-                          type="button"
-                          className="tl-more"
-                          data-testid="timeline-more"
-                          title={t('timeline.moreTitle', { count: r.overflow.length })}
-                          style={{ top: r.moreY }}
-                          onClick={() => showOffice('runs')}
-                        >
-                          {t('timeline.more', { count: r.overflow.length })}
-                        </button>
-                      )}
+                      {lay.rows.map((r) => (
+                        <i key={r.row} className="tl-rowline" style={{ top: r.top + r.height }} />
+                      ))}
+                      {!past && <i className="tl-future" style={{ left: pct(nowX) }} />}
+                      {!past && <i className="tl-now" style={{ left: pct(nowX) }} />}
                     </div>
-                  ))}
-                  {pickedAt && (
-                    <RunCard
-                      p={pickedAt.p}
-                      top={cardTop}
-                      width={Math.max(chartW * TIMELINE_CARD_SHARE, widths.card ?? 0)}
-                      chartW={chartW}
-                      links={links}
-                      runs={runs}
-                      now={now}
-                      offset={offset}
-                      onClose={() => setPicked(null)}
-                    />
-                  )}
+                    <Links links={links} lay={lay} height={chartH} />
+                    {lay.rows.map((r) => (
+                      <div key={r.row} data-testid="timeline-row" data-row={r.row} className="tl-row" style={{ top: r.top, height: r.height }}>
+                        {r.items.map((p) => (
+                          <Bar
+                            key={p.run.key}
+                            p={p}
+                            y={lay.at.get(p.run.key)!.y - r.top}
+                            now={now}
+                            picked={picked === p.run.key}
+                            onPick={() => setPicked(picked === p.run.key ? null : p.run.key)}
+                          />
+                        ))}
+                        {r.overflow.length > 0 && past && !r.overflow.every((x) => liveKeys.has(x.key)) ? (
+                          // A past day's fold: the 실행 tab does not hold these runs, so it is a count, not a door.
+                          <span className="tl-more" data-testid="timeline-more" style={{ top: r.moreY }}>
+                            {t('timeline.more', { count: r.overflow.length })}
+                          </span>
+                        ) : r.overflow.length > 0 && (
+                          <button
+                            type="button"
+                            className="tl-more"
+                            data-testid="timeline-more"
+                            title={t('timeline.moreTitle', { count: r.overflow.length })}
+                            style={{ top: r.moreY }}
+                            onClick={() => showOffice('runs')}
+                          >
+                            {t('timeline.more', { count: r.overflow.length })}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {pickedAt && (
+                      <RunCard
+                        p={pickedAt.p}
+                        top={cardTop}
+                        width={Math.max(chartW * TIMELINE_CARD_SHARE, widths.card ?? 0)}
+                        chartW={chartW}
+                        links={links}
+                        runs={chartRuns}
+                        now={now}
+                        offset={offset}
+                        w={past ? w : null}
+                        doors={!past || liveKeys.has(pickedAt.p.run.key)}
+                        onClose={() => setPicked(null)}
+                      />
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-          <footer className="tl-legend">
-            <span><i className="tl-swatch" data-state="done" />{t('timeline.legend.done')}</span>
-            <span><i className="tl-swatch" data-state="running" />{t('jobs.running')}</span>
-            <span><Cap kind="bad" />{t('jobs.outcome.failed')}</span>
-            <span><Cap kind="back" />{t('timeline.legend.back')}</span>
-            <span><i className="tl-swatch" data-state="link" />{t('timeline.legend.link')}</span>
-            <span><i className="tl-swatch" data-state="wait" />{t('timeline.legend.wait')}</span>
-            <span className="tl-hint">{t('timeline.hint')}</span>
-          </footer>
-          {pruned > w.from && (
+            <footer className="tl-legend">
+              <span><i className="tl-swatch" data-state="done" />{t('timeline.legend.done')}</span>
+              <span><i className="tl-swatch" data-state="running" />{t('jobs.running')}</span>
+              <span><Cap kind="bad" />{t('jobs.outcome.failed')}</span>
+              <span><Cap kind="back" />{t('timeline.legend.back')}</span>
+              <span><i className="tl-swatch" data-state="link" />{t('timeline.legend.link')}</span>
+              {!past && <span><i className="tl-swatch" data-state="wait" />{t('timeline.legend.wait')}</span>}
+              <span className="tl-hint">{t('timeline.hint')}</span>
+            </footer>
+            </>
+          )}
+          {period && subagentsFrom > shownFrom && (
+            <p className="sb-note" data-testid="timeline-subagents-from">
+              {t('timeline.subagentsFrom', { date: dayText(hostMidnight(subagentsFrom, offset), now, offset) })}
+            </p>
+          )}
+          {!period && pruned > w.from && (
             <p className="sb-note" data-testid="timeline-pruned">
               {t('timeline.pruned', { time: clockText(pruned, offset) })}
             </p>
           )}
-          {permissions > 0 && (
+          {!period && permissions > 0 && (
             <p className="sb-note" data-testid="timeline-waiting-note">
               {t('timeline.waitingNoStart', { count: permissions })}
             </p>
@@ -481,6 +627,48 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
         <OwnerToDo className="tl-todo" waits={waits} asks={asks} project={shown} now={now} />
       </div>
     </div>
+  );
+}
+
+/**
+ * T-228: 7일 / 30일, one row per host day, newest first: its name, a strip of its 24 hours where each run
+ * paints the time it ran (the failed on top), and its counts in words. The whole row opens that day.
+ */
+function DayList({ rows, now, offset, onPick }: { rows: DayRow[]; now: number; offset: number; onPick: (day: number) => void }) {
+  return (
+    <ul className="tl-days" data-testid="timeline-days">
+      {/* One quiet row of hours over the strips, in the strips' column (not per row, no grid lines). */}
+      <li className="tl-day-marks" aria-hidden="true" data-testid="timeline-day-marks">
+        <span className="tl-day-axis">
+          {TIMELINE_DAY_MARK_HOURS.map((h) => (
+            <span key={h} className="tl-tick" style={{ left: pct(h / TIMELINE_DAY_MARK_HOURS[TIMELINE_DAY_MARK_HOURS.length - 1]) }}>
+              {t('timeline.day.hour', { hour: h })}
+            </span>
+          ))}
+        </span>
+      </li>
+      {rows.map((r) => (
+        <li key={r.day}>
+          <button type="button" className="tl-day" data-testid="timeline-day" data-empty={!r.runs || undefined} onClick={() => onPick(r.day)}>
+            <span className="tl-day-date">{dayText(r.day, now, offset)}</span>
+            <span className="tl-day-strip" aria-hidden="true">
+              {r.spans.map((x, i) => (
+                <i key={i} data-failed={x.failed || undefined} style={{ left: pct(x.x0), width: pct(x.x1 - x.x0) }} />
+              ))}
+            </span>
+            <span className="tl-day-words" data-testid="timeline-day-words">
+              {r.runs ? t('timeline.day.runs', { count: r.runs }) : t('timeline.day.none')}
+              {r.failed > 0 && (
+                <>
+                  {' · '}
+                  <b className="tl-day-bad">{t('timeline.day.failed', { count: r.failed })}</b>
+                </>
+              )}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -633,6 +821,8 @@ function RunCard({
   runs,
   now,
   offset,
+  w,
+  doors,
   onClose,
 }: {
   p: Placed;
@@ -644,6 +834,10 @@ function RunCard({
   runs: TimelineRun[];
   now: number;
   offset: number;
+  /** A past day's window: a time on another day carries its date. */
+  w: TimeWindow | null;
+  /** Its door may be shown: the 실행 tab holds the run (a past day's older runs it does not). */
+  doors: boolean;
   onClose: () => void;
 }) {
   const { taskBoard } = useAgtyStore();
@@ -655,7 +849,7 @@ function RunCard({
     self.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [run.key]);
   const s = run.source;
-  const at = (ms: number) => clockText(ms, offset);
+  const at = (ms: number) => (w ? timeOn(ms, w, offset) : clockText(ms, offset));
   const range = run.mark
     ? at(run.start)
     : run.end !== null
@@ -664,10 +858,11 @@ function RunCard({
   const facts: { text: string; bad?: boolean }[] = [];
   let door: { label: string; go: () => void } | null = null;
   if (s.kind === 'job') {
-    facts.push({ text: jobStatus(s.job, now).text + exitText(s.job.exit), bad: run.failed });
+    // The time is said once, in the head beside the times (T-228 review): the fact is the outcome alone.
+    facts.push({ text: jobStatus(s.job, now, false).text + exitText(s.job.exit), bad: run.failed });
     door = { label: t('timeline.card.openRuns'), go: () => openRun('job', s.job.id ?? `pid:${s.job.pid}`) };
   } else if (s.kind === 'codex') {
-    facts.push({ text: codexStatus(s.task, now) + exitText(s.task.exit), bad: run.failed });
+    facts.push({ text: (codexKind(s.task) === 'running' ? t('jobs.running') : codexStatus(s.task, now)) + exitText(s.task.exit), bad: run.failed });
     door = { label: t('timeline.card.openRuns'), go: () => openRun('codex', s.task.id) };
   } else if (s.kind === 'subagent') {
     // What is and is not known about it, as the record says.
@@ -705,6 +900,7 @@ function RunCard({
           ? t('timeline.card.back', { status: t(`tasks.status.${next.status}`), time: at(nextRun.start) })
           : t('timeline.card.next', { time: at(nextRun.start) }),
     });
+  if (!doors) door = null;
   const parent = run.issue?.parentId ? taskBoard?.tasks.find((x) => x.id === run.issue!.parentId) : undefined;
   // Under the bar, kept inside the chart (px); the pointer at the bar's middle.
   const mid = (p.bar0 + p.bar1) / 2;

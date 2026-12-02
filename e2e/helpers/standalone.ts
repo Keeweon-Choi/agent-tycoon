@@ -75,6 +75,8 @@ export interface SeededAgent {
   /** T-210: Claude retired its session for idleness (the engine's own mark, as a daemon that stopped it
    *  leaves it): with `running` it rests until a message or 깨우기 resumes `sessionId`. */
   idleRetired?: boolean;
+  /** The registry's optional model, as 모델 in the agent's form sets it (T-213: the 프로젝트 tab's head shows it). */
+  model?: string;
 }
 
 export interface LaunchStandaloneOptions {
@@ -193,6 +195,7 @@ export async function launchStandalone(
           provider: CLAUDE_PTY_PROVIDER,
           ...(a.sessionId && { sessionId: a.sessionId }),
           ...(a.idleRetired && { idleRetired: true }),
+          ...(a.model && { model: a.model }),
         };
       }),
     );

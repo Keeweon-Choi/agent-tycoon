@@ -94,6 +94,44 @@ export function todayScene(): Scene {
   return { runs, owner };
 }
 
+const DAY = 24 * 60 * MIN;
+
+/** T-228: the host's midnight that starts today (this machine is the host). */
+export const hostToday = (now = Date.now()): number => {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
+/** T-228: the days back from today that `monthScene` fills, and how many of each day's runs fail. */
+export const MONTH_DAYS = [1, 2, 3, 5, 6, 9, 12, 13, 16, 20, 23, 27];
+export const MONTH_FAILING: Readonly<Record<number, number>> = { 2: 2, 3: 1, 5: 3, 12: 1 };
+
+/** T-228: a month of an office at work: a few runs on most days, failures on days at least two days back
+ *  (the pushed 24 hours never hold them), quiet days between (4 days back among them), a job across a
+ *  midnight, and today's first minutes. Days are counted back from the host's midnight. */
+export function monthScene(now = Date.now()): Scene {
+  const today = hostToday(now);
+  const runs: SceneRun[] = [];
+  const ago = (day: number, hour: number) => now - (today - day * DAY + hour * 60 * MIN);
+  const kinds = ['job', 'job', 'subagent', 'codex', 'job'] as const;
+  for (const day of MONTH_DAYS) {
+    let fails = MONTH_FAILING[day] ?? 0;
+    const n = 4 + ((day * 3) % 5);
+    for (let i = 0; i < n; i++) {
+      const kind = kinds[(day + i) % kinds.length];
+      const exit = kind !== 'subagent' && fails > 0 ? (fails--, 1) : 0;
+      const label = `${TODAY_NAMES[(day + i) % TODAY_NAMES.length]} ${day}-${i + 1}`;
+      runs.push({ kind, label, ago: ago(day, 9 + i * 1.5 + (day % 3) * 0.4), took: (6 + ((day * 7 + i * 11) % 40)) * MIN, exit });
+    }
+  }
+  // Across the midnight between 3 and 2 days back: 23:20 to 00:50.
+  runs.push({ kind: 'job', label: '밤샘 학습', ago: ago(3, 23 + 1 / 3), took: 90 * MIN });
+  // Today's first minutes (a clock in those very minutes gets none).
+  if (now - today > 3 * MIN) runs.push({ kind: 'job', label: '아침 빌드', ago: now - (today + 2 * MIN), took: 30 * SEC });
+  return { runs };
+}
+
 /** The processes this module started for runs still going (ended by stopSeeded). */
 const started: ChildProcess[] = [];
 

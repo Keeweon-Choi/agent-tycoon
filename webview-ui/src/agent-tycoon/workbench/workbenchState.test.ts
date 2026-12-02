@@ -13,6 +13,7 @@ import {
   codexWorkerView,
   DEFAULT_TAB,
   emptyWorkerForm,
+  homeShort,
   NO_PROJECT,
   ownedNames,
   parseSaved,
@@ -298,5 +299,15 @@ describe('UI-C1: no project', () => {
     expect(pickerEntryOf('alpha', ['alpha'], engine)).toBe('alpha');
     expect(pickerEntryOf('ghost', ['alpha'], engine)).toBe(NO_PROJECT);
     expect(pickerEntryOf(null, ['alpha'], engine)).toBe(NO_PROJECT);
+  });
+});
+
+describe('T-213 homeShort', () => {
+  it('shows the home folder as ~ and leaves any other folder as it is', () => {
+    expect(homeShort('/home/me/projects/app', '/home/me', '/')).toBe('~/projects/app');
+    expect(homeShort('/home/me', '/home/me', '/')).toBe('~');
+    expect(homeShort('/home/meow/app', '/home/me', '/')).toBe('/home/meow/app');
+    expect(homeShort('C:\\Users\\me\\app', 'C:\\Users\\me', '\\')).toBe('~\\app');
+    expect(homeShort('/srv/app', undefined, '/')).toBe('/srv/app');
   });
 });

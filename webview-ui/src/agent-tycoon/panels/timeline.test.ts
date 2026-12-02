@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import type { BoardTask, CodexTask, OfficeJob } from '../../../../core/src/messages.js';
 import { TIMELINE_FUTURE_MS, TIMELINE_HOUR_MS } from '../../constants.js';
+import { setLanguage, t } from '../../i18n/index.js';
 import {
   clockText,
+  dayRows,
+  dayText,
+  dayWindow,
   hostMidnight,
   inWindow,
+  periodCount,
+  periodDays,
+  periodSay,
   type Placed,
   type PlaceOptions,
   placeRuns,
@@ -14,6 +21,7 @@ import {
   timelineLinks,
   type TimelineRun,
   timelineRuns,
+  timeOn,
   timeWindow,
   xOf,
 } from './timeline.js';
@@ -464,5 +472,81 @@ describe('T-204: labels that fit, runs that stay apart', () => {
     expect(tickLabels([0, 90, 180, 270, 360, 450, 540, 630, 720], o)).toEqual([false, true, true, true, true, true, false, false, true]);
     // 38 px apart with 40 px of words: every second one writes, counted from the first.
     expect(tickLabels([20, 58, 96, 134, 172, 210], { ...o, nowPx: 2000 })).toEqual([true, false, true, false, true, false]);
+  });
+});
+
+describe('7 and 30 days: one row per host day (T-228)', () => {
+  const DAYMS = 24 * 60 * MIN;
+  const today = hostMidnight(NOW, KST); // 2026-11-27 00:00 in Seoul
+  const at = (dayBack: number, hour: number) => today - dayBack * DAYMS + hour * 60 * MIN;
+  const ran = (id: string, from: number, to: number | null, exit = 0) =>
+    job({ id, label: id, started: new Date(from).toISOString(), ...(to !== null && { ended: new Date(to).toISOString(), exit }) });
+  const runsOf = (jobs: OfficeJob[]) => timelineRuns({ ...none, jobs });
+
+  it('the period is its host days, newest first, today included', () => {
+    expect(periodDays('week', NOW, KST)).toEqual([0, 1, 2, 3, 4, 5, 6].map((k) => today - k * DAYMS));
+    const month = periodDays('month', NOW, KST);
+    expect(month).toHaveLength(30);
+    expect(month[29]).toBe(today - 29 * DAYMS);
+    expect(clockText(month[29], KST)).toBe('00:00');
+  });
+
+  it("a run's share of a day: cut at midnight on both days, a running one to now, one that ended before not there", () => {
+    const runs = runsOf([
+      ran('across', at(2, 23), at(1, 1)), // 23:00 two days back to 01:00 yesterday
+      ran('inside', at(1, 6), at(1, 12), 3), // yesterday 06:00-12:00, failed
+      ran('before', at(5, 10), at(5, 11)), // five days back
+      ran('running', at(0, 10), null), // today from 10:00, still going (now is 20:00)
+    ]);
+    const [t0, y1, y2, y3] = dayRows(runs, periodDays('week', NOW, KST), NOW);
+    expect(t0).toMatchObject({ runs: 1, failed: 0, spans: [{ x0: 10 / 24, x1: 20 / 24, failed: false }] });
+    expect(y1.runs).toBe(2);
+    expect(y1.failed).toBe(1);
+    // The failed one last: drawn on top.
+    expect(y1.spans).toEqual([
+      { x0: 0, x1: 1 / 24, failed: false },
+      { x0: 6 / 24, x1: 12 / 24, failed: true },
+    ]);
+    expect(y2).toMatchObject({ runs: 1, failed: 0, spans: [{ x0: 23 / 24, x1: 1, failed: false }] });
+    expect(y3).toMatchObject({ runs: 0, failed: 0, spans: [] });
+    // The period counts each run once (the one across a midnight is on two rows).
+    expect(periodCount(runs, today - 6 * DAYMS, today + DAYMS, NOW)).toEqual({ runs: 4, failed: 1 });
+    expect(periodCount(runs, today - 2 * DAYMS, today - DAYMS, NOW)).toEqual({ runs: 1, failed: 0 });
+  });
+
+  it('counts runs and failures through the same model as the chart: marks are not runs, a sub-agent never failed', () => {
+    const runs = timelineRuns({
+      ...none,
+      jobs: [ran('t', at(1, 3), at(1, 4), 124), job({ id: 'no-end', started: new Date(at(1, 5)).toISOString(), ended: 'garbage', exit: 1 })],
+      subagents: [{ execution: 'claude:x', project: 'alpha', started: new Date(at(1, 7)).toISOString(), ended: new Date(at(1, 8)).toISOString(), seen: 'spawn' }],
+    });
+    const [, y] = dayRows(runs, periodDays('week', NOW, KST), NOW);
+    // A timeout (124) is a failure, as on the chart; the record without a readable end is a mark, not a run.
+    expect(y).toMatchObject({ runs: 2, failed: 1 });
+    expect(runs.find((r) => r.key === 'job:t')!.failed).toBe(true);
+  });
+
+  it('the sentence: how many ran and how many failed, a quiet one when nothing did', () => {
+    setLanguage('ko');
+    expect(periodSay('week', { runs: 0, failed: 0 })).toBe(t('timeline.empty.week'));
+    expect(periodSay('week', { runs: 161, failed: 0 })).toBe(t('timeline.say.period', { span: t('timeline.title.week'), total: 161 }));
+    expect(periodSay('month', { runs: 161, failed: 12 })).toBe(t('timeline.say.periodFailed', { span: t('timeline.title.month'), total: 161, failed: 12 }));
+    expect(periodSay('month', { runs: 161, failed: 12 })).toContain('161');
+  });
+
+  it("a day's name and a time on a past day: today is called today, another day its date, a time off the day carries it", () => {
+    setLanguage('ko');
+    expect(dayText(today, NOW, KST)).toBe(t('timeline.title.today'));
+    expect(dayText(today - DAYMS, NOW, KST)).toBe(t('timeline.date', { month: t('clock.month10'), day: 26, weekday: t('clock.day4') }));
+    const w = dayWindow(today - DAYMS, NOW);
+    expect(w).toEqual({ from: today - DAYMS, to: today, now: NOW });
+    expect(timeOn(today - DAYMS + 90 * MIN, w, KST)).toBe('01:30');
+    expect(timeOn(today + 30 * MIN, w, KST)).toBe(t('timeline.dateTime', { month: t('clock.month10'), day: 27, time: '00:30' }));
+  });
+
+  it("a past day draws an issue's executions only through their own records", () => {
+    const issue = task({ executions: [{ id: 'x1', kind: 'job', ref: 'gone', startedAt: new Date(at(1, 2)).toISOString() }] });
+    expect(timelineRuns({ ...none, tasks: [issue] }).map((r) => r.key)).toEqual(['x1']);
+    expect(timelineRuns({ ...none, tasks: [issue], executions: false })).toEqual([]);
   });
 });

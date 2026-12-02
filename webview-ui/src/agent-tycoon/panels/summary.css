@@ -143,22 +143,6 @@ button.sm-chip {
   margin: 0 calc(4px * var(--ui-scale));
   background: var(--run-line);
 }
-.sm-link {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: calc(4px * var(--ui-scale));
-  color: var(--color-accent-text);
-  font-size: var(--text-xs);
-  font-weight: normal;
-  white-space: nowrap;
-  cursor: pointer;
-}
-@media (hover: hover) {
-  .sm-link:hover {
-    text-decoration: underline;
-  }
-}
 .sm-told,
 .sm-warn {
   font-size: var(--text-xs);
@@ -188,30 +172,6 @@ button.sm-chip {
 }
 .sm-rows {
   padding-top: calc(4px * var(--ui-scale));
-}
-
-/* + 프로젝트 추가 at the end of the list: quiet until pressed, then the engine's three ways in. */
-.sm-add {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: calc(8px * var(--ui-scale));
-  margin: calc(4px * var(--ui-scale)) calc(8px * var(--ui-scale)) 0;
-  padding: calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(4px * var(--ui-scale));
-  border-top: 1px dashed var(--run-line);
-}
-.sm-add-btn {
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-.sm-add-btn[aria-expanded='true'] {
-  color: var(--color-accent-text);
-}
-@media (hover: hover) {
-  .sm-add-btn:hover {
-    color: var(--color-accent-text);
-  }
 }
 
 /* A narrow window: the to-do card narrows; a phone: one column (sentence, to-dos, projects). */

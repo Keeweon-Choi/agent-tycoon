@@ -270,9 +270,6 @@ export const specEn = {
   'game.why.taskCommits': '{task} reported {count} commits · not seen yet',
   'game.why.jobDeploy': 'exit 0 but nobody confirmed the deploy',
   'game.ov.reportedOnly': '{axis} reported only',
-  'game.ov.waiting': 'Waiting for me',
-  'game.ov.specReqs': 'Spec requirements',
-  'game.ov.doneWeek': 'Last 7 days +{count}',
   'game.ov.assignee': 'Owner',
   'game.ov.linkedBar': 'Work linked {count} of {total}',
   // GAME-UI-1 G2: this week's acceptances (agents 08), a quest card's requirement (cockpit 09)

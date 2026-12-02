@@ -118,6 +118,12 @@ export const SERVER_TEXT = {
     en: 'This office is read-only, so nothing can be changed.',
   },
   engine_off: { ko: '엔진이 꺼져 있어요', en: 'The engine is turned off.' },
+  // -- T-228 the 타임라인's 7일 / 30일 --
+  run_history_bad_range: {
+    ko: '기간을 읽지 못했어요. 시작이 끝보다 앞서고 32일 이내여야 해요',
+    en: 'The period could not be read: its start must come before its end, within 32 days.',
+  },
+  run_history_failed: { ko: '실행 기록을 읽지 못했어요', en: 'The run records could not be read.' },
   chat_off: { ko: '대화 기능이 꺼져 있어요', en: 'Chat is turned off.' },
   bad_request: { ko: '요청이 올바르지 않아요', en: 'That request is not valid.' },
   conversation_not_found: { ko: '이 대화를 찾지 못했어요', en: 'That conversation was not found.' },
@@ -126,6 +132,10 @@ export const SERVER_TEXT = {
   wake_off: {
     ko: '꺼 둔 대화라 깨우지 않아요 · 켜기로 켜 주세요',
     en: 'This conversation was turned off, so it is not woken. Turn it on instead.',
+  },
+  wake_not_resting: {
+    ko: '쉬는 대화가 아니라 깨우지 않아요',
+    en: 'It is not resting, so it is not woken.',
   },
   wake_failed: {
     ko: '깨우지 못했어요 · 데몬 기록에 이유가 있어요',
@@ -211,6 +221,14 @@ export const SERVER_TEXT = {
   work_record_missing: {
     ko: '이 일의 기록을 찾지 못했어요',
     en: 'The record of this work was not found.',
+  },
+  work_run_bad_id: {
+    ko: '알아볼 수 없는 일이에요',
+    en: 'That is not a run this office can look up.',
+  },
+  work_run_not_yet: {
+    ko: 'Codex 작업은 아직 여기서 볼 수 없어요',
+    en: 'Codex tasks cannot be viewed here yet.',
   },
   group_change_failed: { ko: '단톡방을 바꾸지 못했어요', en: 'Could not change the group room.' },
   floor_choose_toggle: { ko: '켜기나 끄기를 골라 주세요', en: 'Choose on or off.' },

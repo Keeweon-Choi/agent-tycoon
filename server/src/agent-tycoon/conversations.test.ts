@@ -234,6 +234,38 @@ describe('messenger conversations', () => {
     expect(row()?.ownerAt).toEqual(want);
   });
 
+  it('T-227: a tailed lead keeps its last message and time through more tool calls than the view holds, and after a restart', () => {
+    const t = setup(2);
+    const file = t.leads[0].transcript!;
+    t.conv.poll();
+    const kept = { preview: 'hi 0', lastAt: Date.UTC(2026, 9, 22, 1, 0, 2) };
+    // A working agent: 100 tool calls and no words since its last message.
+    for (let n = 3; n < 103; n++)
+      fs.appendFileSync(
+        file,
+        `${JSON.stringify({ type: 'assistant', uuid: `t${String(n).padStart(7, '0')}`, timestamp: new Date(Date.UTC(2026, 9, 22, 1, 0, n)).toISOString(), message: { content: [{ type: 'tool_use', id: `tu${n}`, name: 'Bash', input: { command: 'make' } }] } })}\n`,
+      );
+    t.conv.poll();
+    expect(t.contacts()[0]).toMatchObject(kept);
+    // The daemon starts again: the list is read back from the same transcript.
+    let contacts: MessengerContact[] = [];
+    new Conversations(() => t.leads, (c) => (contacts = c)).poll();
+    expect(contacts[0]).toMatchObject(kept);
+  });
+
+  it("T-227: the boss's message still waiting for a busy agent is its conversation's last one", () => {
+    const t = setup(2);
+    t.conv.poll();
+    const at = Date.UTC(2026, 9, 22, 1, 0, 9);
+    t.leads[0].queued = [{ id: 'q1.json', text: '끝나면 이것도', at }];
+    t.conv.poll();
+    expect(t.contacts()[0]).toMatchObject({ preview: '끝나면 이것도', lastAt: at, lastKind: 'user' });
+    // A cancelled one is not a message any more.
+    t.leads[0].queued = [{ id: 'q1.json', text: '끝나면 이것도', at, cancelled: true }];
+    t.conv.poll();
+    expect(t.contacts()[0]).toMatchObject({ preview: 'hi 0', lastAt: Date.UTC(2026, 9, 22, 1, 0, 2) });
+  });
+
   it(`at most ${MAX_OPEN_PER_CLIENT} open per client; another client has its own`, () => {
     const t = setup(6);
     for (let i = 0; i < 5; i++) t.conv.view(t.client, 100 + i, true);

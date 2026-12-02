@@ -50,7 +50,8 @@ export function timesText(
   });
 }
 
-export function jobStatus(job: OfficeJob, now: number): JobStatus {
+/** `timed: false` leaves the time out of a run's words (where it is said beside them, as the timeline's card does). */
+export function jobStatus(job: OfficeJob, now: number, timed = true): JobStatus {
   // `started` is the real start (null while a GPU job waits); older daemons sent only the creation time.
   const created = time(job.created) ?? time(job.started);
   const start = time(job.started);
@@ -60,12 +61,12 @@ export function jobStatus(job: OfficeJob, now: number): JobStatus {
   if (!job.ended) {
     return {
       kind: 'running',
-      text: start === null ? t('jobs.running') : t('jobs.runningFor', { duration: spanText(now - start) }),
+      text: start === null || !timed ? t('jobs.running') : t('jobs.runningFor', { duration: spanText(now - start) }),
     };
   }
   const end = time(job.ended);
   const began = start ?? created;
-  const took = began !== null && end !== null ? t('jobs.took', { duration: spanText(end - began) }) : '';
+  const took = timed && began !== null && end !== null ? t('jobs.took', { duration: spanText(end - began) }) : '';
   const outcome = jobOutcome(job.exit, true, job.stopped === true);
   const kind: JobKind =
     outcome === '\ub05d\ub0a8(\uc131\uacf5)'

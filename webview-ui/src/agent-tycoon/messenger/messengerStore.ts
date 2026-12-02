@@ -491,7 +491,8 @@ export function unreadCount(replies: string[], readId: string | undefined): numb
   return replies.filter((r, j) => atOf(r) > at || (i >= 0 && j > i && atOf(r) === at)).length;
 }
 
-/** Pinned first, then the newest activity, then by name; each group newest first (U-30). */
+/** Pinned first, then the newest activity, then by name; each group newest first (U-30). The list's
+ *  sections take the pinned ones out first (T-227), so only a project's Workers still mix them. */
 export function sortConversations<T extends { name: string; lastAt?: number }>(
   list: T[],
   keyOf: (item: T) => string,
@@ -513,16 +514,24 @@ export function roomCandidates(rooms: GroupRoom[], contacts: MessengerContact[])
   return [...all, ...workers];
 }
 
-/** U-36: personal chats (개인톡) and group rooms (단톡방) are two sections; inside each, pinned
- *  first, then the newest activity. A pin never moves a conversation across sections.
+/** T-227: a pinned conversation, a room or a person, in the list's 즐겨찾기 section. */
+export type PinnedConversation = { name: string; lastAt?: number } & (
+  | { room: GroupRoom }
+  | { contact: MessengerContact }
+);
+
+/** U-36: personal chats (개인톡) and group rooms (단톡방) are two sections, newest activity first.
+ *  T-227: the pinned ones, rooms and people together, leave them for a 즐겨찾기 section on top
+ *  (`pinned`, newest first too), so a week-old pinned chat above a fresh one says why.
  *  D3 (F-7): a Worker's chat is an advanced one: `workers` holds them per project, shown
- *  collapsed under the project's own chat (its Lead); one whose project has no chat here
- *  stays in `direct`. */
+ *  collapsed under the project's own chat (its Lead) wherever that stands, pinned Workers first;
+ *  one whose project has no chat here stays in `direct`. */
 export function conversationSections(
   contacts: MessengerContact[],
   rooms: GroupRoom[],
   pinned: readonly string[],
 ): {
+  pinned: PinnedConversation[];
   direct: MessengerContact[];
   groups: GroupRoom[];
   workers: Record<string, MessengerContact[]>;
@@ -532,13 +541,19 @@ export function conversationSections(
   const workers: Record<string, MessengerContact[]> = {};
   for (const c of sortConversations(contacts.filter(under), contactKey, pinned))
     (workers[c.project!] ??= []).push(c);
+  const top = contacts.filter((c) => !under(c));
+  const isPinned = (key: string) => pinned.includes(key);
   return {
-    direct: sortConversations(
-      contacts.filter((c) => !under(c)),
-      contactKey,
-      pinned,
+    pinned: sortConversations<PinnedConversation>(
+      [
+        ...rooms.filter((r) => isPinned(roomKey(r))).map((room) => ({ name: room.name, lastAt: room.lastAt, room })),
+        ...top.filter((c) => isPinned(contactKey(c))).map((contact) => ({ name: contact.name, lastAt: contact.lastAt, contact })),
+      ],
+      (p) => p.name,
+      [],
     ),
-    groups: sortConversations(rooms, roomKey, pinned),
+    direct: sortConversations(top.filter((c) => !isPinned(contactKey(c))), contactKey, pinned),
+    groups: sortConversations(rooms.filter((r) => !isPinned(roomKey(r))), roomKey, pinned),
     workers,
   };
 }

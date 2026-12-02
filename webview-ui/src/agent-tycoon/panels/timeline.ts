@@ -18,20 +18,27 @@ import type {
   SubagentRun,
 } from '../../../../core/src/messages.js';
 import {
+  TIMELINE_DAY_MS,
   TIMELINE_DAY_TICK_MS,
   TIMELINE_FUTURE_MS,
   TIMELINE_HOUR_MS,
   TIMELINE_HOUR_TICK_MS,
   TIMELINE_OWNER_GROUP_MS,
+  TIMELINE_PERIOD_DAYS,
   TIMELINE_SPAWN_GROUP_MS,
   TIMELINE_TIME_SLACK_MS,
 } from '../../constants.js';
+import { t, type TranslationKey } from '../../i18n/index.js';
 import { codexKind, jobStatus } from './jobs.js';
 
 /** The rows, in their fixed order. */
 export const TIMELINE_ROWS = ['owner', 'lead', 'subagent', 'codex', 'job'] as const;
 export type TimelineRow = (typeof TIMELINE_ROWS)[number];
-export type TimelineSpan = 'hour' | 'today';
+/** 1시간 and 오늘 draw the chart; 7일 and 30일 (T-228) list their days, a past day opens as the chart. */
+export const TIMELINE_SPANS = ['hour', 'today', 'week', 'month'] as const;
+export type TimelineSpan = (typeof TIMELINE_SPANS)[number];
+export type TimelinePeriod = 'week' | 'month';
+export const isPeriod = (span: TimelineSpan): span is TimelinePeriod => span === 'week' || span === 'month';
 
 /** Where a run's facts come from (the card reads them there). */
 export type RunSource =
@@ -100,6 +107,9 @@ export interface RunInput {
   contacts?: readonly MessengerContact[];
   /** The questions waiting on the boss. */
   asks?: readonly Ask[];
+  /** Draw the executions recorded on issues whose own record the page lacks (T-228: off for a past day,
+   *  whose records come whole from the daemon: an issue's execution alone would be a partial picture). */
+  executions?: boolean;
   now: number;
 }
 
@@ -115,7 +125,7 @@ function groups<T>(items: readonly T[], at: (x: T) => number, gap: number): T[][
 }
 
 /** Every run the records hold a start for, each once. */
-export function timelineRuns({ jobs, codex, subagents, tasks, leads, contacts = [], asks = [], now }: RunInput): TimelineRun[] {
+export function timelineRuns({ jobs, codex, subagents, tasks, leads, contacts = [], asks = [], executions = true, now }: RunInput): TimelineRun[] {
   const issueOf = new Map<string, BoardTask>();
   for (const task of tasks) for (const e of task.executions ?? []) if (!issueOf.has(e.id)) issueOf.set(e.id, task);
   const taskById = new Map(tasks.map((x) => [x.id, x]));
@@ -226,6 +236,7 @@ export function timelineRuns({ jobs, codex, subagents, tasks, leads, contacts = 
     });
   }
 
+  if (!executions) return out;
   for (const task of tasks)
     for (const e of task.executions ?? []) {
       if (seen.has(e.id)) continue;
@@ -335,6 +346,76 @@ export function ticks(w: TimeWindow, span: TimelineSpan, offsetMin: number): num
 export function clockText(at: number, offsetMin: number): string {
   const d = new Date(at + offsetMin * 60_000);
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+// ── 7일 and 30일 (T-228): one row per host day ───────────────
+
+/**
+ * The period's host days, newest first, today included: each one's midnight (ms).
+ * ponytail: one UTC offset (the host's today) for every day: on a host with daylight saving the days
+ * across a change are an hour off. Per-day offsets from the host if one ever needs them.
+ */
+export function periodDays(period: TimelinePeriod, now: number, offsetMin: number): number[] {
+  const today = hostMidnight(now, offsetMin);
+  return Array.from({ length: TIMELINE_PERIOD_DAYS[period] }, (_, i) => today - i * TIMELINE_DAY_MS);
+}
+
+/** A past day's chart: its host midnight to the next (a run still going is drawn to its edge). */
+export const dayWindow = (day: number, now: number): TimeWindow => ({ from: day, to: day + TIMELINE_DAY_MS, now });
+
+/** What the chart's sentence and a day's row count as a run: a bar (a mark or the boss's wait is not one). */
+export const isRun = (r: TimelineRun): boolean => !r.mark && !r.dashed;
+
+export interface DayRow {
+  day: number;
+  runs: number;
+  failed: number;
+  /** The share of the day each run ran (0..1, cut at the day's ends; a run still going to now), the failed ones last (drawn on top). */
+  spans: { x0: number; x1: number; failed: boolean }[];
+}
+
+/** Each day's runs: the runs its chart would count (the same `inWindow`), what failed, where they ran. */
+export function dayRows(runs: readonly TimelineRun[], days: readonly number[], now: number): DayRow[] {
+  return days.map((day) => {
+    const w = dayWindow(day, now);
+    const mine = runs.filter((r) => isRun(r) && inWindow(r, w));
+    return {
+      day,
+      runs: mine.length,
+      failed: mine.filter((r) => r.failed).length,
+      spans: mine
+        .map((r) => ({ x0: xOf(r.start, w), x1: xOf(r.end ?? now, w), failed: r.failed }))
+        .sort((a, b) => Number(a.failed) - Number(b.failed)),
+    };
+  });
+}
+
+/** The period's runs, each once (a run across a midnight is on two days' rows), and how many failed. */
+export function periodCount(runs: readonly TimelineRun[], from: number, to: number, now: number): { runs: number; failed: number } {
+  const mine = runs.filter((r) => isRun(r) && inWindow(r, { from, to, now }));
+  return { runs: mine.length, failed: mine.filter((r) => r.failed).length };
+}
+
+/** The period's sentence: how many ran and, when any did, how many of them failed. */
+export function periodSay(span: TimelinePeriod, c: { runs: number; failed: number }): string {
+  const title = t(`timeline.title.${span}`);
+  if (!c.runs) return t(`timeline.empty.${span}`);
+  return c.failed ? t('timeline.say.periodFailed', { span: title, total: c.runs, failed: c.failed }) : t('timeline.say.period', { span: title, total: c.runs });
+}
+
+const hostDate = (at: number, offsetMin: number) => {
+  const d = new Date(at + offsetMin * 60_000);
+  return { month: t(`clock.month${d.getUTCMonth()}` as TranslationKey), day: d.getUTCDate(), weekday: t(`clock.day${d.getUTCDay()}` as TranslationKey) };
+};
+
+/** A day's name: 오늘 for today, else its date ("12월 2일 (화)"). */
+export const dayText = (day: number, now: number, offsetMin: number): string =>
+  day === hostMidnight(now, offsetMin) ? t('timeline.title.today') : t('timeline.date', hostDate(day, offsetMin));
+
+/** A time on a past day's chart: "14:05", with its date when it is on another day ("12월 1일 23:10"). */
+export function timeOn(at: number, w: TimeWindow, offsetMin: number): string {
+  const time = clockText(at, offsetMin);
+  return at >= w.from && at < w.to ? time : t('timeline.dateTime', { ...hostDate(at, offsetMin), time });
 }
 
 // ── Placing the runs ─────────────────────────────────────────

@@ -39,7 +39,7 @@ import { appendEvent, eventsPath, isoLocal, shortStamp } from './events.js';
 import { branchFromTitle, checkBranchName } from './git/branchName.js';
 import { NO_FETCH_ENV } from './git/gitRun.js';
 import type { Jobs } from './jobs.js';
-import { jobsDir } from './jobs.js';
+import { historyRows, jobsDir } from './jobs.js';
 import { writeAtomic } from './messenger.js';
 import type { WorkerRole } from './registry.js';
 
@@ -239,6 +239,32 @@ export interface WorkerRun {
 }
 
 /** The daemon's side: start, list, recover. */
+/** A record's office row (CodexTask), `provider: engine`; the office adds its character (`agentId`). */
+function taskRow(r: CodexRecord): Omit<CodexTask, 'agentId'> {
+  return {
+    id: r.id,
+    project: r.project ?? '?',
+    model: r.model,
+    state: r.state,
+    pid: r.pid,
+    branch: r.branch,
+    created: r.started,
+    // Queued until the worker is up (older records had no `ran`: a pid means it ran).
+    started: r.ran ?? (r.pid !== null ? r.started : null),
+    ended: r.ended,
+    exit: r.exit,
+    resetAt: r.resetAt,
+    progressDone: null,
+    progressTotal: null,
+    commits: r.commits,
+    spec: path.basename(r.spec),
+    title: codexShownTitle(r.title, r.spec),
+    provider: 'engine',
+    ...(r.agent && { agent: r.agent }),
+    ...(r.task && { task: r.task }),
+  };
+}
+
 export class CodexTasks {
   readonly dir: string;
   private watcher: fs.FSWatcher | null = null;
@@ -458,28 +484,14 @@ export class CodexTasks {
 
   /** The office's rows (CodexTask), `provider: engine`. */
   tasks(): Array<Omit<CodexTask, 'agentId'>> {
-    return this.list().map((r) => ({
-      id: r.id,
-      project: r.project ?? '?',
-      model: r.model,
-      state: r.state,
-      pid: r.pid,
-      branch: r.branch,
-      created: r.started,
-      // Queued until the worker is up (older records had no `ran`: a pid means it ran).
-      started: r.ran ?? (r.pid !== null ? r.started : null),
-      ended: r.ended,
-      exit: r.exit,
-      resetAt: r.resetAt,
-      progressDone: null,
-      progressTotal: null,
-      commits: r.commits,
-      spec: path.basename(r.spec),
-      title: codexShownTitle(r.title, r.spec),
-      provider: 'engine',
-      ...(r.agent && { agent: r.agent }),
-      ...(r.task && { task: r.task }),
-    }));
+    return this.list().map(taskRow);
+  }
+
+  /** T-228: every kept record (30 days past its end) that `keep(start, end)` takes, as the office's row.
+   *  `start` is when it was asked for (ms; NaN unreadable), `end` null while it runs or waits. */
+  historyTasks(keep: (start: number, end: number | null) => boolean): Array<Omit<CodexTask, 'agentId'>> {
+    const kept = this.list(true).filter((r) => keep(Date.parse(r.started), r.ended ? Date.parse(r.ended) : null));
+    return historyRows(kept, taskRow, (n) => this.log(`run history: ${n} Codex record(s) left out (unreadable shape)`));
   }
 
   /** D5: every Worker run (records with an assignment), oldest first, from memory. */

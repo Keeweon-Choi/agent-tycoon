@@ -21,6 +21,39 @@ import type { Ask } from './timeline.js';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** One question or permission waiting on the boss: what is asked (the stored text, or the permission's call),
+ *  who asks and since when, 답하기 in its conversation. The 프로젝트 tab's head draws its project's rows too. */
+export function WaitRow({ wait: a, ask, now, first }: { wait: Approval; ask: Ask | undefined; now: number; first: boolean }) {
+  return (
+    <article className="td-ask" data-testid="todo-card" data-reason={a.reason}>
+      <Face name={a.name} />
+      <span className="td-ask-body">
+        <b className="td-ask-text">
+          {a.reason === 'question'
+            ? (ask?.text ?? t('boardLook.approval.questionWhat'))
+            : a.what
+              ? serverLine(a.what)
+              : t('boardLook.approval.permissionWhat')}
+        </b>
+        <small className="td-ask-who">
+          {t(a.reason === 'question' ? 'timeline.todo.asked' : 'timeline.todo.permission', {
+            name: a.name,
+          })}
+          {ask && <> · {timeAgo(iso(ask.since), now)}</>}
+        </small>
+      </span>
+      <Button
+        size="sm"
+        variant={first ? 'accent' : 'default'}
+        title={t('boardLook.approval.answerTitle')}
+        onClick={() => openMessenger(a.agentId)}
+      >
+        {t('boardLook.approval.answer')}
+      </Button>
+    </article>
+  );
+}
+
 export function OwnerToDo({
   waits,
   asks,
@@ -61,42 +94,9 @@ export function OwnerToDo({
         )}
       </header>
       {!warm && <p className="sb-empty td-empty">{t('timeline.todo.empty')}</p>}
-      {waits.map((a, i) => {
-        const ask = asks.find((x) => x.agentId === a.agentId);
-        return (
-          <article
-            key={a.agentId}
-            className="td-ask"
-            data-testid="todo-card"
-            data-reason={a.reason}
-          >
-            <Face name={a.name} />
-            <span className="td-ask-body">
-              <b className="td-ask-text">
-                {a.reason === 'question'
-                  ? (ask?.text ?? t('boardLook.approval.questionWhat'))
-                  : a.what
-                    ? serverLine(a.what)
-                    : t('boardLook.approval.permissionWhat')}
-              </b>
-              <small className="td-ask-who">
-                {t(a.reason === 'question' ? 'timeline.todo.asked' : 'timeline.todo.permission', {
-                  name: a.name,
-                })}
-                {ask && <> · {timeAgo(iso(ask.since), now)}</>}
-              </small>
-            </span>
-            <Button
-              size="sm"
-              variant={i === 0 ? 'accent' : 'default'}
-              title={t('boardLook.approval.answerTitle')}
-              onClick={() => openMessenger(a.agentId)}
-            >
-              {t('boardLook.approval.answer')}
-            </Button>
-          </article>
-        );
-      })}
+      {waits.map((a, i) => (
+        <WaitRow key={a.agentId} wait={a} ask={asks.find((x) => x.agentId === a.agentId)} now={now} first={i === 0} />
+      ))}
       {review > 0 && (
         <button
           type="button"

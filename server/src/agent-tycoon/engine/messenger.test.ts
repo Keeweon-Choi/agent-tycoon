@@ -1990,7 +1990,7 @@ describe('K1: quiet notices (F-12)', () => {
 
   it('an FYI never wakes a resting session (idle or off) and rides in its next paste', async () => {
     const r = rig();
-    const wake = vi.fn(() => Promise.resolve(true));
+    const wake = vi.fn(() => Promise.resolve({ ok: true }));
     r.engine.wake = wake;
     // Off: no wake, no inbox; it waits in the queue.
     expect(await r.m.send(notice('alpha', 'limit wait', 'fyi', 'beta'))).toMatchObject({ delivered: 'queued' });
@@ -2067,7 +2067,7 @@ describe('K1: quiet notices (F-12)', () => {
     const r = rig();
     const wake = vi.fn(() => {
       r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
-      return Promise.resolve(true);
+      return Promise.resolve({ ok: true });
     });
     r.engine.wake = wake;
     expect(await r.m.send({ ...boss('alpha', 'do it'), notice: 'fyi' as const })).toMatchObject({ delivered: 'pane' });
@@ -2096,7 +2096,7 @@ describe('ROOM-MODES: a room 공지 rides with the member\'s next message', () =
   it('queues, wakes nobody, then goes after the owner\'s words; the DM view cuts it', async () => {
     const ledger = new TurnLedger();
     const r = rig({ ledger });
-    const wake = vi.fn(() => Promise.resolve(true));
+    const wake = vi.fn(() => Promise.resolve({ ok: true }));
     r.engine.wake = wake;
     expect(await r.m.send(notice('alpha', '배포는 3시'))).toMatchObject({ delivered: 'queued' });
     expect(wake).not.toHaveBeenCalled();

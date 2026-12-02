@@ -1014,33 +1014,62 @@ export class Engine {
 
   /** A messenger message wakes only a project Claude retired for idleness.
    * The caller then types that original message into the resumed session, so
-   * there is no automatic recovery turn in front of it. */
-  async wake(name: string): Promise<boolean> {
+   * there is no automatic recovery turn in front of it. Never rejects: a refusal or failure is
+   * an `ok: false` outcome whose `error` is the text an engineAction start gets for it (T-216).
+   * `device`: a person tapped 깨우기 there, so the start is theirs (`gui:<device>`, by person), as
+   * an engineAction start from the page; without it the wake is the engine's own (a message). */
+  private readonly wakes = new Map<string, Promise<Outcome>>();
+  async wake(name: string, device?: string): Promise<Outcome> {
     // Nothing is started that could not be saved (commit refuses a broken registry).
     if (this.broken) {
       this.log(`wake "${name}": not started (${this.file}: ${this.broken})`);
-      return false;
+      return fail(this.broken === SWAP_UNFINISHED ? SWAP_UNFINISHED : koText('registry_unreadable'));
     }
+    // `live`: the holder is looked at (in the queue, after a refresh); before it, only the words do.
+    const refusal = (q: ProjectRecord | undefined, live: boolean): string | null =>
+      !q
+        ? koText('project_unknown_short')
+        : !q.wantRunning
+          ? koText('wake_off')
+          : // T-216: the old conversation must not come back while its renewal waits to replace it.
+            this.renewals.has(q.name)
+            ? koText('project_renewing', { name: q.name })
+            : live && this.holder(q)
+            ? koText('wake_awake')
+            : !this.watcher.retiredForIdleness(q)
+              ? koText(this.holder(q) ? 'wake_awake' : 'wake_not_resting')
+              : null;
     let p = this.find(name);
-    if (!p || !p.wantRunning || !this.watcher.retiredForIdleness(p) || this.running.has(name)) return false;
-    this.running.add(name);
-    let out: Outcome;
-    try {
-      out = await this.enqueue(async () => {
-        this.refresh();
-        p = this.find(name);
-        if (!p || !p.wantRunning || this.holder(p)) return { ok: false, error: 'already live' };
-        if (!this.watcher.retiredForIdleness(p)) return { ok: false, error: 'not resting' };
-        return this.startProject(p, 'messenger');
-      });
-    } catch (err) {
-      out = fail(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.running.delete(name);
-    }
-    this.log(`wake "${name}": ${out.ok ? `ok bg=${out.bgId ?? '-'}` : `failed (${out.error})`}`);
-    this.refresh();
-    return out.ok;
+    const early = refusal(p, false);
+    if (early) return fail(early);
+    // T-216: a second caller (a tap, a message's wake) joins the start under way: the same outcome,
+    // recorded as the first caller's start. Only a wake past its refusals is shared.
+    const under = this.wakes.get(name);
+    if (under) return under;
+    if (this.running.has(name)) return fail(koText('project_busy', { name }));
+    // Synchronous up to the enqueue: `running` and `wakes` hold the name before any other caller runs.
+    const run = (async (): Promise<Outcome> => {
+      this.running.add(name);
+      let out: Outcome;
+      try {
+        out = await this.enqueue(async () => {
+          this.refresh();
+          p = this.find(name);
+          const why = refusal(p, true);
+          return why ? fail(why) : this.startProject(p!, device === undefined ? 'messenger' : `gui:${device}`);
+        });
+      } catch (err) {
+        this.log(`wake "${name}": ${err instanceof Error ? err.message : String(err)}`);
+        out = fail(koText('engine_error'));
+      } finally {
+        this.running.delete(name);
+      }
+      this.log(`wake "${name}": ${out.ok ? `ok bg=${out.bgId ?? '-'}` : `failed (${out.error})`}`);
+      this.refresh();
+      return out;
+    })().finally(() => this.wakes.delete(name));
+    this.wakes.set(name, run);
+    return run;
   }
 
   /**

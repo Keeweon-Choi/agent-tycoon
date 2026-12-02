@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import type {
   EngineAction,
   EngineActionKind,
@@ -2155,6 +2156,8 @@ describe('engine watch (T-0091): a wantRunning session that dies while the daemo
     expect(typed[0]).toContain('\ncontinue from here');
     expect(typed[0]).not.toContain('자동 복구');
     expect(r.inbox).toEqual([]);
+    // T-216: a message's wake stays the engine's own start (TOKEN-GUARD provenance).
+    expect(r.events.filter((x) => x.type === 'orch_start').at(-1)).toMatchObject({ source: 'messenger', by: 'engine' });
   });
 
   it('an always-on idle retirement resumes without a prompt and does not consume revive attempts', async () => {
@@ -2684,3 +2687,147 @@ describe('AGENT-UPDATE: agentCli', () => {
     expect(e.agentCli('claude')).toEqual({ bin: null, update: ['update'] }); // missing: refused, not run
   });
 });
+
+// T-216: Engine.wake (a tap on 깨우기, or a message to a resting conversation) against the states in
+// which a person's start is refused. Each state is built through the engine's own paths.
+describe('T-216: a wake during a pending renewal or an adoption', () => {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  function rig(timing: Partial<EngineOptions['timing']> = {}, more: Partial<EngineOptions> = {}) {
+    const events: Array<{ type: string; source: string } & Record<string, unknown>> = [];
+    const inbox: Array<{ name: string; text: string }> = [];
+    const s = setup({
+      extra: {
+        timing: { ...FAST, ...timing },
+        event: (type, source, fields) => events.push({ type, source, ...fields }),
+        writeInbox: (name, text) => (inbox.push({ name, text }), true),
+        ...more,
+      },
+    });
+    return { ...s, events, inbox };
+  }
+  /** alpha on, with a conversation a resume continues; then Claude retires it for idleness. */
+  async function onThenRetired(r: ReturnType<typeof rig>, e: Engine, between?: () => void) {
+    await r.act(e, 'add', 'alpha', { folder: r.folder('alpha') });
+    await r.act(e, 'start', 'alpha');
+    const old = r.project(e, 'alpha')!;
+    r.transcript(r.folder('alpha'), old.sessionId!);
+    between?.();
+    fs.writeFileSync(
+      path.join(r.home, '.claude', 'daemon.log'),
+      `[2026-12-03T01:05:10Z] bg retire ${old.sessionId!.slice(0, 8)}: idle-prompt, idle 8h\n`,
+    );
+    killFakeSessions(r.home);
+    await waitFor(() => {
+      e.refresh();
+      expect(r.project(e, 'alpha')!.live).toBe(false);
+    });
+    return old;
+  }
+
+  it('a pending renewal: the old conversation is not resumed, and the renewal still starts the new one', async () => {
+    // Its turn is over but a background sub-agent runs: the renewal waits (K1 G6), one look per poll.
+    const r = rig({ renewPollMs: 1_500 }, { subagents: () => 1 });
+    const e = r.boot();
+    const old = await onThenRetired(r, e, () => expect(e.renew('alpha', 'HANDOFF', 'cli')).toEqual({ ok: true }));
+    expect(e.renewPending('alpha')).toBe(true);
+    const before = r.bgCalls().length;
+    expect(await e.wake('alpha')).toEqual({ ok: false, error: koText('project_renewing', { name: 'alpha' }) });
+    expect(r.bgCalls()).toHaveLength(before); // nothing resumed
+    // Its next look finds no session: the handoff becomes the new conversation, as it was meant to.
+    await waitFor(() => expect(r.events.some((x) => x.type === 'orch_renew')).toBe(true));
+    expect(r.events.find((x) => x.type === 'orch_renew')).toMatchObject({ ok: true, old_session_id: old.sessionId });
+    expect(r.bgCalls().slice(before).map((c) => c.argv.join(' '))).toEqual(['--bg -n alpha']);
+    expect(r.project(e, 'alpha')!.sessionId).not.toBe(old.sessionId);
+    expect(r.inbox).toEqual([{ name: 'alpha', text: expect.stringContaining('HANDOFF') }]);
+  });
+
+  it('a pending renewal: an owner message is refused the wake, waits in the inbox and is the new conversation’s first turn with the handoff', async () => {
+    // The office's wiring (office.ts): the engine's inbox and start hook are the messenger's.
+    let m: Messenger | undefined;
+    const typed: string[] = [];
+    const events: Array<{ type: string; source: string } & Record<string, unknown>> = [];
+    const s = setup({
+      extra: {
+        timing: { ...FAST, renewPollMs: 1_500 },
+        subagents: () => 1, // the renewal waits for a background sub-agent (K1 G6)
+        event: (type, source, fields) => events.push({ type, source, ...fields }),
+        started: (name) => m?.deliverInbox(name),
+        writeInbox: (name, text, replaces) => m?.writeInbox(name, text, replaces) ?? false,
+        takeInbox: (name, text) => m?.takeInbox(name, text) ?? false,
+      },
+    });
+    const e = s.boot();
+    m = new Messenger({
+      home: s.home,
+      engine: e,
+      typist: { type: (_id, text) => (typed.push(text), Promise.resolve('typed')) },
+      events: new EngineEvents(eventsPath(s.home)),
+      timing: { tickMs: 20, retryMs: 50, ifIdleMs: 10 * 60_000, quietMs: 5_000 },
+    });
+    m.start();
+    cleanup.push(() => m?.dispose());
+    const old = await onThenRetired({ ...s, events, inbox: [] }, e, () =>
+      expect(e.renew('alpha', 'HANDOFF', 'cli')).toEqual({ ok: true }),
+    );
+    expect(e.renewPending('alpha')).toBe(true);
+    const before = s.bgCalls().length;
+    expect(await m.send({ to: 'alpha', text: 'OWNER-MESSAGE', ifIdle: false, from: null, source: 'messenger:linux' })).toMatchObject({
+      ok: true,
+      delivered: 'inbox',
+    });
+    expect(s.bgCalls()).toHaveLength(before); // the old conversation was not resumed for it
+    await waitFor(() => expect(events.find((x) => x.type === 'orch_renew')).toMatchObject({ ok: true, old_session_id: old.sessionId }));
+    expect(s.bgCalls().slice(before).map((c) => c.argv.join(' '))).toEqual(['--bg -n alpha']);
+    await waitFor(() => expect(typed).toHaveLength(1));
+    expect(typed[0]).toContain('HANDOFF');
+    expect(typed[0]).toContain('OWNER-MESSAGE');
+    // Nothing left waiting: both files moved to the inbox's delivered/ folder.
+    const inbox = path.join(s.home, '.config/agent-tycoon/inbox/alpha');
+    expect(fs.readdirSync(inbox).filter((f) => f !== 'delivered')).toEqual([]);
+  });
+
+  // Reached, and not refused (T-216): the conversation a wake resumes is the one the look waits for,
+  // and Claude does not take over a session it retired. Refusing would leave a message sent in the
+  // look's minute in the inbox of an agent nothing wakes. The look then ends as it would anyway.
+  it('a pending adoption (the look for Claude taking the session over): the wake resumes the same conversation once', async () => {
+    const r = rig({ adoptMs: 1_500 });
+    const e = r.boot();
+    const old = await onThenRetired(r, e);
+    const before = r.bgCalls().length;
+    const events = r.events.length;
+    expect(await e.wake('alpha')).toMatchObject({ ok: true });
+    expect(r.bgCalls().slice(before).map((c) => c.argv)).toEqual([['--bg', '--resume', old.sessionId]]);
+    await pause(2_000); // past the look
+    e.refresh();
+    expect(r.project(e, 'alpha')).toMatchObject({ live: true, sessionId: old.sessionId });
+    expect(r.events.slice(events).map((x) => [x.type, x.source])).toEqual([
+      ['orch_exit', 'engine'], // the look's end: the retired process is gone
+      ['orch_start', 'messenger'],
+    ]);
+    expect(r.bgCalls()).toHaveLength(before + 1);
+  });
+
+  it('K1 (B4): a renewal whose new start failed is still recovered by a wake: the new conversation with the handoff', async () => {
+    const r = rig({ renewPollMs: 300 }, { subagents: () => 1 });
+    const e = r.boot();
+    const dir = r.folder('alpha');
+    // Pending (a sub-agent runs), then Claude retires the Lead; the renewal's next look starts the
+    // new conversation, which Claude refuses (an untrusted folder): start_failed, the handoff waits.
+    const old = await onThenRetired(r, e, () => {
+      expect(e.renew('alpha', 'HANDOFF', 'cli')).toEqual({ ok: true });
+      fs.writeFileSync(path.join(dir, '.fake-untrusted'), '');
+    });
+    await waitFor(() => expect(r.events.find((x) => x.type === 'orch_renew')).toMatchObject({ ok: false, code: 'start_failed' }));
+    expect(e.renewFailed('alpha')).toBe(true);
+    expect(e.renewPending('alpha')).toBe(false);
+    fs.rmSync(path.join(dir, '.fake-untrusted'));
+    const before = r.bgCalls().length;
+    expect(await e.wake('alpha')).toMatchObject({ ok: true });
+    expect(r.bgCalls().slice(before).map((c) => c.argv.join(' '))).toEqual(['--bg -n alpha']); // new, no --resume
+    expect(r.events.filter((x) => x.type === 'orch_start').at(-1)).toMatchObject({ new_conversation: true });
+    expect(r.project(e, 'alpha')!.sessionId).not.toBe(old.sessionId);
+    expect(e.renewFailed('alpha')).toBe(false);
+    expect(r.inbox).toEqual([{ name: 'alpha', text: expect.stringContaining('HANDOFF') }]);
+  });
+});
+

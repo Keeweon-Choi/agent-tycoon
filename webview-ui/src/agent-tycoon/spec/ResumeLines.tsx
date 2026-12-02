@@ -88,7 +88,6 @@ function Item({ item }: { item: ResumeItem }) {
 
 /** One line: the label, then its items in a row, a source mark where the source changes. */
 function Line({ line, at, now }: { line: ResumeLine; at?: string; now: number }) {
-  const note = line.note && <span className="brs-note">{t(`brainResume.note.${line.note}`)}</span>;
   return (
     <li>
       <details
@@ -111,7 +110,6 @@ function Line({ line, at, now }: { line: ResumeLine; at?: string; now: number })
                 <Item item={x} />
               </span>
             ))}
-            {note && <> {note}</>}
           </span>
         </summary>
         <ul className="brs-full">
@@ -124,7 +122,6 @@ function Line({ line, at, now }: { line: ResumeLine; at?: string; now: number })
             <li className="ov-muted">{t('brainResume.more', { count: line.more })}</li>
           )}
           {!line.items.length && <li className="ov-muted">{t(`brainResume.empty.${line.key}`)}</li>}
-          {note && <li>{note}</li>}
         </ul>
       </details>
     </li>
@@ -158,6 +155,8 @@ export function ResumeLines({ project }: { project: string }) {
     approvals: approvalsFor(approvals, project),
     leadActivity: visual?.ring === 'working' ? visual.text : null,
   });
+  // The handoff's note is the same on every line it concerns: said once, in the head (T-213).
+  const note = lines.find((l) => l.note)?.note;
   return (
     <section
       className="ov-panel brs"
@@ -167,7 +166,11 @@ export function ResumeLines({ project }: { project: string }) {
       <h3>
         <PixelIcon name="flag" />
         {t('brainResume.title')}
-        <small className="brs-sub">{t('brainResume.subtitle')}</small>
+        {note && (
+          <small className="brs-note" data-testid="brs-note" data-note={note}>
+            {t(`brainResume.note.${note}`)}
+          </small>
+        )}
       </h3>
       <ul className="brs-lines">
         {lines.map((l) => (

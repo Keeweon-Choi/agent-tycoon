@@ -90,56 +90,63 @@ export function GroupRooms({ find = '' }: { find?: string }) {
         </p>
       )}
       <ul aria-label={t('messenger.roomList')}>
-        {rooms.map((room) => {
-          const unread = unreadCount(room.updates ?? [], m.read[`room:${room.id}`]);
-          const on = m.activeRoom === room.id;
-          return (
-            <li key={room.id} className="msg-row flex items-stretch" data-on={on || undefined}>
-              <button
-                type="button"
-                data-testid={`group-room-row-${room.id}`}
-                className="flex-1 min-w-0 flex items-center gap-10 px-8 py-6 text-left"
-                aria-current={on || undefined}
-                aria-label={`${serverLine(room.name)}${unread ? t('messenger.unread', { count: unread }) : ''}`}
-                onClick={() => showRoom(room.id)}
-              >
-                <span className="msg-file-tile size-34! text-sm" aria-hidden="true">
-                  #
-                </span>
-                <span className="flex-1 min-w-0">
-                  <span className="flex gap-4">
-                    <strong className="text-sm truncate min-w-0">{serverLine(room.name)}</strong>
-                    <span
-                      className="shrink-0 whitespace-nowrap text-xs text-text-muted"
-                      title={t('messenger.memberPillLabel', { count: room.members.length })}
-                    >
-                      {t('messenger.memberPill', { count: room.members.length })}
-                    </span>
-                    {room.lastAt && (
-                      <span className="ml-auto text-2xs text-text-muted">{clock(room.lastAt)}</span>
-                    )}
-                  </span>
-                  <span className="flex items-center gap-4">
-                    <span className="msg-row-sub text-xs text-text-muted truncate flex-1">
-                      {room.preview ? serverLine(room.preview) : t('uiaudit.noChat')}
-                    </span>
-                    {unread > 0 && (
-                      <span className="msg-count ui-notch text-2xs">{unread > 99 ? '99+' : unread}</span>
-                    )}
-                  </span>
-                </span>
-              </button>
-              <PinButton
-                id={roomKey(room)}
-                pinned={m.pinned.includes(roomKey(room))}
-                readOnly={officeReadOnly}
-                className=""
-              />
-            </li>
-          );
-        })}
+        {rooms.map((room) => (
+          <RoomRow key={room.id} room={room} />
+        ))}
       </ul>
     </section>
+  );
+}
+
+/** One room's row: in 단톡방, or in 즐겨찾기 when pinned (T-227). */
+export function RoomRow({ room }: { room: GroupRoom }) {
+  const m = useMessenger();
+  const { officeReadOnly } = useAgtyStore();
+  const unread = unreadCount(room.updates ?? [], m.read[`room:${room.id}`]);
+  const on = m.activeRoom === room.id;
+  return (
+    <li className="msg-row flex items-stretch" data-on={on || undefined}>
+      <button
+        type="button"
+        data-testid={`group-room-row-${room.id}`}
+        className="flex-1 min-w-0 flex items-center gap-10 px-8 py-6 text-left"
+        aria-current={on || undefined}
+        aria-label={`${serverLine(room.name)}${unread ? t('messenger.unread', { count: unread }) : ''}`}
+        onClick={() => showRoom(room.id)}
+      >
+        <span className="msg-file-tile size-34! text-sm" aria-hidden="true">
+          #
+        </span>
+        <span className="flex-1 min-w-0">
+          <span className="flex gap-4">
+            <strong className="text-sm truncate min-w-0">{serverLine(room.name)}</strong>
+            <span
+              className="shrink-0 whitespace-nowrap text-xs text-text-muted"
+              title={t('messenger.memberPillLabel', { count: room.members.length })}
+            >
+              {t('messenger.memberPill', { count: room.members.length })}
+            </span>
+            {room.lastAt && (
+              <span className="ml-auto text-2xs text-text-muted">{clock(room.lastAt)}</span>
+            )}
+          </span>
+          <span className="flex items-center gap-4">
+            <span className="msg-row-sub text-xs text-text-muted truncate flex-1">
+              {room.preview ? serverLine(room.preview) : t('uiaudit.noChat')}
+            </span>
+            {unread > 0 && (
+              <span className="msg-count ui-notch text-2xs">{unread > 99 ? '99+' : unread}</span>
+            )}
+          </span>
+        </span>
+      </button>
+      <PinButton
+        id={roomKey(room)}
+        pinned={m.pinned.includes(roomKey(room))}
+        readOnly={officeReadOnly}
+        className=""
+      />
+    </li>
   );
 }
 

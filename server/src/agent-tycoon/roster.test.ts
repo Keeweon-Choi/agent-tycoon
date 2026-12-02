@@ -249,6 +249,24 @@ describe('the roster store', () => {
     expect(Object.keys(json.projects.alpha.executions)).toEqual(['claude:1']);
   });
 
+  it('T-231: keeps the spawner transcript of a new binding across a restart; lookups are own keys only, and copies', () => {
+    const s = store();
+    s.bind('alpha', 'claude:t1', { ...CLAUDE, transcript: '/h/.claude/projects/p/s1.jsonl' });
+    s.bind('alpha', 'claude:t2', { ...CLAUDE, transcript: null });
+    // A re-bind never moves where the run was spawned.
+    s.release('claude:t1');
+    const again = store();
+    again.bind('alpha', 'claude:t1', { ...CLAUDE, transcript: '/h/.claude/projects/p/s2.jsonl' }, true);
+    expect(again.bindingOf('claude:t1')).toMatchObject({ project: 'alpha', binding: { transcript: '/h/.claude/projects/p/s1.jsonl' } });
+    expect(again.bindingOf('claude:t2')?.binding).not.toHaveProperty('transcript');
+    const copy = again.bindingOf('claude:t1')!.binding;
+    copy.paid.push('x');
+    copy.transcript = '/elsewhere';
+    expect(again.bindingOf('claude:t1')!.binding).toMatchObject({ paid: [], transcript: '/h/.claude/projects/p/s1.jsonl' });
+    for (const id of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'claude:__proto__'])
+      expect(again.bindingOf(id), id).toBeNull();
+  });
+
   it('the same name can live in two projects, never twice in one', () => {
     const s = store(7);
     for (let i = 0; i < 5; i++) s.bind('alpha', `claude:a${i}`, CLAUDE);

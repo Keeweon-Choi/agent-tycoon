@@ -775,3 +775,9 @@ export const ACP_STDERR_KEEP = 2_048;
 /** Reports one socket may log per window; the rest are counted and summed up once the window ends. */
 export const WEBVIEW_ERROR_BURST = 10;
 export const WEBVIEW_ERROR_WINDOW_MS = 60_000;
+
+// ── T-228: the 타임라인's 7일 / 30일 (office/runHistory.ts) ──
+/** The longest range a runHistory request may ask for: the page's 30일 and two days of margin (ms). */
+export const RUN_HISTORY_MAX_MS = 32 * 24 * 60 * 60 * 1000;
+/** A runHistory requestId's length at most (a longer one is not answered). */
+export const RUN_HISTORY_ID_MAX = 128;

@@ -140,6 +140,7 @@ import { engineRoutes } from './office/engineRoutes.js';
 import { type FloorPlan, OfficeFloors } from './office/floors.js';
 import { OfficePermissions } from './office/permissions.js';
 import { OfficeRooms } from './office/rooms.js';
+import { runHistoryReply } from './office/runHistory.js';
 import { WorkerRuns } from './office/workerRuns.js';
 import { registerOwnerProfileRoutes } from './ownerProfile.js';
 import { builtInPacksDir, builtInSheetDirs, PackStore } from './packs.js';
@@ -677,6 +678,9 @@ export class Office {
         const key = this.binder.keyOf(id);
         return (key && this.world.agents.find((a) => a.key === key)?.name) || null;
       },
+      transcriptOf: (id) => this.opts.store.get(id)?.jsonlFile || null,
+      sidecarOf: (leadId, spawnId) => this.opts.store.get(leadId)?.spawnSidecars?.get(spawnId) ?? null,
+      projectsRoot: path.join(home, '.claude', 'projects'),
       live: () => this.levelsLive,
       changed: () => {
         this.pinLooks();
@@ -1034,6 +1038,7 @@ export class Office {
       work: this.work,
       entryOf: (id) => this.entryOf(id),
       leads: () => this.leads(),
+      binding: (execution) => this.roster.bindingOf(execution)?.binding ?? null,
       readScreen: (id) => this.permission.readScreen(id),
       publish: (m) => this.publish(m),
       officeState: () => this.officeState(),
@@ -2436,6 +2441,17 @@ export class Office {
     }
     if (msg.type === 'codexUsageCheck') {
       void this.checkCodexUsage(send, privileged);
+      return;
+    }
+    if (msg.type === 'runHistory') {
+      // T-228: read-only facts the pushed lists already carry (for a longer range): any accepted socket, its answer to it alone.
+      const reply = runHistoryReply(msg, {
+        jobs: (keep) => this.jobs?.historyJobs(keep) ?? [],
+        codex: (keep) => this.codex?.historyTasks(keep) ?? [],
+        subagents: (from, to) => this.temps.runsBetween(from, to),
+      });
+      if (reply) send({ ...reply });
+      else console.warn('[agty] malformed runHistory dropped');
       return;
     }
     if (this.push?.onClientMessage(msg, send, privileged)) return;

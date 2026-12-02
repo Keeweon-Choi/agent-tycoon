@@ -13,83 +13,16 @@ import path from 'node:path';
 
 import type { Locator, Page } from '@playwright/test';
 
-import { openOfficeWindow } from '../../../server/src/agent-tycoon/testHome';
 import { expect, test } from '../../fixtures/standalone';
+import { busyAgents, busyScenarios, fileTheWork, openBoardTab, QUESTION } from '../../helpers/boardOffice';
 import { sendMessage } from '../../helpers/messenger';
-import { claudeScenario } from '../../helpers/mock-claude';
 import { ringOf } from '../../helpers/office';
-import type { StandaloneSession } from '../../helpers/standalone';
-import { buildAssistantTextRecord, buildAssistantToolUseRecord, buildTurnDurationRecord } from '../../helpers/team';
 
-const QUESTION = '배포 전 검사가 끝났어요. 지금 배포할까요?';
 const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t212');
 const shot = (name: string) => test.info().outputPath(name);
-/** How long the working Leads stay at work: past the end of the spec. */
-const WORK_MS = 6 * 60_000;
-/** A running command's output, a little apart: the session is busy and not stuck on a permission. */
-const TICK_MS = 4_000;
-
-/** beta's turn: one command that keeps printing (bash_progress), as a long test run does. */
-function keepsRunning() {
-  let s = claudeScenario('beta keeps working')
-    .forAgent('beta')
-    .onPrompt('자동 복구')
-    .at(300)
-    .appendJsonl(buildAssistantToolUseRecord('tu-beta', 'Bash', { command: 'npm run e2e' }));
-  for (let at = 300 + TICK_MS; at < WORK_MS; at += TICK_MS)
-    s = s.at(at).appendJsonl({ type: 'progress', parentToolUseID: 'tu-beta', data: { type: 'bash_progress', output: '.' } });
-  return s.at(WORK_MS).appendJsonl(buildTurnDurationRecord()).build();
-}
-
-const scenarios = [
-  claudeScenario('alpha asks once it is back')
-    .forAgent('alpha')
-    .onPrompt('자동 복구')
-    .at(300)
-    .appendJsonl(buildAssistantTextRecord(QUESTION))
-    .at(400)
-    .appendJsonl(buildTurnDurationRecord())
-    .build(),
-  keepsRunning(),
-  // gamma hands a piece of work to a sub-agent that is still at it.
-  claudeScenario('gamma hands work to a sub-agent')
-    .forAgent('gamma')
-    .onPrompt('자동 복구')
-    .at(300)
-    .appendJsonl(buildAssistantToolUseRecord('tu-sub', 'Task', { description: '공지 화면 조사', prompt: 'look' }))
-    .at(WORK_MS)
-    .appendJsonl(buildTurnDurationRecord())
-    .build(),
-];
-
-async function agty(standalone: StandaloneSession, args: string[], cwd?: string) {
-  const r = await standalone.agty(args, cwd ? { cwd } : {});
-  expect(r.code, `agty ${args.join(' ')}: ${r.stdout}${r.stderr}`).toBe(0);
-}
-
-/** The issues and the jobs of the scene, filed as the agents' own shells would. */
-async function fileTheWork(standalone: StandaloneSession) {
-  const add = (title: string, project: string, status: string) => agty(standalone, ['task', 'add', title, '--project', project, '--status', status]);
-  await add('설정 화면의 모델 목록', 'beta', 'doing'); // T-1
-  await add('긴 답이 4000자에서 잘림', 'beta', 'doing'); // T-2, beta's latest change
-  await add('공지를 누가 받았는지', 'gamma', 'doing'); // T-3
-  await add('폰 터미널의 Face ID 단추', 'beta', 'review'); // T-4
-  await add('알림 소리 끄기', 'gamma', 'review'); // T-5
-  await add('배포 열쇠를 기다려요', 'delta', 'blocked'); // T-6
-  await add('로그인 화면 글자 크기', 'gamma', 'done'); // T-7
-  const cwd = standalone.agentFolder('beta');
-  await agty(standalone, ['job', '-d', '배포 전 검사', "echo 'checking'; exit 1"], cwd);
-  await agty(standalone, ['job', '-d', 'e2e 묶음', 'sleep 600'], cwd);
-}
 
 async function openSummary(page: Page): Promise<{ win: Locator; summary: Locator }> {
-  const win = page.locator('[data-hud-window="office"]');
-  // A reload restores the window as it was (maximized, the icon hidden behind it); otherwise open it.
-  await win.or(page.locator('[data-hud-id="icon:office"] button')).first().waitFor();
-  if (!(await win.isVisible())) await openOfficeWindow(page);
-  const max = win.getByRole('button', { name: '최대화', exact: true });
-  if (await max.isVisible()) await max.click();
-  await win.getByRole('button', { name: '요약', exact: true }).click();
+  const win = await openBoardTab(page, '요약');
   return { win, summary: win.getByTestId('summary') };
 }
 
@@ -102,8 +35,8 @@ test.describe('a busy office', () => {
   test.use({
     viewport: { width: 1440, height: 900 },
     standaloneOptions: {
-      agents: [{ name: 'alpha' }, { name: 'beta' }, { name: 'gamma' }, { name: 'delta' }, { name: 'echo', running: false }],
-      scenarios,
+      agents: busyAgents,
+      scenarios: busyScenarios,
     },
   });
 
@@ -179,7 +112,8 @@ test.describe('a busy office', () => {
     // A row opens its project; its issue chip that issue; its run chips the 실행 tab on that project.
     const body = win.getByTestId('workbench-body');
     await row('beta').getByTestId('summary-row-open').click({ position: { x: 24, y: 24 } });
-    await expect(win.getByRole('combobox', { name: '개발 프로젝트' })).toHaveValue('beta');
+    // The 프로젝트 tab, its list beside a wide window's project, shows beta (T-213: the picker only on a narrow one).
+    await expect(win.getByTestId('project-head')).toHaveAttribute('data-project', 'beta');
     await win.getByRole('button', { name: '요약', exact: true }).click();
     await row('gamma').getByTestId('summary-issue').click();
     await expect(body).toHaveAttribute('data-tab', 'tasks');

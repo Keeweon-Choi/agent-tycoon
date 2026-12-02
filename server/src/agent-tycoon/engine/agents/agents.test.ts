@@ -656,7 +656,7 @@ describe('TERM-P1: agents in our PTY host', () => {
     // Resting, not dead: the next watch pass does not revive it; a message does (wake).
     await watch();
     expect(idle.calls.filter(([c]) => c === 'start')).toHaveLength(1);
-    expect(await e.wake('alpha-a')).toBe(true);
+    expect(await e.wake('alpha-a')).toMatchObject({ ok: true });
     expect(idle.calls.filter(([c]) => c === 'start')).toHaveLength(2);
   });
 

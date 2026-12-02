@@ -71,6 +71,7 @@ export type ServerMessage =
   | CodexTasks
   | TempStaff
   | SubagentRuns
+  | RunHistoryResult
   | OfficeJobs
   | HwSample
   | DiskUsage
@@ -177,6 +178,7 @@ export type ClientMessage =
   | StatusView
   | ChatView
   | ChatHistory
+  | RunHistory
   | ChatSearch
   | ChatSearchAll
   | ChatFiles
@@ -1277,9 +1279,18 @@ export type SubagentRunEnd = 'end' | 'restart';
 
 export type SubagentRunSeen = 'spawn' | 'tool' | 'replay';
 
-export interface OfficeJobs {
-  type: 'officeJobs';
+export interface RunHistoryResult {
+  type: 'runHistoryResult';
+  requestId: string;
+  from: number;
+  to: number;
   jobs: OfficeJob[];
+  codex: CodexTask[];
+  subagents: SubagentRun[];
+  subagentsFrom?: string;
+  error?: string;
+  errorCode?: string;
+  errorParams?: Record<string, string | number>;
 }
 
 export interface OfficeJob {
@@ -1324,6 +1335,11 @@ export interface OfficeJobRun {
 }
 
 export type RunRole = 'dev' | 'test' | 'typecheck' | 'other';
+
+export interface OfficeJobs {
+  type: 'officeJobs';
+  jobs: OfficeJob[];
+}
 
 export interface HwSample {
   type: 'hwSample';
@@ -1432,12 +1448,12 @@ export interface DiskUsage {
 }
 
 export interface DiskUsageRow {
-  kind: AnonymousSchema_716;
+  kind: AnonymousSchema_726;
   bytes: number;
   partial: boolean;
 }
 
-export type AnonymousSchema_716 =
+export type AnonymousSchema_726 =
   'claude' | 'worktrees' | 'logs' | 'hostLog' | 'delivered' | 'roomLogs' | 'office';
 
 export interface HwSensorToolState {
@@ -1503,16 +1519,16 @@ export interface CodexUsageCheckResult {
 
 export interface AgentCliState {
   type: 'agentCliState';
-  state: AnonymousSchema_756;
+  state: AnonymousSchema_766;
   command: string;
   again?: boolean;
 }
 
-export type AnonymousSchema_756 = 'missing' | 'restarting' | 'failed';
+export type AnonymousSchema_766 = 'missing' | 'restarting' | 'failed';
 
 export interface AgentRules {
   type: 'agentRules';
-  language: AnonymousSchema_760;
+  language: AnonymousSchema_770;
   defaults: string;
   useBuiltInRules: boolean;
   text: string;
@@ -1521,15 +1537,15 @@ export interface AgentRules {
   errorParams?: Record<string, string | number>;
 }
 
-export type AnonymousSchema_760 = 'ko' | 'en';
+export type AnonymousSchema_770 = 'ko' | 'en';
 
 export interface NewAgentPermission {
   type: 'newAgentPermission';
-  mode: AnonymousSchema_767;
+  mode: AnonymousSchema_777;
   error?: string;
 }
 
-export type AnonymousSchema_767 = '' | 'ask' | 'bypass';
+export type AnonymousSchema_777 = '' | 'ask' | 'bypass';
 
 export interface GpuBoard {
   type: 'gpuBoard';
@@ -1745,12 +1761,24 @@ export interface WorkContent {
   title?: string;
   items: ChatItem[];
   append?: boolean;
+  cut?: boolean;
+  run?: WorkRun;
   error?: string;
   errorCode?: string;
   errorParams?: Record<string, string | number>;
 }
 
-export type WorkKind = 'subagent' | 'teammate';
+export type WorkKind = 'subagent' | 'teammate' | 'run';
+
+export interface WorkRun {
+  state: WorkRunState;
+  fileMissing: boolean;
+  started?: string;
+  ended?: string;
+  spawner?: string;
+}
+
+export type WorkRunState = 'running' | 'finished' | 'endUnconfirmed';
 
 export interface ChatSendResult {
   type: 'chatSendResult';
@@ -2136,13 +2164,13 @@ export interface ProjectImportResult {
 export interface ProjectImportItemResult {
   folder: string;
   name: string;
-  status: AnonymousSchema_1144;
+  status: AnonymousSchema_1159;
   reason?: string;
   errorCode?: string;
   errorParams?: Record<string, string | number>;
 }
 
-export type AnonymousSchema_1144 = 'added' | 'skipped' | 'failed' | 'removed';
+export type AnonymousSchema_1159 = 'added' | 'skipped' | 'failed' | 'removed';
 
 export interface ProjectImportSuggestion {
   type: 'projectImportSuggestion';
@@ -2201,10 +2229,10 @@ export interface JobDigest {
 
 export interface JobDigestStep {
   name: string;
-  state: AnonymousSchema_1172;
+  state: AnonymousSchema_1187;
 }
 
-export type AnonymousSchema_1172 = 'done' | 'running' | 'failed' | 'waiting';
+export type AnonymousSchema_1187 = 'done' | 'running' | 'failed' | 'waiting';
 
 export interface JobDigestLine {
   text: string;
@@ -2871,7 +2899,7 @@ export interface ReviewNoteWrite {
   requestId: string;
   project: string;
   task: string;
-  op: AnonymousSchema_1508;
+  op: AnonymousSchema_1523;
   id?: string;
   file?: string;
   side?: 'new';
@@ -2880,7 +2908,7 @@ export interface ReviewNoteWrite {
   body?: string;
 }
 
-export type AnonymousSchema_1508 = 'add' | 'edit' | 'delete';
+export type AnonymousSchema_1523 = 'add' | 'edit' | 'delete';
 
 export interface ReviewSend {
   type: 'reviewSend';
@@ -2944,6 +2972,13 @@ export interface ChatHistory {
   requestId: string;
   before?: string;
   until?: number;
+}
+
+export interface RunHistory {
+  type: 'runHistory';
+  requestId: string;
+  from: number;
+  to: number;
 }
 
 export interface ChatSearch {
@@ -3039,10 +3074,10 @@ export interface GroupThread {
   requestId: string;
   room: string;
   posts: string[];
-  mode?: AnonymousSchema_1603;
+  mode?: AnonymousSchema_1622;
 }
 
-export type AnonymousSchema_1603 = 'probe' | 'fold';
+export type AnonymousSchema_1622 = 'probe' | 'fold';
 
 export interface GroupPost {
   type: 'groupPost';
@@ -3055,14 +3090,14 @@ export interface GroupPost {
 export interface GroupAction {
   type: 'groupAction';
   requestId: string;
-  action: AnonymousSchema_1610;
+  action: AnonymousSchema_1629;
   id?: string;
   name?: string;
   members?: string[];
   on?: boolean;
 }
 
-export type AnonymousSchema_1610 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
+export type AnonymousSchema_1629 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
 
 export interface SlashCommands {
   type: 'slashCommands';
@@ -3289,12 +3324,12 @@ export interface PushSubscribe {
   kindsOff?: NoticeKind[];
   subagents: boolean;
   remoteTurnEnds?: boolean;
-  lang?: AnonymousSchema_1731;
+  lang?: AnonymousSchema_1750;
 }
 
 export type NoticeKind = 'turnEnd' | 'attention' | 'job' | 'reply';
 
-export type AnonymousSchema_1731 = 'en' | 'ko';
+export type AnonymousSchema_1750 = 'en' | 'ko';
 
 export interface PushUnsubscribe {
   type: 'pushUnsubscribe';
@@ -3366,19 +3401,19 @@ export interface AgentCliRecheck {
 
 export interface AgentRulesRequest {
   type: 'agentRulesRequest';
-  language: AnonymousSchema_1760;
+  language: AnonymousSchema_1779;
   text?: string;
   useBuiltInRules?: boolean;
 }
 
-export type AnonymousSchema_1760 = 'ko' | 'en';
+export type AnonymousSchema_1779 = 'ko' | 'en';
 
 export interface NewAgentPermissionRequest {
   type: 'newAgentPermissionRequest';
-  mode: AnonymousSchema_1764;
+  mode: AnonymousSchema_1783;
 }
 
-export type AnonymousSchema_1764 = 'ask' | 'bypass';
+export type AnonymousSchema_1783 = 'ask' | 'bypass';
 
 export interface DelegationDecision {
   type: 'delegationDecision';

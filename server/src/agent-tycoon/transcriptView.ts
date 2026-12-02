@@ -567,7 +567,31 @@ export interface LineOptions {
   /** MSG-ALIGN: the employee a sub-agent run was bound to (the roster keeps every run's), stamped on its
    *  task notice so the name and face outlive the employee's reuse and a reload. */
   employeeOf?: (execution: string) => ChatEmployee | undefined;
+  /**
+   * T-231: this is a sub-agent's own transcript and `lead` is who spawned it (its name when known).
+   * Its user lines are that agent's words, so they are marked `from: peer` (with `fromName`): the
+   * prompt, and a later message, which Claude Code writes as a meta record of origin `coordinator`
+   * wrapped in its own template (unwrapped here). An interruption line stays unmarked.
+   */
+  lead?: { name?: string };
 }
+
+/** T-231: Claude Code's wrapper around a message a sub-agent's spawner sent it while it worked. */
+const COORDINATOR_HEAD = 'The coordinator sent a message while you were working:';
+const COORDINATOR_TAIL = 'Address this before completing your current task.';
+const INTERRUPTED_LINE = /^\[Request interrupted by user/;
+
+/** The spawner's own words in a `coordinator` record (the template removed when it is the known one). */
+export function coordinatorText(text: string): string {
+  let t = text.trim();
+  if (!t.startsWith(COORDINATOR_HEAD)) return t;
+  t = t.slice(COORDINATOR_HEAD.length);
+  if (t.trimEnd().endsWith(COORDINATOR_TAIL)) t = t.trimEnd().slice(0, -COORDINATOR_TAIL.length);
+  return t.trim();
+}
+
+const originKind = (origin: unknown): unknown =>
+  origin && typeof origin === 'object' ? (origin as { kind?: unknown }).kind : undefined;
 
 /** A tool result's text in the work view: trimmed, it is a hint of what came back. */
 export const RESULT_MAX = 2000;
@@ -644,8 +668,10 @@ export function lineItems(line: string, n = 0, opts: LineOptions = {}): ChatItem
 
 function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
   if (!r || typeof r !== 'object' || (r.isSidechain === true && !opts.sidechain)) return [];
+  // T-231: a sub-agent's spawner writing to it while it works (a meta record): the spawner's words.
+  const fromLead = !!opts.lead && r.type === 'user' && originKind(r.origin) === 'coordinator';
   // A compaction's summary showed as the owner's message (11-04).
-  if (r.isMeta === true || r.isCompactSummary === true) return [];
+  if ((r.isMeta === true && !fromLead) || r.isCompactSummary === true) return [];
   const at = typeof r.timestamp === 'string' ? Date.parse(r.timestamp) || 0 : 0;
   const base = `${at}-${typeof r.uuid === 'string' ? r.uuid.slice(0, 8) : `n${n}`}`;
   const items: ChatItem[] = [];
@@ -679,6 +705,8 @@ function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
         if (alias) who = { ...who, fromName: alias };
         const employee = who.execution ? opts.employeeOf?.(who.execution) : undefined;
         if (employee) who = { ...who, employee };
+        if (opts.lead && !who.from && !INTERRUPTED_LINE.test(t))
+          who = { ...who, from: 'peer', ...(opts.lead.name && { fromName: opts.lead.name }) };
       }
       let files: ChatAttachment[] = [];
       if (kind === 'assistant' && opts.outbox) {
@@ -699,7 +727,10 @@ function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
   const content = (r.message as { content?: unknown } | undefined)?.content;
   const blocks = Array.isArray(content) ? (content as Block[]) : [];
   const taskNotification = isTaskNotificationOrigin(r.origin);
-  if (r.type === 'user') {
+  if (fromLead) {
+    const words = typeof content === 'string' ? content : blocks.find((b) => b?.type === 'text')?.text;
+    if (typeof words === 'string') text('user', coordinatorText(words));
+  } else if (r.type === 'user') {
     if (typeof content === 'string') text('user', content, taskNotification);
     for (const b of blocks) {
       if (b?.type === 'text') text('user', b.text, taskNotification);
@@ -755,7 +786,7 @@ function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
  * (the sub-agent has a transcript file of its own: a sidecar), which is the
  * sidecar reader's case.
  */
-export function spawnLineItems(line: string, spawnId: string, n = 0): ChatItem[] {
+export function spawnLineItems(line: string, spawnId: string, n = 0, lead?: LineOptions['lead']): ChatItem[] {
   if (!line.includes(spawnId)) return []; // both the spawn and its progress records name it
   let r: Rec;
   try {
@@ -764,7 +795,7 @@ export function spawnLineItems(line: string, spawnId: string, n = 0): ChatItem[]
     return [];
   }
   if (!r || typeof r !== 'object') return [];
-  const opts = { sidechain: true, results: true };
+  const opts: LineOptions = { sidechain: true, results: true, ...(lead && { lead }) };
   if (r.type === 'progress' && r.parentToolUseID === spawnId) {
     const data = r.data as { type?: unknown; message?: Rec } | undefined;
     if (data?.type !== 'agent_progress' || !data.message) return [];
@@ -790,6 +821,7 @@ export function spawnLineItems(line: string, spawnId: string, n = 0): ChatItem[]
       text: text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text,
       id: `${at}-${spawnId.slice(-8)}-prompt`,
       at,
+      ...(lead && { from: 'peer' as const, ...(lead.name && { fromName: lead.name }) }),
     },
   ];
 }
@@ -809,6 +841,9 @@ const NL = 0x0a;
 export class TranscriptTail {
   /** The conversation so far: the last CHAT_MAX_ITEMS items. */
   items: ChatItem[] = [];
+  /** T-227: the newest item that is not a tool line, kept when more tool lines than `max` follow it
+   *  (a working agent): the messenger lists a conversation by its last message. */
+  said: ChatItem | undefined;
   private file: string | null | undefined = undefined;
   private ino = -1;
   private offset = 0;
@@ -869,7 +904,18 @@ export class TranscriptTail {
     this.offset = 0;
     this.partial = Buffer.alloc(0);
     this.items = [];
+    this.said = undefined;
     this.parse.reset?.();
+  }
+
+  /** Items just read, oldest first: the newest one that is not a tool line is `said`. */
+  private note(items: ChatItem[]): ChatItem[] {
+    for (let i = items.length - 1; i >= 0; i--)
+      if (items[i].kind !== 'tool') {
+        this.said = items[i];
+        break;
+      }
+    return items;
   }
 
   /** Items of the complete lines in `buf`; the rest waits in `partial`. A
@@ -878,11 +924,13 @@ export class TranscriptTail {
     const end = buf.lastIndexOf(NL);
     this.partial = Buffer.from(buf.subarray(end + 1));
     if (end < 0) return [];
-    return buf
-      .subarray(0, end)
-      .toString('utf8')
-      .split('\n')
-      .flatMap((l) => this.parse(l, ++this.lines));
+    return this.note(
+      buf
+        .subarray(0, end)
+        .toString('utf8')
+        .split('\n')
+        .flatMap((l) => this.parse(l, ++this.lines)),
+    );
   }
 
   /**
@@ -906,11 +954,12 @@ export class TranscriptTail {
     // Negative line numbers: ids of records without a uuid stay apart from the forward
     // reader's positive ones and sort below the history pages' n0 (older() compares ids).
     let back = 0;
-    return buf
-      .toString('utf8')
-      .split('\n')
-      .flatMap((line) => this.parse(line, --back))
-      .slice(-this.max);
+    return this.note(
+      buf
+        .toString('utf8')
+        .split('\n')
+        .flatMap((line) => this.parse(line, --back)),
+    ).slice(-this.max);
   }
 
   private read(file: string, from: number, to: number): Buffer {

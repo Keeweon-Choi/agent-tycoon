@@ -110,6 +110,7 @@ export class SubagentWatch {
     }
 
     this.subKeys.set(id, { leadId, spawnToolUseId: entry.toolUseId });
+    (lead.spawnSidecars ??= new Map()).set(entry.toolUseId, entry.jsonlPath);
     this.store.set(id, agent);
 
     console.log(

@@ -69,6 +69,7 @@ const ICONS = {
   // FEAT-HUD-CONTROL-CENTER: the control center's open button and a part's ›.
   grid: ['###..###', '###..###', '###..###', '........', '........', '###..###', '###..###', '###..###'],
   right: ['..#.....', '...#....', '....#...', '.....#..', '....#...', '...#....', '..#.....', '........'],
+  left: ['.....#..', '....#...', '...#....', '..#.....', '...#....', '....#...', '.....#..', '........'],
 } as const;
 export type IconName = keyof typeof ICONS;
 
@@ -127,6 +128,7 @@ const OUTLINE: Record<IconName, LucideName> = {
   list: 'list',
   grid: 'layout-grid',
   right: 'chevron-right',
+  left: 'chevron-left',
 };
 
 export function PixelIcon({ name, size = GAME_ICON_PX, className = '' }: { name: IconName; size?: number; className?: string }) {

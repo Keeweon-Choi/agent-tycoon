@@ -98,8 +98,12 @@ export function contactOf(
     }),
     replies: [],
   };
-  if (!items) return c;
-  const last = [...items].reverse().find((i) => i.kind !== 'tool');
+  const found = items ? [...items].reverse().find((i) => i.kind !== 'tool') : undefined;
+  // T-227: the boss's newest message still waiting for the agent (a busy one) is the conversation's last.
+  const waiting = (lead.queued ?? [])
+    .filter((q) => !q.cancelled && q.at > (found?.at ?? 0))
+    .reduce<ChatQueued | undefined>((a, q) => (a && a.at >= q.at ? a : q), undefined);
+  const last: ChatItem | undefined = waiting ? { kind: 'user', text: waiting.text, at: waiting.at, id: waiting.id } : found;
   if (last) {
     // Markdown marks are not words: the list shows plain text (its first line, or all of it when that line is only marks).
     const text =
@@ -115,6 +119,7 @@ export function contactOf(
     if (last.from) c.lastFrom = last.from;
     if (last.fromName) c.lastFromName = last.fromName;
   }
+  if (!items) return c;
   c.replies = items
     .filter((i) => i.kind === 'assistant')
     .slice(-REPLIES_MAX)
@@ -126,6 +131,12 @@ export function contactOf(
     .map((i) => i.at);
   if (ownerAt.length) c.ownerAt = ownerAt;
   return c;
+}
+
+/** T-227: a tail's items for its contact: its last message first when tool lines pushed it out of the view. */
+function listed(tail: TranscriptTail): ChatItem[] {
+  const { items, said } = tail;
+  return said && !items.some((i) => i.kind !== 'tool') ? [said, ...items] : items;
 }
 
 /** How a lead's lines are read: its sent files are copied into its project folder. */
@@ -229,7 +240,8 @@ export class Conversations {
         const last = this.lastRoomReply.get(l.key);
         // Only a reply of the turn the contact is in (a newer post must not show the older one's text).
         const mine = room && last && (last.room.post ?? last.room.name) === (room.post ?? room.name);
-        const items = this.tails.get(l.key)?.items ?? this.glances.get(l.key)?.items ?? null;
+        const tail = this.tails.get(l.key);
+        const items = tail ? listed(tail) : (this.glances.get(l.key)?.items ?? null);
         return contactOf(l, items, room, mine ? { id: last.id, text: last.text } : undefined);
       }),
     );
@@ -489,7 +501,7 @@ export class Conversations {
       const tail = new TranscriptTail(undefined, (line, n) => roomTurns.items(line, n, opts), CHAT_TAIL_BYTES);
       try {
         tail.poll(lead.transcript);
-        items = tail.items;
+        items = listed(tail);
       } catch {
         /* gone since the stat: none */
       }
@@ -500,10 +512,19 @@ export class Conversations {
     return true;
   }
 
-  /** The lead list itself changed (names, ids, canSend). */
+  /** The lead list itself changed (names, ids, canSend), or the boss's waiting messages (T-227: the last one lists). */
   private contactsStale(leads: Lead[]): boolean {
     const sig = JSON.stringify(
-      leads.map((l) => [l.agentId, l.name, l.canSend, !!l.held, !!l.picker, l.project ?? null, l.permission ?? null]),
+      leads.map((l) => [
+        l.agentId,
+        l.name,
+        l.canSend,
+        !!l.held,
+        !!l.picker,
+        l.project ?? null,
+        l.permission ?? null,
+        (l.queued ?? []).filter((q) => !q.cancelled).map((q) => [q.id, q.text]),
+      ]),
     );
     if (sig === this.lastLeads) return false;
     this.lastLeads = sig;

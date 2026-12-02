@@ -2,6 +2,8 @@
  * The read-only work view of a temp (T-0056): what a sub-agent or a teammate
  * is doing, for a client that opened it from the character or
  * from the lead's "+N" list. Not a conversation: nothing here sends.
+ * T-231: also a sub-agent run by its execution id alone (`run`), resolved from
+ * the daemon's own records, with how it stands as far as it is recorded.
  *
  * Like the messenger (conversations.ts) it costs nothing while nobody looks:
  * a reader exists only while a client has its view open (at most MAX_OPEN_PER_CLIENT
@@ -13,10 +15,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { type Refused, refused } from '../../../core/src/agent-tycoon/serverText.js';
-import type { ChatItem, WorkKind } from '../../../core/src/messages.js';
+import type { ChatItem, WorkKind, WorkRun } from '../../../core/src/messages.js';
+import { ID_RE as CODEX_ID_RE } from './engine/codex.js';
 import type { WsSend } from './hooks.js';
 import { maskText } from './mask.js';
-import { lineItems, spawnLineItems, TranscriptTail } from './transcriptView.js';
+import type { Binding } from './roster.js';
+import { lineItems, type LineOptions, spawnLineItems, TranscriptTail } from './transcriptView.js';
 
 export const MAX_OPEN_PER_CLIENT = 2;
 export const MAX_READERS = 8;
@@ -24,6 +28,8 @@ export const MAX_READERS = 8;
 export const WORK_MAX_ITEMS = 150;
 const META_MAX_FILES = 400;
 const META_MAX_BYTES = 8 * 1024;
+/** T-231: how much of a transcript's start is read for its first record (the Lead's prompt). */
+export const HEAD_MAX_BYTES = 1024 * 1024;
 
 export interface WorkTarget {
   kind: WorkKind;
@@ -36,6 +42,10 @@ export interface WorkDelta {
   items: ChatItem[];
   append?: boolean;
   title?: string;
+  /** T-231: the first item (the prompt) was kept and items after it were left out. */
+  cut?: boolean;
+  /** T-231: how a `run` stands. */
+  run?: WorkRun;
 }
 
 export interface WorkReader {
@@ -45,10 +55,11 @@ export interface WorkReader {
   full(): WorkDelta;
 }
 
-const KINDS: readonly string[] = ['subagent', 'teammate'];
+const KINDS: readonly string[] = ['subagent', 'teammate', 'run'];
 const ID_MAX = 200;
 
-/** A well-formed workView: its target and on/off, or null. */
+/** A well-formed workView: its target and on/off, or null. A `run` keeps only its id (checked by
+ *  `parseRunId` when it is resolved, so a bad one is refused with a reason). */
 export function parseWorkView(
   msg: Record<string, unknown>,
 ): { target: WorkTarget; on: boolean } | null {
@@ -56,6 +67,7 @@ export function parseWorkView(
   if (typeof on !== 'boolean' || typeof kind !== 'string' || !KINDS.includes(kind)) return null;
   if (agentId !== undefined && !Number.isInteger(agentId)) return null;
   if (id !== undefined && (typeof id !== 'string' || !id || id.length > ID_MAX)) return null;
+  if (kind === 'run') return id === undefined ? null : { on, target: { kind: 'run', id: id as string } };
   const needsId = kind !== 'teammate';
   if (agentId === undefined || (needsId && id === undefined)) return null;
   return {
@@ -93,22 +105,83 @@ export function seal(d: WorkDelta): WorkDelta {
 
 // ── Readers of Claude transcripts ────────────────────────────
 
+/** Who spawned a sub-agent: its user lines are marked as that agent's (transcriptView `lead`). */
+export interface SubOptions {
+  lead?: LineOptions['lead'];
+}
+
+/** A transcript file's first record, read once per file (same path and inode). */
+class Head {
+  private seen: { file: string; ino: number; items: ChatItem[]; at: number | null } | null = null;
+  constructor(private readonly parse: (line: string, n: number) => ChatItem[]) {}
+
+  read(file: string | null): { items: ChatItem[]; at: number | null } {
+    if (!file) return { items: [], at: null };
+    let fd: number | null = null;
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile()) return { items: [], at: null };
+      if (this.seen?.file === file && this.seen.ino === st.ino) return this.seen;
+      fd = fs.openSync(file, 'r');
+      const buf = Buffer.alloc(Math.min(st.size, HEAD_MAX_BYTES));
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      const end = buf.subarray(0, n).indexOf(0x0a);
+      // No whole first line within the budget (still being written, or too long): none, and look again.
+      if (end < 0) return { items: [], at: null };
+      const line = buf.subarray(0, end).toString('utf8');
+      let at: number | null = null;
+      try {
+        const ts = (JSON.parse(line) as { timestamp?: unknown }).timestamp;
+        at = typeof ts === 'string' ? Date.parse(ts) || null : null;
+      } catch {
+        /* a torn first line: no time */
+      }
+      // The forward reader numbers the first line 1: the same ids for records without a uuid.
+      this.seen = { file, ino: st.ino, items: this.parse(line, 1), at };
+      return this.seen;
+    } catch {
+      return { items: [], at: null };
+    } finally {
+      if (fd !== null) fs.closeSync(fd);
+    }
+  }
+}
+
+/** A transcript reader that also tells when its first record was written. */
+export interface FileReader extends WorkReader {
+  /** The first record's time (null: none readable). */
+  firstAt(): number | null;
+}
+
 /** One transcript file, a temp's own (sidechain top to bottom). `root`: where
- *  it must live (the lead's project dir, or the sessions root). */
-export function fileReader(file: () => string | null, root: string): WorkReader {
-  const tail = new TranscriptTail(WORK_MAX_ITEMS, (l, n) =>
-    lineItems(l, n, { sidechain: true, results: true }),
-  );
+ *  it must live (the lead's project dir, or the sessions root). Its first record (a sub-agent's
+ *  prompt) stays first when the window of WORK_MAX_ITEMS has dropped it (`cut`). */
+export function fileReader(file: () => string | null, root: string, opts: SubOptions = {}): FileReader {
+  const parse = (l: string, n: number) =>
+    lineItems(l, n, { sidechain: true, results: true, ...(opts.lead && { lead: opts.lead }) });
+  const tail = new TranscriptTail(WORK_MAX_ITEMS, parse);
+  const head = new Head(parse);
+  let current: string | null = null;
   const pick = () => {
     const f = file();
-    return f && within(f, root) ? f : null;
+    return (current = f && within(f, root) ? f : null);
+  };
+  // ponytail: `cut` is said whenever the first record is not in the window, also when the window
+  // happens to start right after it (nothing left out); exact counts need a whole-file read.
+  const view = (): WorkDelta => {
+    const first = head.read(current).items;
+    const items = tail.items;
+    if (!first.length || items.some((i) => i.id === first[0].id)) return { items };
+    return { items: [...first, ...items.slice(-(WORK_MAX_ITEMS - first.length))], cut: true };
   };
   return {
     async poll() {
       const d = tail.poll(pick());
-      return d && { items: d.reset ? tail.items : d.added, append: !d.reset };
+      if (!d) return null;
+      return d.reset ? { ...view(), append: false } : { items: d.added, append: true };
     },
-    full: () => ({ items: tail.items }),
+    full: view,
+    firstAt: () => head.read(current).at,
   };
 }
 
@@ -161,16 +234,27 @@ export class SidecarFinder {
   }
 }
 
+/** A sub-agent reader that also says what it found. */
+export interface SubagentReader extends WorkReader {
+  /** Its own transcript (the sidecar's), once found. */
+  file(): string | null;
+  /** Something of it was found: its own transcript, or records in the lead's. */
+  found(): boolean;
+  /** When its first record was written: its own transcript's first line, else the spawn in the lead's. */
+  firstAt(): number | null;
+}
+
 /**
  * A sub-agent by its lead and the spawn's tool_use id: its sidecar transcript
  * when the harness wrote one (background spawns), else the sidechain records
  * the lead logged for it. Both stay inside the lead's project dir.
  */
-export function subagentReader(leadTranscript: string, spawnId: string): WorkReader {
+export function subagentReader(leadTranscript: string, spawnId: string, opts: SubOptions = {}): SubagentReader {
   const root = path.dirname(leadTranscript);
   const finder = new SidecarFinder(leadTranscript, spawnId);
-  const inline = new TranscriptTail(WORK_MAX_ITEMS, (l, n) => spawnLineItems(l, spawnId, n));
-  let own: WorkReader | null = null;
+  const inline = new TranscriptTail(WORK_MAX_ITEMS, (l, n) => spawnLineItems(l, spawnId, n, opts.lead));
+  let own: FileReader | null = null;
+  let ownFile: string | null = null;
   const now = () => own ?? inlineView;
   const inlineView = {
     async poll(): Promise<WorkDelta | null> {
@@ -184,7 +268,8 @@ export function subagentReader(leadTranscript: string, spawnId: string): WorkRea
       if (!own) {
         const file = finder.find();
         if (file) {
-          own = fileReader(() => file, root);
+          ownFile = file;
+          own = fileReader(() => file, root, opts);
           const first = await own.poll(); // a whole new view: replaces the inline one
           return first ?? { items: [] };
         }
@@ -192,6 +277,125 @@ export function subagentReader(leadTranscript: string, spawnId: string): WorkRea
       return now().poll();
     },
     full: () => now().full(),
+    file: () => ownFile,
+    found: () => (own ? !!ownFile && within(ownFile, root) : inline.items.length > 0),
+    firstAt: () => (own ? own.firstAt() : inline.items[0]?.id.endsWith('-prompt') ? inline.items[0].at || null : null),
+  };
+}
+
+// ── T-231: a run by its execution id ─────────────────────────
+
+/** A `run` id: a Claude spawn's (its tool_use id), or a Codex task's (reserved: answered "not yet"). */
+const CLAUDE_SPAWN_RE = /^[A-Za-z0-9_-]{1,128}$/;
+export type RunId = { provider: 'claude'; spawnId: string } | { provider: 'codex'; taskId: string };
+
+export function parseRunId(id: string): RunId | null {
+  const colon = id.indexOf(':');
+  if (colon < 0) return null;
+  const kind = id.slice(0, colon);
+  const rest = id.slice(colon + 1);
+  if (kind === 'claude' && CLAUDE_SPAWN_RE.test(rest)) return { provider: 'claude', spawnId: rest };
+  if (kind === 'codex' && CODEX_ID_RE.test(rest)) return { provider: 'codex', taskId: rest };
+  return null;
+}
+
+/** What a run's resolver reads: the daemon's own records, nothing the page sent. */
+export interface RunRecords {
+  /** The roster's binding of an execution (`claude:<spawn id>`), or null. */
+  binding(execution: string): Binding | null;
+  /** A named agent's transcript now (a record from before T-231 keeps none of its own). */
+  transcriptOf(name: string): string | null;
+  /** Claude Code's projects folder: every transcript read lives inside it. */
+  projectsRoot: string;
+}
+
+/** A recorded transcript path, if it is one the daemon may read: absolute, a `.jsonl`, inside `root`. */
+export function usableTranscript(file: unknown, root: string): string | null {
+  return typeof file === 'string' && path.isAbsolute(file) && file.endsWith('.jsonl') && within(file, root) && isFile(file)
+    ? file
+    : null;
+}
+
+const isFile = (f: string): boolean => {
+  try {
+    return fs.statSync(f).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/** Whether a sidecar's meta (`agent-<id>.meta.json` beside the transcript) says the sub-agent finished. */
+class MetaWatch {
+  private sig = '';
+  private finished = false;
+  read(transcript: string | null): boolean {
+    if (!transcript) return false;
+    const meta = transcript.replace(/\.jsonl$/, '.meta.json');
+    try {
+      const st = fs.statSync(meta);
+      const sig = `${meta}|${st.ino}|${st.size}|${st.mtimeMs}`;
+      if (sig === this.sig) return this.finished;
+      this.sig = sig;
+      this.finished =
+        st.isFile() &&
+        st.size <= META_MAX_BYTES &&
+        (JSON.parse(fs.readFileSync(meta, 'utf8')) as { finished?: unknown }).finished === true;
+    } catch {
+      this.sig = '';
+      this.finished = false;
+    }
+    return this.finished;
+  }
+}
+
+/** How a run stands, only as far as it is recorded (WorkRun). */
+export function runState(b: Binding | null, finished: boolean, found: boolean, firstAt: number | null): WorkRun {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const time = (v: unknown) => (typeof v === 'number' && !Number.isNaN(new Date(v).getTime()) ? v : null);
+  // The daemon's own sighting is a start only when it saw the spawn itself, live (`seen: spawn`);
+  // `tool`, `replay` and records from before T-185 hold the time it first read of it.
+  const sawSpawn = b?.seen === 'spawn' ? time(b.first ?? b.started) : null;
+  const started = firstAt ?? sawSpawn;
+  // An end the daemon saw itself; a restart's is not one, nor one after a re-bind (it may be a replay's).
+  const ended = b && b.endedBy === 'end' && !b.rebound ? time(b.ended) : null;
+  return {
+    state: finished ? 'finished' : b && b.ended === null ? 'running' : 'endUnconfirmed',
+    fileMissing: !found,
+    ...(started !== null && { started: iso(started) }),
+    ...(ended !== null && { ended: iso(ended) }),
+    ...(typeof b?.spawner === 'string' && b.spawner && { spawner: b.spawner }),
+  };
+}
+
+/** The reader of a run, or why there is none. Every path comes from the records, checked. */
+export function runReader(id: string, records: RunRecords): WorkReader | Refused {
+  const run = parseRunId(id);
+  if (!run) return refused('work_run_bad_id');
+  if (run.provider === 'codex') return refused('work_run_not_yet');
+  const execution = `claude:${run.spawnId}`;
+  const record = () => records.binding(execution);
+  const b = record();
+  if (!b) return refused('work_record_missing');
+  const lead =
+    usableTranscript(b.transcript, records.projectsRoot) ??
+    (b.transcript === undefined && b.spawner
+      ? usableTranscript(records.transcriptOf(b.spawner), records.projectsRoot)
+      : null);
+  const inner = lead ? subagentReader(lead, run.spawnId, { lead: { ...(b.spawner && { name: b.spawner }) } }) : null;
+  const meta = new MetaWatch();
+  const state = () =>
+    runState(record(), meta.read(inner?.file() ?? null), inner?.found() ?? false, inner?.firstAt() ?? null);
+  let told = '';
+  return {
+    async poll() {
+      const d = inner ? await inner.poll() : null;
+      const now = state();
+      const sig = JSON.stringify(now);
+      if (!d && sig === told) return null;
+      told = sig;
+      return d ? { ...d, run: now } : { items: [], append: true, run: now };
+    },
+    full: () => ({ ...(inner?.full() ?? { items: [] }), run: state() }),
   };
 }
 
@@ -290,7 +494,13 @@ export class WorkViews {
         }
         for (const send of entry.sends) {
           const first = entry.fresh.has(send);
-          const body = first ? entry.reader.full() : delta;
+          let body: WorkDelta | null = delta;
+          try {
+            if (first) body = entry.reader.full();
+          } catch (err) {
+            this.log(`${keyOf(entry.target)}: ${err instanceof Error ? err.message : String(err)}`);
+            continue;
+          }
           if (!body) continue;
           const out = seal(body);
           send({
@@ -299,6 +509,8 @@ export class WorkViews {
             ...(out.title !== undefined && { title: out.title }),
             items: out.items,
             ...(!first && out.append && { append: true }),
+            ...(out.cut && { cut: true }),
+            ...(out.run && { run: out.run }),
           });
           entry.fresh.delete(send);
         }

@@ -33,10 +33,10 @@ interface LooksProps {
 }
 
 /** UI-DASH: the 현황판's 개발 tab is the old 작업실 (project, 에이전트 · Task · 변경, 검토). */
-function DevSection({ mobile = false, getAppearance, statusFor }: LooksProps & { mobile?: boolean }) {
+function DevSection({ mobile = false, getAppearance, statusFor, agentTools }: LooksProps & PanelProps & { mobile?: boolean }) {
   return (
     <DevroomLooks.Provider value={{ getAppearance, statusFor }}>
-      <Workbench mobile={mobile} />
+      <Workbench mobile={mobile} agentTools={agentTools} />
     </DevroomLooks.Provider>
   );
 }
@@ -67,7 +67,7 @@ function OfficeWindowBody({ agentTools, ...looks }: PanelProps & LooksProps) {
         </div>
       )}
       {officeTab === 'dev' ? (
-        <DevSection {...looks} />
+        <DevSection {...looks} agentTools={agentTools} />
       ) : (
         <div className="overflow-y-auto min-h-0 flex-1">
           <OfficePanelContent panel={officeTab} agentTools={agentTools} />
@@ -277,7 +277,7 @@ export function MobileOfficePanel({ agentTools, subagentTools, keyboardOpen, sta
           onClose={() => closeWindow('office')}
         >
           {panel === 'dev' ? (
-            <DevSection mobile getAppearance={getAppearance} statusFor={statusFor} />
+            <DevSection mobile getAppearance={getAppearance} statusFor={statusFor} agentTools={agentTools} />
           ) : (
             <div className="flex-1 min-h-0 overflow-y-auto px-8 py-8">
               <OfficePanelContent panel={panel} agentTools={agentTools} mobile />

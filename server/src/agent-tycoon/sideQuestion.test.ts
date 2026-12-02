@@ -267,6 +267,7 @@ describe('OfficeChat sideAsk (T-115)', () => {
       work: {} as WorkViews,
       entryOf: () => opts.entry ?? entry(),
       leads: () => [],
+      binding: () => null,
       readScreen: () => undefined,
       publish: () => undefined,
       officeState: () => ({}) as never,

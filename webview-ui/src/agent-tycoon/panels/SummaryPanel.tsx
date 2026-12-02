@@ -8,7 +8,7 @@
  */
 import './summary.css';
 
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useState } from 'react';
 
 import { BOARD_LOOK_BAD_FRAC, BOARD_LOOK_WARN_FRAC } from '../../constants.js';
 import { t } from '../../i18n/index.js';
@@ -20,10 +20,9 @@ import { gaugeWindows, windowLeft } from '../game/gameState.js';
 import { PixelIcon, type SegTone } from '../game/parts.js';
 import { Icon } from '../icons/Icon.js';
 import { useMessenger } from '../messenger/messengerStore.js';
-import { ezContext, useAgtyStore } from '../officeStore.js';
+import { useAgtyStore } from '../officeStore.js';
 import { serverLine } from '../serverText.js';
 import { useWaitReasons } from '../waiting.js';
-import { projectOfAgent, workbenchProjects } from '../workbench/workbenchState.js';
 import { openTab, openWorkbench, setWorkbenchTab } from '../workbench/workbenchStore.js';
 import { ConfirmFlow } from './ConfirmFlow.js';
 import { closeConfirm, useConfirmOpen } from './confirmStore.js';
@@ -33,10 +32,10 @@ import { workCounts } from './jobs.js';
 import { OwnerToDo } from './OwnerToDo.js';
 import { ProjectRow } from './ProjectRow.js';
 import { useNarrow } from './runsFilter.js';
-import { runItems, runningCount } from './runsModel.js';
-import { groupRooms, rowLook, rowState } from './statusTree.js';
-import { agentsAtWork, headline, projectRows, type SayLine } from './summaryModel.js';
-import { clockText, inWindow, timelineRuns, timeWindow } from './timeline.js';
+import { runningCount } from './runsModel.js';
+import { agentsAtWork, headline, type SayLine } from './summaryModel.js';
+import { clockText, inWindow, timeWindow } from './timeline.js';
+import { useProjectRows } from './useProjectRows.js';
 
 /** The counts shown as chips: the sentence already says who works and what runs, and 나를 기다림 is the
  *  to-do card's own number. */
@@ -72,39 +71,20 @@ export function SummaryPanel({ agentTools, now }: { agentTools: Record<number, T
   const confirm = useConfirmOpen();
   const reasons = useWaitReasons();
   const engineState = useEngineStore().state;
-  const engine = engineState?.projects;
   const { contacts } = useMessenger();
   const [told, setTold] = useState<ChipId | null>(null);
   // A phone has its own usage bar right under the board: the chips would say it twice.
   const narrow = useNarrow();
-  const runs = useMemo(
-    () =>
-      timelineRuns({
-        jobs: officeJobs?.jobs ?? [],
-        codex: codexTasks?.tasks ?? [],
-        subagents: subagentRuns,
-        tasks: taskBoard?.tasks ?? [],
-        leads: new Set(workbenchProjects(office, engine)),
-        now,
-      }),
-    [officeJobs, codexTasks, subagentRuns, taskBoard, office, engine, now],
-  );
+  const facts = useProjectRows(agentTools, now);
   // Opened from the to-do card it covers every project; from an issue board, that project's.
   if (confirm.open) return <ConfirmFlow shown={(x) => confirm.project === null || x.project === confirm.project} onBack={closeConfirm} now={now} />;
-  if (!office) return <p className="text-text-muted text-sm py-20 text-center">{t('panel.empty')}</p>;
+  if (!office || !facts) return <p className="text-text-muted text-sm py-20 text-center">{t('panel.empty')}</p>;
 
+  const { runs, members, rows } = facts;
   const tasks = taskBoard?.tasks ?? [];
   const jobs = officeJobs?.jobs ?? [];
   const codex = codexTasks?.tasks ?? [];
   const offset = hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset();
-  const workers = new Set((engine ?? []).filter((p) => p.role).map((p) => p.name));
-  // Every agent as its office character reads (statusTree rowLook), with what it waits on the owner for.
-  const ctx = ezContext(store);
-  const members = office.orchestrators.map((o) => {
-    const wait = (o.agentId != null && reasons[o.agentId]) || null;
-    const ring = rowLook(o, o.agentId != null ? agentTools[o.agentId] : undefined, ctx, wait === 'question').ring;
-    return { name: o.name, state: rowState(ring), wait };
-  });
   const waits = approvals(reasons, office.orchestrators, agentTools, () => true);
   // 실행 중 is the 실행 tab's count: jobs, Codex tasks and sub-agents running; the waits are the jobs' and Codex's.
   const work = { ...workCounts(jobs, codex), running: runningCount({ jobs, codex, subagents: subagentRuns }) };
@@ -113,16 +93,6 @@ export function SummaryPanel({ agentTools, now }: { agentTools: Record<number, T
   const failed = runs.filter((r) => r.failed && !r.mark && !r.dashed && inWindow(r, hour)).length;
   const say = headline({ waiting: waits.length, blocked: blockedCount(tasks), failed, working, running: work.running });
   const cards = kpis({ working, waiting: waits.length, tasks, work, now }).filter((k): k is Kpi & { id: ChipId } => (CHIPS as readonly KpiId[]).includes(k.id));
-  const rows = projectRows({
-    projects: groupRooms(office, workers).flatMap((room) => room.rows.map((o) => o.name)),
-    members,
-    projectOf: (name) => projectOfAgent(name, engine),
-    tasks,
-    live: runItems(runs, { jobs, codex }, now)
-      .filter((i) => i.state === 'running')
-      .map((i) => ({ project: i.project, kind: i.kind })),
-    lastAt: new Map(contacts.flatMap((c) => (c.lastAt !== undefined ? [[c.name, c.lastAt] as const] : []))),
-  });
 
   // 막힌 이슈 and 오늘 끝난 이슈 open the issue board on that status's column (T-208).
   const status = (id: 'blocked' | 'doneToday', column: string) => () => {

@@ -591,6 +591,7 @@ export function recoverBackgroundAgents(
     lead.activeToolStatuses.set(toolId, status);
     lead.activeToolNames.set(toolId, toolName);
     if (entry.name) (lead.teammateSpawnToolIds ??= new Set()).add(toolId);
+    (lead.spawnSidecars ??= new Map()).set(toolId, entry.jsonlPath);
     console.log(`[Agent Tycoon] Agent ${leadId} background agent recovered: ${toolId}`);
     agents.broadcast({
       type: 'agentToolStart',

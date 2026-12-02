@@ -5,8 +5,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { koText } from '../../../core/src/agent-tycoon/serverText.js';
+import { eventsPath } from './engine/events.js';
 import type { Typist } from './engine/messenger.js';
-import { loadRegistry, registryPath, saveRegistry } from './engine/registry.js';
+import { assignmentsPath, loadRegistry, registryPath, saveRegistry } from './engine/registry.js';
 import type { SocketStepUp } from './hooks.js';
 import { startEngineOffice } from './officeTestKit.js';
 import { transcriptPath } from './providers/claudeProvider.js';
@@ -71,7 +73,15 @@ async function office(chat = true, home?: string) {
       return [];
     }
   };
-  return { ...t, typed, ask, wake, engine, project, starts, retire, files };
+  /** The orch_start records in the events file, oldest first. */
+  const orchStarts = () =>
+    fs
+      .readFileSync(eventsPath(t.home), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((e) => e.type === 'orch_start');
+  return { ...t, typed, ask, wake, engine, project, starts, retire, files, orchStarts };
 }
 
 describe('T-210 chatWake', () => {
@@ -124,6 +134,54 @@ describe('T-210 chatWake', () => {
     expect(t.project('alpha')).toMatchObject({ live: true, sessionId: sid });
   }, 60_000);
 
+  // T-216: Engine.wake shares a start under way, whoever began it; the record stays the first caller's.
+  it("a tap while a message's wake of the same agent is under way shares that start, recorded as the message's", async () => {
+    const t = await office();
+    const sid = await t.retire('alpha');
+    const before = t.starts().length;
+    const records = t.orchStarts().length;
+    // The message's wake holds alpha from its first step (Messenger.send -> Engine.wake), before any await.
+    const sending = t.office.messenger!.send({ to: 'alpha', text: 'hello', ifIdle: false, from: null, source: 'messenger:linux' });
+    const tap = await t.wake('alpha');
+    expect(await sending).toMatchObject({ ok: true });
+    expect(tap).toEqual({ type: 'chatWakeResult', requestId: expect.any(String), name: 'alpha', ok: true });
+    expect(t.starts().slice(before).map((c) => c.argv)).toEqual([['--bg', '--resume', sid]]);
+    expect(t.orchStarts().slice(records)).toEqual([expect.objectContaining({ source: 'messenger', by: 'engine', session_id: sid })]);
+  }, 60_000);
+
+  it("a message while a tap's wake is under way shares that start, recorded as the tap's", async () => {
+    const t = await office();
+    const sid = await t.retire('alpha');
+    const before = t.starts().length;
+    const records = t.orchStarts().length;
+    // The tap's engine call (what chatWake makes for a 'linux' device), then the message meanwhile.
+    const tap = t.office.engine!.wake('alpha', 'linux');
+    expect(await t.office.messenger!.send({ to: 'alpha', text: 'hello', ifIdle: false, from: null, source: 'cli' })).toMatchObject({
+      ok: true,
+      delivered: 'pane', // typed into the woken session, not left in an inbox
+    });
+    expect(await tap).toMatchObject({ ok: true });
+    expect(t.starts().slice(before).map((c) => c.argv)).toEqual([['--bg', '--resume', sid]]);
+    expect(t.orchStarts().slice(records)).toEqual([expect.objectContaining({ source: 'gui:linux', by: 'person', session_id: sid })]);
+  }, 60_000);
+
+  it('a failed wake gives both callers its outcome, and the next wake starts afresh', async () => {
+    const t = await office();
+    await t.retire('alpha');
+    const refusal = path.join(t.project('alpha').folder, '.fake-bypass-refusal'); // the fake's --bg fails
+    fs.writeFileSync(refusal, '');
+    const before = t.starts().length;
+    const e = t.office.engine!;
+    const [first, second] = await Promise.all([e.wake('alpha', 'linux'), e.wake('alpha')]);
+    expect(first).toMatchObject({ ok: false, error: koText('session_start_failed'), detail: expect.stringContaining('Bypass') });
+    expect(second).toBe(first); // the very outcome, its reason and Claude's words included
+    expect(t.starts().length).toBe(before + 1); // one start tried
+    // Nothing stays behind: the next wake is a start of its own.
+    fs.rmSync(refusal);
+    expect(await e.wake('alpha')).toMatchObject({ ok: true });
+    expect(t.starts().length).toBe(before + 2);
+  }, 60_000);
+
   it('with chat switched off nothing wakes (chat_off)', async () => {
     const t = await office(false);
     await t.retire('alpha');
@@ -164,3 +222,84 @@ describe('T-210 chatWake', () => {
     expect(t.typed).toEqual([]);
   }, 60_000);
 });
+
+// T-216: a wake that fails says why, in the words an engineAction start gets for the same failure
+// (the page shows them in its own language); wake_failed only for an outcome without a reason.
+describe('T-216 chatWake: a failed wake says why', () => {
+  const answer = (error: string) => ({ type: 'chatWakeResult', requestId: expect.any(String), name: 'alpha', ok: false, error });
+
+  it('its folder is gone: folder_missing', async () => {
+    const t = await office();
+    await t.retire('alpha');
+    fs.rmSync(t.project('alpha').folder, { recursive: true, force: true });
+    const before = t.starts().length;
+    expect(await t.wake('alpha')).toEqual(answer(koText('folder_missing')));
+    expect(t.starts().length).toBe(before);
+  }, 60_000);
+
+  it('the claude it runs is gone: claude_missing', async () => {
+    const t = await office();
+    await t.retire('alpha');
+    fs.rmSync(path.join(t.home, 'bin', 'claude')); // this test's own link to the fake
+    expect(await t.wake('alpha')).toEqual(answer(koText('claude_missing')));
+    expect(t.project('alpha').live).toBe(false);
+  }, 60_000);
+
+  it('Claude does not trust its folder: trust_needed', async () => {
+    const t = await office();
+    await t.retire('alpha');
+    fs.writeFileSync(path.join(t.project('alpha').folder, '.fake-untrusted'), ''); // the fake refuses the start
+    expect(await t.wake('alpha')).toEqual(answer(koText('trust_needed')));
+    expect(t.project('alpha').live).toBe(false);
+  }, 60_000);
+
+  it('the registry cannot be read: registry_unreadable', async () => {
+    const first = await office();
+    await first.retire('alpha');
+    first.stop();
+    // beta's assignment is lost (alpha still reads fine): the engine refuses every change.
+    const file = assignmentsPath(registryPath(first.home));
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as { assignments: Array<{ assignmentId: string }> };
+    const beta = loadRegistry(registryPath(first.home)).projects.find((p) => p.name === 'beta')!;
+    stored.assignments = stored.assignments.filter((a) => a.assignmentId !== beta.leadAssignmentId);
+    fs.writeFileSync(file, `${JSON.stringify(stored)}\n`);
+    const t = await office(true, first.home);
+    expect(t.office.engine!.registryProblem()).toBeTruthy();
+    const before = t.starts().length;
+    expect(await t.wake('alpha')).toEqual(answer(koText('registry_unreadable')));
+    expect(t.starts().length).toBe(before);
+  }, 60_000);
+
+  it("Claude's own words (detail) reach the client only, never a log line", async () => {
+    const t = await office();
+    await t.retire('alpha');
+    // The fake's `--bg` fails with this line (a refused start that is not about trust).
+    fs.writeFileSync(path.join(t.project('alpha').folder, '.fake-bypass-refusal'), '');
+    const detail = 'Bypass Permissions warning: run claude --dangerously-skip-permissions once first.';
+    const lines: string[] = [];
+    const keep = (...a: unknown[]) => void lines.push(a.map(String).join(' '));
+    for (const k of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, k).mockImplementation(keep);
+    expect(await t.wake('alpha')).toEqual(answer(`${koText('session_start_failed')} (${detail})`));
+    expect(lines.some((l) => l.includes('wake "alpha": failed'))).toBe(true); // the engine did log the failure...
+    expect(lines.filter((l) => l.includes(detail))).toEqual([]); // ...without Claude's words
+  }, 60_000);
+
+  it('an outcome without a reason: wake_failed', async () => {
+    const t = await office();
+    await t.retire('alpha');
+    vi.spyOn(t.office.engine!, 'wake').mockResolvedValue({ ok: false });
+    expect(await t.wake('alpha')).toMatchObject({ ok: false, errorCode: 'wake_failed' });
+  }, 60_000);
+});
+
+// T-216: a tap is a person's start, with the device, as engineAction start from the page records it
+// (a message's wake stays the engine's: engine.test.ts, the idle retirement case).
+describe('T-216 chatWake: the record says a person tapped', () => {
+  it('the orch_start of a tap carries gui:<device> and by: person', async () => {
+    const t = await office();
+    const sid = await t.retire('alpha');
+    expect(await t.wake('alpha')).toMatchObject({ ok: true });
+    expect(t.orchStarts().at(-1)).toMatchObject({ source: 'gui:linux', name: 'alpha', session_id: sid, resumed: true, by: 'person' });
+  }, 60_000);
+});
+

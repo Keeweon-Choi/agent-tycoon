@@ -103,6 +103,10 @@ export interface AgentState {
    *  the webview never creates a Subtask ghost for them. Transient, lazily
    *  created, never persisted. */
   teammateSpawnToolIds?: Set<string>;
+  /** T-231: spawn tool id -> the sidecar transcript it was found by (recovered or watched). It says
+   *  which session the spawn is in when `jsonlFile` is another one's. Transient, never persisted. */
+  // ponytail: one short entry per spawn, kept for the character's life; drop on completion if it ever grows
+  spawnSidecars?: Map<string, string>;
 
   // -- Avatar customization --
   /** Preferred character palette (a built-in sheet number, `CHAR_COUNT`). If undefined, auto-assigned for diversity. */

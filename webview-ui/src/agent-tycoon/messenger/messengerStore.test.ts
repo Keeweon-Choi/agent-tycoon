@@ -417,23 +417,44 @@ it('contacts: newest activity first, then by name; pinned ones stay on top (U-30
   expect(names(['c', 'a'])).toEqual(['a', 'c', 'b', 'd']);
 });
 
-it('two sections: direct chats and group rooms each sort pinned first, then newest (U-36)', () => {
+it('two sections: direct chats and group rooms, each newest first (U-36); the pinned ones above both (T-227)', () => {
   const room = (id: string, lastAt: number) => ({ id, name: id, members: [], lastAt });
-  const { direct, groups } = conversationSections(
-    [contact('a', 1, [1], 10), contact('b', 2, [1], 30)],
-    [room('x', 5), room('y', 50), room('z', 20)],
-    ['a', 'room:z'],
-  );
-  expect(direct.map((c) => c.name)).toEqual(['a', 'b']);
-  expect(groups.map((r) => r.id)).toEqual(['z', 'y', 'x']);
-  // a room pin is not a contact pin: pinning 'room:x' leaves the direct list alone
-  expect(
+  const sections = (pinned: string[]) =>
     conversationSections(
-      [contact('a', 1, [1], 10), contact('b', 2, [1], 30)],
-      [],
-      ['room:x'],
-    ).direct.map((c) => c.name),
-  ).toEqual(['b', 'a']);
+      [contact('a', 1, [1], 10), contact('b', 2, [1], 30), contact('c', 3, [1], 1)],
+      [room('x', 5), room('y', 50), room('z', 20)],
+      pinned,
+    );
+  const names = (s: ReturnType<typeof sections>) => ({
+    pinned: s.pinned.map((p) => ('room' in p ? `room:${p.room.id}` : p.contact.name)),
+    direct: s.direct.map((c) => c.name),
+    groups: s.groups.map((r) => r.id),
+  });
+  // Nothing pinned: no 즐겨찾기 entries, both sections by time alone.
+  expect(names(sections([]))).toEqual({ pinned: [], direct: ['b', 'a', 'c'], groups: ['y', 'z', 'x'] });
+  // A pinned room and a pinned person leave their sections, together newest first; each is listed once.
+  expect(names(sections(['c', 'room:z']))).toEqual({
+    pinned: ['room:z', 'c'],
+    direct: ['b', 'a'],
+    groups: ['y', 'x'],
+  });
+  // A room pin is not a contact pin: pinning 'room:x' leaves the direct list alone.
+  expect(names(sections(['room:x']))).toEqual({ pinned: ['room:x'], direct: ['b', 'a', 'c'], groups: ['y', 'z'] });
+});
+
+it('T-227: a pinned Lead goes to the pinned section and its Workers stay under it', () => {
+  const worker = (name: string, project: string, lastAt: number) => ({
+    ...contact(name, 9, [1], lastAt),
+    project,
+  });
+  const { pinned, direct, workers } = conversationSections(
+    [contact('alpha', 1, [1], 10), worker('alpha-a', 'alpha', 50), contact('beta', 2, [1], 30)],
+    [],
+    ['alpha'],
+  );
+  expect(pinned.map((p) => ('contact' in p ? p.contact.name : p.room.id))).toEqual(['alpha']);
+  expect(direct.map((c) => c.name)).toEqual(['beta']);
+  expect(workers.alpha.map((c) => c.name)).toEqual(['alpha-a']);
 });
 
 it('D3: a project’s Workers sit under its chat (its Lead), not among the direct chats', () => {

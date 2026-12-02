@@ -1,9 +1,11 @@
 /* T-207 현황판 실행 (RunsPanel.tsx, mock-up board4-runs-desktop): the list of runs on the left, the picked
    run on the right; on a phone one column, the run on its own page. Shapes, lines and fonts through the UI
    tokens, colours from the app's variables only. The bar itself is game/JobRun.tsx RunLane (game.css). */
-/* The tab's colours, shared with the 요약 (T-212: summary.css draws its panes, chips and tiles with these rules). */
+/* The tab's colours, shared with the 요약 (T-212: summary.css draws its panes, chips and tiles with these rules)
+   and the 프로젝트 tab (T-213: workbench/project.css, its list, head and blocks, and these rows). */
 .run-root,
-.sm-root {
+.sm-root,
+.pj-root {
   --run-line: var(--color-devroom-card-line);
   --run-live: var(--color-status-active);
   --run-live-t: var(--color-devroom-blue);
@@ -634,25 +636,32 @@
   font-size: var(--text-base);
 }
 .run-root[data-phone] .run-row,
+.pj-root[data-phone] .run-row,
 .run-root[data-phone] .run-chip,
 .run-root[data-phone] .run-more {
   min-height: 44px;
 }
-.run-root[data-phone] .run-row[data-live] {
+.run-root[data-phone] .run-row[data-live],
+.pj-root[data-phone] .run-row[data-live] {
   grid-template-columns: auto minmax(0, 1fr) calc(62px * var(--ui-scale));
   grid-template-areas: 'who main el' 'bar bar bar';
 }
-.run-root[data-phone] .run-row[data-live] > .run-who {
+.run-root[data-phone] .run-row[data-live] > .run-who,
+.pj-root[data-phone] .run-row[data-live] > .run-who {
   grid-area: who;
 }
-.run-root[data-phone] .run-row[data-live] > .run-main {
+.run-root[data-phone] .run-row[data-live] > .run-main,
+.pj-root[data-phone] .run-row[data-live] > .run-main {
   grid-area: main;
 }
-.run-root[data-phone] .run-row[data-live] > .run-bar {
+.run-root[data-phone] .run-row[data-live] > .run-bar,
+.pj-root[data-phone] .run-row[data-live] > .run-bar {
   grid-area: bar;
 }
 .run-root[data-phone] .run-row[data-live] > .run-el,
-.run-root[data-phone] .run-row[data-live] > .run-wait {
+.run-root[data-phone] .run-row[data-live] > .run-wait,
+.pj-root[data-phone] .run-row[data-live] > .run-el,
+.pj-root[data-phone] .run-row[data-live] > .run-wait {
   grid-area: el;
 }
 .run-root[data-phone] .run-unk {

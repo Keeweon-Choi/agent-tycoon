@@ -18,6 +18,8 @@
  * office can verify (`codex exec --json` reports a turn's spend, not the context, and no
  * window), so their plates say 미확인.
  */
+import * as path from 'path';
+
 import type {
   CodexTask,
   ContextLimitBasis,
@@ -28,7 +30,8 @@ import type {
 } from '../../../core/src/messages.js';
 import { hookProviders } from '../providers/index.js';
 import { type LevelStore, XP_JOB, XP_TOOL, XP_TURN } from './levels.js';
-import type { RosterStore } from './roster.js';
+import type { Binding, RosterStore } from './roster.js';
+import { usableTranscript } from './workView.js';
 
 /** A released employee keeps its last execution on the wire this long (lingering characters). */
 export const TEMP_STAFF_RECENT_MS = 60 * 60 * 1000;
@@ -49,6 +52,12 @@ export interface TempStaffDeps {
   live(): boolean;
   /** The name of a character (a sub-agent's spawner), or null. */
   nameOf(id: number): string | null;
+  /** T-231: the file a character's parser reads now (a broadcast from it is synchronous with that read), or null. */
+  transcriptOf?(id: number): string | null;
+  /** T-231: the sidecar transcript a spawn was found by (`<session>/subagents/agent-<id>.jsonl`), or null. */
+  sidecarOf?(leadId: number, spawnId: string): string | null;
+  /** T-231: Claude Code's projects folder: a spawn's record keeps a transcript only from inside it. */
+  projectsRoot?: string;
   /** Something changed: publish the message (and pin new looks). */
   changed(): void;
   /** T-185: a sub-agent binding was made, released or re-bound: publish runsMessage(). */
@@ -166,26 +175,29 @@ export class TempStaff {
    *  update (staff) does not carry it again. */
   runsMessage(): SubagentRuns {
     const now = (this.d.now ?? Date.now)();
-    const all = this.d.roster
-      .runs('claude:', now - TEMP_STAFF_RUNS_MS)
-      .map((r) => ({ ...r, from: r.binding.rebound ? (r.binding.first ?? r.binding.started) : r.binding.started }))
-      .sort((a, b) => b.from - a.from);
+    const all = this.runsSince(now - TEMP_STAFF_RUNS_MS).sort((a, b) => b.from - a.from);
     const kept = all.slice(0, TEMP_STAFF_RUNS_MAX);
     const cut = all.length > kept.length ? kept[kept.length - 1].from : null;
     const pruned = Math.max(cut ?? 0, this.d.roster.prunedBefore() ?? 0);
-    const runs: SubagentRun[] = kept.map(({ project, execution, binding: b, from }) => ({
-      execution,
-      project,
-      started: new Date(from).toISOString(),
-      ...(b.ended !== null && { ended: new Date(b.ended).toISOString() }),
-      ...(b.endedBy && { endedBy: b.endedBy }),
-      ...(b.desc && { desc: b.desc }),
-      employeeId: b.employee,
-      ...(b.spawner && { spawner: b.spawner }),
-      ...(b.seen && { seen: b.seen }),
-      ...(b.rebound && { rebound: true }),
-    }));
-    return { type: 'subagentRuns', runs, ...(pruned > 0 && { prunedBefore: new Date(pruned).toISOString() }) };
+    return { type: 'subagentRuns', runs: kept.map(runOf), ...(pruned > 0 && { prunedBefore: new Date(pruned).toISOString() }) };
+  }
+
+  /** T-228: the sub-agent runs that overlap [from, to) (started before `to`, open or ended at or after
+   *  `from`), every one the roster keeps, and from when it has them all when that is after `from`. */
+  runsBetween(from: number, to: number): { runs: SubagentRun[]; whole?: number } {
+    const runs = this.runsSince(from)
+      .filter((r) => r.from < to)
+      .sort((a, b) => b.from - a.from)
+      .map(runOf);
+    const pruned = this.d.roster.prunedBefore();
+    return { runs, ...(pruned !== null && pruned > from && { whole: pruned }) };
+  }
+
+  /** The roster's sub-agent runs open or ended at or after `since`, each with the start the page draws. */
+  private runsSince(since: number) {
+    return this.d.roster
+      .runs('claude:', since)
+      .map((r) => ({ ...r, from: r.binding.rebound ? (r.binding.first ?? r.binding.started) : r.binding.started }));
   }
 
   private spawn(leadId: number, toolId: string, background: boolean, seen: 'spawn' | 'tool', model?: unknown, desc?: unknown): void {
@@ -202,6 +214,7 @@ export class TempStaff {
       // First seen in the start-up history read: that read's time, not the run's.
       seen: this.d.live() ? seen : ('replay' as const),
       spawner: this.d.nameOf(leadId),
+      transcript: this.spawnTranscript(leadId, toolId),
     };
     // Started again after its own end once the history read is over: a resumed spawn
     // (SendMessage), the same execution on the same employee. Before that, a replay.
@@ -209,6 +222,20 @@ export class TempStaff {
       this.d.changed();
       this.d.runsChanged();
     }
+  }
+
+  /** T-231: the transcript a spawn is in, as its source gives it: the session of the sidecar that
+   *  named it (`<session>.jsonl` beside `<session>/subagents/`, whatever the Lead holds now), else the
+   *  file the Lead's parser is reading. A path from a hook (a /clear's `transcript_path` becomes that file) is
+   *  input: kept only if the daemon may read it, else none. */
+  private spawnTranscript(leadId: number, spawnId: string): string | null {
+    const root = this.d.projectsRoot;
+    if (!root) return null;
+    const sidecar = this.d.sidecarOf?.(leadId, spawnId);
+    return usableTranscript(
+      sidecar ? `${path.dirname(path.dirname(sidecar))}.jsonl` : this.d.transcriptOf?.(leadId),
+      root,
+    );
   }
 
   private end(exec: string): void {
@@ -224,4 +251,20 @@ export class TempStaff {
     const employee = this.d.roster.pay(exec, event);
     if (employee) this.d.levels.addXp(`emp:${employee}`, xp);
   }
+}
+
+/** A roster binding as the 타임라인's run: the facts the roster keeps, nothing made up. */
+function runOf({ project, execution, binding: b, from }: { project: string; execution: string; binding: Binding; from: number }): SubagentRun {
+  return {
+    execution,
+    project,
+    started: new Date(from).toISOString(),
+    ...(b.ended !== null && { ended: new Date(b.ended).toISOString() }),
+    ...(b.endedBy && { endedBy: b.endedBy }),
+    ...(b.desc && { desc: b.desc }),
+    employeeId: b.employee,
+    ...(b.spawner && { spawner: b.spawner }),
+    ...(b.seen && { seen: b.seen }),
+    ...(b.rebound && { rebound: true }),
+  };
 }

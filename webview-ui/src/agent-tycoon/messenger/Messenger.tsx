@@ -36,7 +36,7 @@ import {
 } from './messengerStore.js';
 import { PANE_LAYOUTS, panesShown, paneTarget } from './panes.js';
 import { clock, type MessengerProps, Mug, PinButton, senderLabel, StateDot } from './parts.js';
-import { GroupRooms, RoomConversation } from './rooms/GroupRooms.js';
+import { GroupRooms, RoomConversation, RoomRow } from './rooms/GroupRooms.js';
 import { keepPlacesOf } from './useKeepPlace.js';
 
 
@@ -275,11 +275,21 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
   // FEAT-MESSENGER-GPT-LOOK: the list's find field keeps the rooms and people whose name holds the words.
   const [findText, setFindText] = useState('');
   const find = findText.trim().toLocaleLowerCase();
-  const { direct: all, workers } = conversationSections(m.contacts, m.rooms, m.pinned);
+  const { pinned: allPinned, direct: all, workers } = conversationSections(m.contacts, m.rooms, m.pinned);
   const named = (c: MessengerContact) => shownName(c.name).toLocaleLowerCase().includes(find);
-  const sorted = find ? all.filter((c) => named(c) || workers[c.name]?.some(named)) : all;
-  const unreadDirect = sorted.reduce((sum, c) => sum + unreadCount(c.replies, m.read[c.name]), 0);
-  if (!all.length && !m.rooms.length)
+  const kept = (c: MessengerContact) => !find || named(c) || !!workers[c.name]?.some(named);
+  const sorted = all.filter(kept);
+  // T-227: the pinned rooms and people, above the sections they left (each counted once, here).
+  const pinned = allPinned.filter((p) =>
+    'room' in p ? serverLine(p.room.name).toLocaleLowerCase().includes(find) : kept(p.contact),
+  );
+  const unreadOf = (c: MessengerContact) => unreadCount(c.replies, m.read[c.name]);
+  const unreadDirect = sorted.reduce((sum, c) => sum + unreadOf(c), 0);
+  const unreadPinned = pinned.reduce(
+    (sum, p) => sum + ('room' in p ? unreadCount(p.room.updates ?? [], m.read[roomKey(p.room)]) : unreadOf(p.contact)),
+    0,
+  );
+  if (!all.length && !m.rooms.length && !allPinned.length)
     return <p className="text-sm text-text-muted p-12">{t('messenger.noLeads')}</p>;
   const row = (c: MessengerContact, nested = false) => {
     const unread = unreadCount(c.replies, m.read[c.name]);
@@ -339,6 +349,25 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
       </li>
     );
   };
+  // A Lead's row and, D3 (F-7), its project's Workers (an advanced chat) collapsed under it, wherever it stands.
+  const withWorkers = (c: MessengerContact) => {
+    const team = workers[c.name];
+    return [
+      row(c),
+      ...(team
+        ? [
+            <li key={`workers:${c.name}`}>
+              <details data-testid={`workers-${c.name}`} open={find ? true : undefined}>
+                <summary className="mx-8 pl-20 pr-8 py-4 text-xs text-text-muted cursor-pointer hover:text-text">
+                  {t('messenger.workers', { count: team.length })}
+                </summary>
+                <ul>{team.map((w) => row(w, true))}</ul>
+              </details>
+            </li>,
+          ]
+        : []),
+    ];
+  };
   return (
     <>
       <div className="shrink-0 px-8 pt-8 pb-4">
@@ -357,6 +386,24 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
         </label>
       </div>
     <div className="flex-1 min-h-0 overflow-y-auto pb-8">
+      {pinned.length > 0 && (
+        <section className="pb-6" aria-label={t('msgPinned.head')}>
+          <div className="msg-section text-xs">
+            <h2>
+              {t('msgPinned.head')}
+              <span className="text-2xs">{pinned.length}</span>
+            </h2>
+            {unreadPinned > 0 && (
+              <span className="msg-count ui-notch text-2xs" aria-label={t('messenger.unread', { count: unreadPinned })}>
+                {unreadPinned > 99 ? '99+' : unreadPinned}
+              </span>
+            )}
+          </div>
+          <ul aria-label={t('msgPinned.list')}>
+            {pinned.flatMap((p) => ('room' in p ? [<RoomRow key={roomKey(p.room)} room={p.room} />] : withWorkers(p.contact)))}
+          </ul>
+        </section>
+      )}
       <GroupRooms find={find} />
       {sorted.length > 0 && (
         <div className="msg-section text-xs">
@@ -371,27 +418,9 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
           )}
         </div>
       )}
-      {find && !sorted.length && <p className="px-12 py-8 text-xs text-text-muted">{t('messengerLook.noMatch')}</p>}
+      {find && !sorted.length && !pinned.length && <p className="px-12 py-8 text-xs text-text-muted">{t('messengerLook.noMatch')}</p>}
       <ul aria-label={t('messenger.contacts')}>
-        {sorted.flatMap((c) => {
-          const team = workers[c.name];
-          return [
-            row(c),
-            ...(team
-              ? [
-                  // D3 (F-7): a project's Workers, an advanced chat, collapsed under it.
-                  <li key={`workers:${c.name}`}>
-                    <details data-testid={`workers-${c.name}`} open={find ? true : undefined}>
-                      <summary className="mx-8 pl-20 pr-8 py-4 text-xs text-text-muted cursor-pointer hover:text-text">
-                        {t('messenger.workers', { count: team.length })}
-                      </summary>
-                      <ul>{team.map((w) => row(w, true))}</ul>
-                    </details>
-                  </li>,
-                ]
-              : []),
-          ];
-        })}
+        {sorted.flatMap(withWorkers)}
       </ul>
       <AllSearchResults findText={findText} getAppearance={getAppearance} />
     </div>

@@ -68,6 +68,15 @@ describe('T-210 wake button: what ends the waking mark, its head on screen or no
     expect(sent).toHaveLength(2);
   });
 
+  it('"already awake" (another device woke it first) is no failure: the mark stays until it is up', () => {
+    const sent: Array<{ requestId: string; name: string }> = [];
+    engineState(resting('w-awake'));
+    const m = tap('w-awake', sent);
+    wakeHandleMessage({ type: 'chatWakeResult', requestId: m.requestId, name: m.name, ok: false, error: 'x', errorCode: 'wake_awake' });
+    tap('w-awake', sent); // a failure would have ended the mark (and shown an error): this tap would send again
+    expect(sent).toHaveLength(1);
+  });
+
   it('a failure answer ends it', () => {
     const sent: Array<{ requestId: string; name: string }> = [];
     engineState(resting('w-fail'));

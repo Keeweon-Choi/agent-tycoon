@@ -169,6 +169,7 @@ components:
         - $ref: '#/components/schemas/CodexTasks'
         - $ref: '#/components/schemas/TempStaff'
         - $ref: '#/components/schemas/SubagentRuns'
+        - $ref: '#/components/schemas/RunHistoryResult'
         - $ref: '#/components/schemas/OfficeJobs'
         - $ref: '#/components/schemas/HwSample'
         - $ref: '#/components/schemas/DiskUsage'
@@ -301,6 +302,7 @@ components:
         - $ref: '#/components/schemas/StatusView'
         - $ref: '#/components/schemas/ChatView'
         - $ref: '#/components/schemas/ChatHistory'
+        - $ref: '#/components/schemas/RunHistory'
         - $ref: '#/components/schemas/ChatSearch'
         - $ref: '#/components/schemas/ChatSearchAll'
         - $ref: '#/components/schemas/ChatFiles'
@@ -3923,6 +3925,66 @@ components:
           format: date-time
           description: Runs before this time may be missing (the count cap, or the roster's kept ends).
 
+    RunHistory:
+      description: >-
+        T-228 — the 타임라인's 7일 and 30일: the jobs, Codex tasks and sub-agent runs that overlap
+        [`from`, `to`) (ms since the epoch): started before `to`, and ended at or after `from` or
+        still running. Answered to the asking socket only (`runHistoryResult`). A range that is not
+        two finite numbers with `from < to`, or longer than 32 days, is refused.
+      type: object
+      additionalProperties: false
+      required: [type, requestId, from, to]
+      properties:
+        type:
+          const: runHistory
+        requestId:
+          type: string
+        from:
+          type: number
+        to:
+          type: number
+
+    RunHistoryResult:
+      description: >-
+        T-228 — the answer to `runHistory`, from the records the daemon keeps (jobs and Codex tasks
+        30 days after their end, the roster's sub-agent runs). Each row is the pushed list's row
+        without what is read from a log (no progress, no bars, no stop line) and without a
+        character (`agentId`). Refused or failed: empty lists and `error`/`errorCode`.
+      type: object
+      additionalProperties: false
+      required: [type, requestId, from, to, jobs, codex, subagents]
+      properties:
+        type:
+          const: runHistoryResult
+        requestId:
+          type: string
+        from:
+          type: number
+        to:
+          type: number
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/OfficeJob'
+        codex:
+          type: array
+          items:
+            $ref: '#/components/schemas/CodexTask'
+        subagents:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubagentRun'
+        subagentsFrom:
+          type: string
+          format: date-time
+          description: Sub-agent runs before this time may be missing (the roster keeps 200 ended runs per project); absent when it reaches back to `from`.
+        error:
+          type: string
+        errorCode:
+          type: string
+        errorParams:
+          $ref: '#/components/schemas/ErrorParams'
+
     SubagentRun:
       type: object
       additionalProperties: false
@@ -5232,14 +5294,52 @@ components:
 
     WorkKind:
       type: string
-      enum: [subagent, teammate]
+      enum: [subagent, teammate, run]
+
+    WorkRunState:
+      type: string
+      enum: [running, finished, endUnconfirmed]
+
+    WorkRun:
+      description: |
+        How a `run` (T-231) stands, only as far as it is recorded. `state`:
+        `finished` only when the sub-agent's own record says it finished;
+        `running` while the daemon's record of the run is open; `endUnconfirmed`
+        when that record ended but nothing of the sub-agent's own says it
+        finished (it may have been stopped, or the daemon restarted). Its
+        `fileMissing`: the sub-agent's own transcript was not found (gone,
+        not written yet, or a record too old to say where it is), so `items`
+        being empty is not an empty conversation. `started`: the first line
+        of that transcript, else the moment the daemon saw the spawn itself;
+        absent when only the time the daemon first read of it is known.
+        `ended`: when the daemon saw it end. `spawner`: the agent that started
+        it (a Lead or a Worker), by name.
+      type: object
+      additionalProperties: false
+      required: [state, fileMissing]
+      properties:
+        state:
+          $ref: '#/components/schemas/WorkRunState'
+        fileMissing:
+          type: boolean
+        started:
+          type: string
+          format: date-time
+        ended:
+          type: string
+          format: date-time
+        spawner:
+          type: string
 
     WorkView:
       description: |
         The client opened (on=true) or closed the read-only work view (T-0056)
         of one temp: a Claude sub-agent (`agentId`: its lead's character id,
         `id`: the spawn's tool_use id), a teammate (`agentId`: its own
-        character id). While open the server follows its transcript and
+        character id), or (T-231) a `run` by its execution id alone (`id`:
+        `claude:<spawn tool_use id>`; `codex:<task id>` is reserved and refused
+        for now), which the daemon looks up in its own records: the page never
+        names a file. While open the server follows its transcript and
         answers with `workContent`. Only for privileged clients and with
         --allow-chat; at most 2 open per client. Never an input: there is no
         way to send to a temp.
@@ -5265,6 +5365,11 @@ components:
         trimmed results; with `append: true` only what was written since, else
         replacing what the client holds). `error` (Korean) says why there is
         nothing to show. Every string is run through the secret masker first.
+        A sub-agent's later message from its Lead is a `user` item with
+        `from: peer` (and `fromName`, the Lead's name when known); its first
+        item, the Lead's prompt, is kept when the view's cut drops older items,
+        and then `cut: true` says that items between it and the rest were left
+        out. A `run` view always carries `run` (WorkRun).
       type: object
       additionalProperties: false
       required: [type, kind, items]
@@ -5285,6 +5390,10 @@ components:
             $ref: '#/components/schemas/ChatItem'
         append:
           type: boolean
+        cut:
+          type: boolean
+        run:
+          $ref: '#/components/schemas/WorkRun'
         error:
           type: string
         errorCode:

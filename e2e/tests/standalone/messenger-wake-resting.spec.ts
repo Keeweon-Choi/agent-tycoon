@@ -4,10 +4,14 @@
  * head. Opening the conversation wakes nothing; one tap shows 깨우는 중…, then the button is gone and the
  * head says 쉼 (up and idle), with the composer still empty and no new line in the conversation. That
  * nothing is typed into the session is proved by the server test (chatWake.test.ts); this spec asserts
- * only what the page shows. On a phone the button is a 44 px target.
+ * only what the page shows. On a phone the button is a 44 px target. T-216: a wake that fails says why
+ * in a toast drawn over the messenger window (here its folder, removed before the tap), in both screen
+ * styles and on a phone, and the button comes back.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+
+import type { Page } from '@playwright/test';
 
 import { expect, PHONE, test } from '../../fixtures/standalone';
 import { openConversation } from '../../helpers/messenger';
@@ -70,7 +74,45 @@ test.describe('desktop', () => {
     await expect(conv.getByRole('textbox', { name: '보낼 글' })).toHaveValue('');
     await expect(lines).toHaveCount(2);
   });
+
+  test('a wake that fails says why in a toast over the messenger, in both styles @area:messenger', async ({ page, standalone }) => {
+    expect(standalone.port).not.toBe(18240);
+    // The project's folder goes away (inside this test's own temp HOME) while it rests.
+    fs.rmSync(path.join(standalone.tmpHome, 'work', 'alpha'), { recursive: true, force: true });
+    await failedWake(page, 'wake-failed-desktop.png');
+    // The same in 픽셀 감성 (kept per browser, read when the page loads).
+    await page.evaluate(() => localStorage.setItem('agty.ui-theme', 'pixel'));
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-ui-theme', 'pixel');
+    await failedWake(page, 'wake-failed-desktop-pixel.png');
+  });
 });
+
+/** Tap 깨우기 on alpha, whose folder is gone: the toast says why, on top (the element at its centre is
+ *  the toast's own: `toBeVisible` passes for a covered one), and the button is offered again. */
+async function failedWake(page: Page, picture: string): Promise<void> {
+  const conv = await openConversation(page, 'alpha');
+  const wake = conv.getByTestId('messenger-wake');
+  await expect(wake).toHaveText('깨우기', { timeout: 15_000 });
+  // On the phone (its Dock is there) a press is a tap, as the messenger helpers do.
+  await ((await page.locator('[data-dock="messenger"]').count()) > 0 ? wake.tap() : wake.click());
+  const words = page.getByText('폴더가 없어요');
+  await expect(words).toBeVisible({ timeout: 15_000 });
+  const box = (await words.boundingBox())!;
+  const onTop = await words.evaluate(
+    (el, [x, y]) => {
+      const hit = document.elementFromPoint(x, y);
+      return !!hit && (el.closest('.floating-toast-frame')?.contains(hit) ?? false);
+    },
+    [box.x + box.width / 2, box.y + box.height / 2],
+  );
+  expect(onTop).toBe(true);
+  await page.screenshot({ path: shot(picture) });
+  await expect(page.getByText('데몬 기록에 이유가 있어요')).toHaveCount(0); // not the fallback
+  await expect(wake).toHaveText('깨우기');
+  await expect(wake).toBeEnabled();
+  await expect(conv.getByTestId('lead-state')).toHaveAttribute('data-state', 'off');
+}
 
 test.describe('phone', () => {
   test.use({ ...PHONE, standaloneOptions: RESTING });
@@ -84,5 +126,11 @@ test.describe('phone', () => {
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: shot('wake-phone.png') });
+  });
+
+  test('on a phone a failed wake says why in a toast on top @area:messenger', async ({ page, standalone }) => {
+    expect(standalone.port).not.toBe(18240);
+    fs.rmSync(path.join(standalone.tmpHome, 'work', 'alpha'), { recursive: true, force: true });
+    await failedWake(page, 'wake-failed-phone.png');
   });
 });

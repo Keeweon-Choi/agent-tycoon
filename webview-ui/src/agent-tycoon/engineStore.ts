@@ -37,7 +37,9 @@ export interface EngineSnapshot {
     string,
     { requestId: string; action: EngineActionKind; fields?: Fields; retried?: boolean }
   >;
-  toast: { id: number; name: string; text: string; tone: 'ok' | 'info' | 'error' } | null;
+  /** `own`: the answer to the user's own tap outside the engine's dialogs (깨우기): drawn over every
+   *  window (toastSlot's over slot), else it showed under the messenger it came from (T-216). */
+  toast: { id: number; name: string; text: string; tone: 'ok' | 'info' | 'error'; own?: boolean } | null;
   /** The add form (name null) or a project's 설정 form; `folder`: the add form's folder, given
    *  (the dev room's 프로젝트 추가, after its clone or check). */
   form: { name: string | null; newOffice?: boolean; folder?: string; cloned?: boolean } | null;
@@ -217,7 +219,7 @@ export function engineConnectionLost(): void {
 
 /** T-210: another engine request's failure (the messenger's 깨우기), in the same toast. */
 export const engineErrorToast = (name: string, text: string): void =>
-  set({ toast: toast(name, { text, tone: 'error' }) });
+  set({ toast: { ...toast(name, { text, tone: 'error' }), own: true } });
 
 export function engineDismissToast(id: number): void {
   if (snapshot.toast?.id === id) set({ toast: null });

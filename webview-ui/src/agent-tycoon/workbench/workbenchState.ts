@@ -68,6 +68,13 @@ export function workbenchProjects(
 export const projectOfAgent = (name: string, engine: readonly EngineProject[] = []): string =>
   engine.find((p) => p.name === name && p.role)?.project ?? name;
 
+/** A folder as the 프로젝트 tab's head shows it: the host's home folder as `~` (T-213). */
+export function homeShort(folder: string, home: string | undefined, sep: string): string {
+  if (!home) return folder;
+  if (folder === home) return '~';
+  return folder.startsWith(home + sep) ? `~${folder.slice(home.length)}` : folder;
+}
+
 /** The project shown: the remembered one while it still exists, else the first. */
 export const resolveProject = (
   projects: readonly string[],

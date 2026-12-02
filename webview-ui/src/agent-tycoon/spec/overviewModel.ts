@@ -22,6 +22,17 @@ export function taskCounts(tasks: readonly Pick<BoardTask, 'project' | 'status' 
   return { ...by, doneWeek };
 }
 
+/** The statuses an issue is open in, in the board's column order. */
+export const OPEN_COLUMNS = ['todo', 'doing', 'review', 'blocked'] as const;
+export type OpenColumn = (typeof OPEN_COLUMNS)[number];
+
+/** 열린 이슈 (T-213): how many are open, and per status its count and the 이슈 sub-tab's focus a press opens;
+ *  none for a zero (the board draws no empty column, so there is nothing to scroll to). */
+export function openIssues(c: Record<OpenColumn, number>): { open: number; parts: { status: OpenColumn; count: number; target: string | null }[] } {
+  const parts = OPEN_COLUMNS.map((status) => ({ status, count: c[status], target: c[status] > 0 ? `status:${status}` : null }));
+  return { open: parts.reduce((n, p) => n + p.count, 0), parts };
+}
+
 const AXIS_KEY = { change: 'spec.ev.change', integration: 'spec.ev.integration', test: 'spec.ev.test', deploy: 'spec.ev.deploy' } as const;
 /** The 요구사항 list's chip for a `show` filter (the server's SHOW_FILTERS). */
 export function showText(show: string): string {

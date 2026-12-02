@@ -203,7 +203,7 @@ describe('registry v2 in the engine (D2)', () => {
 
     expect(e.registryProblem()).toMatch(/no assignment "a_bbbbbbbbbb"/);
     expect(e.names()).toEqual(['alpha']);
-    expect(await e.wake('alpha')).toBe(false);
+    expect(await e.wake('alpha')).toEqual({ ok: false, error: '프로젝트 목록 파일을 읽지 못해 바꿀 수 없어요' });
     expect(engineCalls(home).filter((c) => c.argv.includes('--bg'))).toEqual([]);
   });
 

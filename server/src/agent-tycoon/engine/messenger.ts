@@ -76,11 +76,22 @@ export const MESSENGER_TIMING = {
   inputWaitAlertMs: 10 * 60_000,
   /** MSG-RECALL: an unconfirmed paste looked for this long at most, then taken as delivered. */
   awaitMaxMs: 10 * 60_000,
+  /** T-230: this long after a session's start (its start hook, deliverInbox), a try that finds it
+   *  not ready yet (no status, no OSC idle: Claude Code still starting) is no miss: the next tick
+   *  looks again, instead of retryMs later. */
+  startGraceMs: 30_000,
 };
 /** TOKEN-GUARD: misses in a row stretch the retry pause up to this many retryMs (2 min). */
 const RETRY_MAX_FACTOR = 4;
 /** TOKEN-GUARD: this many misses in a row are reported once (event send_stuck). */
 const STUCK_MISSES = 5;
+/** T-230: what a refused try's result means, for its log line (noteRefusal). The Typist's and the
+ *  providers' notReady is any of these: they do not say which. */
+const REFUSED: Partial<Record<TypeResult, string>> = {
+  notReady: 'not ready (no idle status yet, a dialog or a picker)',
+  inputBusy: 'its input box is not empty (a draft, or a dialog after our paste)',
+  failed: 'the delivery failed',
+};
 /** turnOver reads this much of the transcript's end. */
 const TAIL_BYTES = 256 * 1024;
 /** T-88 typedSince: read in chunks this big, and at most this much in one look (the next tick goes on). */
@@ -210,7 +221,7 @@ export interface MessengerEngine {
   registryProblem?(): string | null;
   sessionOf(name: string): SessionInfo;
   /** Wake a session Claude retired for idleness before its message is delivered. */
-  wake?(name: string): Promise<boolean>;
+  wake?(name: string): Promise<{ ok: boolean }>;
   /** Start an ordinarily off session after its message reached the inbox; false leaves it there for a later start. */
   startFromInbox?(name: string): Promise<boolean>;
   /** A renew is between its turn's end and the new conversation, or a Lead swap holds the
@@ -756,6 +767,10 @@ export class Messenger {
   private readonly retryAt = new Map<string, number>();
   /** TOKEN-GUARD: attaches in a row that did not type, per target (the retry backoff). */
   private readonly misses = new Map<string, number>();
+  /** T-230: when each target's session last started (deliverInbox, the engine's start hook). */
+  private readonly startedAt = new Map<string, number>();
+  /** T-230: per target, the refusal last logged (noteRefusal). */
+  private readonly refusal = new Map<string, string>();
   private readonly heldNow = new Set<string>();
   /** T-81: projects where a command of ours opened a picker (chatSendResult screen: 'picker'): held
    *  until a look finds the session no longer waiting on its terminal, messages queued or not. */
@@ -893,7 +908,7 @@ export class Messenger {
     let s = this.opts.engine.sessionOf(req.to);
     // An idle-retired project resumes before delivery, so this very message is
     // typed into its resumed conversation. K1: an FYI never starts anything.
-    if (s === null && !item.raw && !fyi(item) && (await this.opts.engine.wake?.(req.to)))
+    if (s === null && !item.raw && !fyi(item) && (await this.opts.engine.wake?.(req.to))?.ok)
       s = this.opts.engine.sessionOf(req.to);
     // An ordinarily off project takes the inbox-first path. Its start hook
     // makes that inbox the first prompt; a burst while Claude starts makes one
@@ -1146,6 +1161,8 @@ export class Messenger {
 
   /** E1's start hook: the inbox as the first message, once the session is idle. */
   deliverInbox(name: string): void {
+    this.startedAt.set(name, this.now());
+    this.refusal.delete(name); // each start tells its first refusal again
     const dir = path.join(this.inboxDir, name);
     const queued = new Set(this.pending.flatMap((p) => p.item.inbox ?? []));
     let files: string[];
@@ -1396,6 +1413,22 @@ export class Messenger {
     return this.pickerOpen.has(to);
   }
 
+  /** T-230: `to`'s session started (deliverInbox, the start hook) less than startGraceMs ago. */
+  private inStartGrace(to: string): boolean {
+    return this.now() - (this.startedAt.get(to) ?? -Infinity) < this.t.startGraceMs;
+  }
+
+  /** T-230: why tries at `to` are refused (REFUSED, or held), logged once per change of reason or of
+   *  the start grace, never per tick; null: a try went in (the next refusal is told again). Never the
+   *  message. */
+  private noteRefusal(to: string, why: string | null): void {
+    const line = why === null ? '' : `${why}; ${this.inStartGrace(to) ? 'inside' : 'outside'} its start grace`;
+    if (line === (this.refusal.get(to) ?? '')) return;
+    if (!line) return void this.refusal.delete(to);
+    this.refusal.set(to, line);
+    this.log(`"${to}": try refused: ${line}`);
+  }
+
   /** typeIn, unless the session waits on its terminal (held): then no attach, and the
    *  usual pause before the next look. */
   private async attempt(s: { id: string; transcript?: string }, items: QueuedSend[]): Promise<TypeResult> {
@@ -1406,6 +1439,7 @@ export class Messenger {
     if (held) {
       if (!this.heldNow.has(to)) this.log(`"${to}" waits on its terminal; its messages wait too`);
       this.heldNow.add(to);
+      this.noteRefusal(to, 'a dialog or picker waits on its terminal (held)');
       this.retryAt.set(to, this.now() + this.t.retryMs);
       for (const i of items) this.opts.onDelivery?.(i, 'held');
       return 'notReady';
@@ -1440,7 +1474,16 @@ export class Messenger {
 
   /** After an attempt: a miss stretches the next pause (doubling, capped) and is reported once
    *  when it keeps missing; a typed message resets both. The message itself always stays queued. */
-  private settle(to: string, r: TypeResult): void {
+  private settle(to: string, r: TypeResult, typist = false): void {
+    const why = REFUSED[r];
+    if (why) this.noteRefusal(to, why);
+    else if (r === 'typed' || r === 'unconfirmed' || r === 'pickerOpen') this.noteRefusal(to, null);
+    // T-230: a session just started that does not say idle yet: no miss, the next tick looks again
+    // (12-03 02:20: a wake's message waited the whole 30 s pause behind its first try).
+    if (r === 'notReady' && !typist && this.inStartGrace(to)) {
+      this.retryAt.delete(to);
+      return;
+    }
     // MSG-RECALL: a draft or a recalled prompt in the box: look again after the usual pause, no
     // miss counted (the session is fine; its box is the owner's).
     if (r === 'inputBusy') {
@@ -1533,7 +1576,7 @@ export class Messenger {
         r = 'failed';
       }
       for (const i of items) this.typingItems.delete(i);
-      this.settle(item.to, r);
+      this.settle(item.to, r, true); // its notReady may follow a paste (chat.ts typeText): no grace
       return r;
     });
     this.typing = run.catch(() => undefined);

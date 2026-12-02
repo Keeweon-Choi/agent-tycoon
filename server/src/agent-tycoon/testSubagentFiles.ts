@@ -1,0 +1,170 @@
+/**
+ * T-231: a Claude Code sub-agent's own files, as Claude Code 2.1.3xx writes them, for unit and e2e
+ * tests (never used at runtime). Beside its Lead's transcript `<session>.jsonl`:
+ * `<session>/subagents/agent-<id>.jsonl` (sidechain records: the Lead's prompt first, then the
+ * sub-agent's text, tool calls and results; a later message from the Lead is a meta `user` record of
+ * origin `coordinator` in Claude Code's template) and `agent-<id>.meta.json` (`toolUseId` names the
+ * spawn; `finished: true` once it is done). Node built-ins only, so the e2e helpers can import it.
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+
+/** One step of a sub-agent's run. */
+export type SubagentStep =
+  | { say: string }
+  | { tool: string; input: Record<string, unknown>; result: string; failed?: boolean }
+  /** The Lead writes to it while it works (Claude Code's SendMessage). */
+  | { lead: string };
+
+export interface SubagentSpec {
+  /** The hex of `agent-<id>.jsonl`. */
+  agentId: string;
+  /** The Lead's spawn tool_use id (the run's execution is `claude:<it>`). */
+  toolUseId: string;
+  prompt: string;
+  description?: string;
+  agentType?: string;
+  /** When its first record was written (ms); each later record one second on. */
+  at?: number;
+  finished?: boolean;
+  steps?: SubagentStep[];
+}
+
+/** A Lead's transcript under `projectsRoot` (folder and file made, empty unless it exists). */
+export function leadTranscript(projectsRoot: string, project: string, sessionId: string): string {
+  const file = path.join(projectsRoot, project, `${sessionId}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (!fs.existsSync(file)) fs.writeFileSync(file, '');
+  return file;
+}
+
+/** Where a Lead transcript's sub-agents are kept. */
+export const subagentsDir = (lead: string): string =>
+  path.join(lead.replace(/\.jsonl$/, ''), 'subagents');
+
+const line = (r: Record<string, unknown>) => `${JSON.stringify(r)}\n`;
+const COORDINATOR = (text: string) =>
+  `The coordinator sent a message while you were working:\n${text}\n\nAddress this before completing your current task.`;
+
+/** The JSONL lines of `steps`, numbered from `from` (uuids `<agentId>-<n>`), at `at` + n seconds. */
+export function subagentLines(
+  spec: Pick<SubagentSpec, 'agentId'>,
+  steps: SubagentStep[],
+  from: number,
+  at: number,
+): string {
+  let n = from;
+  const base = () => {
+    const i = n++;
+    return {
+      isSidechain: true,
+      agentId: spec.agentId,
+      uuid: `${spec.agentId}-${i}`,
+      timestamp: new Date(at + i * 1000).toISOString(),
+    };
+  };
+  return steps
+    .map((s) => {
+      if ('say' in s)
+        return line({
+          ...base(),
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: s.say }],
+            stop_reason: 'end_turn',
+          },
+        });
+      if ('lead' in s)
+        return line({
+          ...base(),
+          type: 'user',
+          isMeta: true,
+          origin: { kind: 'coordinator' },
+          message: { role: 'user', content: COORDINATOR(s.lead) },
+        });
+      const id = `toolu_${spec.agentId}${n}`;
+      return (
+        line({
+          ...base(),
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id, name: s.tool, input: s.input }],
+          },
+        }) +
+        line({
+          ...base(),
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: id,
+                content: s.result,
+                ...(s.failed && { is_error: true }),
+              },
+            ],
+          },
+        }) +
+        // Claude Code's own bookkeeping between steps: never a message.
+        line({ type: 'api-request', requestId: `req-${n}`, timestamp: new Date(at).toISOString() })
+      );
+    })
+    .join('');
+}
+
+/** Writes a sub-agent's transcript and meta beside `lead`. Returns both paths and how many records it holds. */
+export function writeSubagent(
+  lead: string,
+  spec: SubagentSpec,
+): { file: string; meta: string; next: number } {
+  const dir = subagentsDir(lead);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `agent-${spec.agentId}.jsonl`);
+  const meta = path.join(dir, `agent-${spec.agentId}.meta.json`);
+  const at = spec.at ?? Date.parse('2026-12-03T01:00:00Z');
+  const prompt = line({
+    isSidechain: true,
+    agentId: spec.agentId,
+    uuid: `${spec.agentId}-0`,
+    parentUuid: null,
+    timestamp: new Date(at).toISOString(),
+    type: 'user',
+    message: { role: 'user', content: spec.prompt },
+  });
+  const steps = spec.steps ?? [];
+  fs.writeFileSync(file, prompt + subagentLines(spec, steps, 1, at));
+  fs.writeFileSync(
+    meta,
+    JSON.stringify({
+      agentType: spec.agentType ?? 'general-purpose',
+      description: spec.description ?? '',
+      toolUseId: spec.toolUseId,
+      spawnDepth: 1,
+      ...(spec.finished && { finished: true }),
+    }),
+  );
+  return { file, meta, next: 1 + steps.reduce((k, s) => k + ('tool' in s ? 2 : 1), 0) };
+}
+
+/** Appends steps to a written sub-agent (numbering on from `next`). Returns the next number. */
+export function appendSubagent(
+  file: string,
+  spec: Pick<SubagentSpec, 'agentId' | 'at'>,
+  steps: SubagentStep[],
+  next: number,
+): number {
+  fs.appendFileSync(
+    file,
+    subagentLines(spec, steps, next, spec.at ?? Date.parse('2026-12-03T01:00:00Z')),
+  );
+  return next + steps.reduce((k, s) => k + ('tool' in s ? 2 : 1), 0);
+}
+
+/** Marks the sub-agent finished in its meta, as Claude Code does when it is done. */
+export function finishSubagent(meta: string): void {
+  const j = JSON.parse(fs.readFileSync(meta, 'utf8')) as Record<string, unknown>;
+  fs.writeFileSync(meta, JSON.stringify({ ...j, finished: true }));
+}

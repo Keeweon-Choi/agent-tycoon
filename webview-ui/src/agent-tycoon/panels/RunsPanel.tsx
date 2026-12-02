@@ -18,19 +18,18 @@ import { CharacterMugShot } from '../../components/CharacterMugShot.js';
 import { Button } from '../../components/ui/Button.js';
 import { BOARD_LOOK_FACE_PX, RUNS_ENDED_SHOWN, RUNS_LIST_TICK_MS, RUNS_TICK_MS } from '../../constants.js';
 import { t } from '../../i18n/index.js';
-import { lookByName } from '../characters/looks.js';
 import { useEngineStore } from '../engineStore.js';
-import { useGameLooks } from '../game/gameLooks.js';
 import { stopCells } from '../game/gameState.js';
 import { RunLane, RunPlate } from '../game/JobRun.js';
+import { openRun } from '../game/openJobs.js';
 import { type IconName, PixelIcon } from '../game/parts.js';
 import { Icon, type LucideName } from '../icons/Icon.js';
-import { modelBadge, modelName } from '../modelBadges.js';
-import { AgtyScope, useAgtyStore, virtualAgentId } from '../officeStore.js';
+import { AgtyScope, useAgtyStore } from '../officeStore.js';
 import { CodexFacts } from '../workbench/CodexCards.js';
 import { FOCUSED, JobDetails, JobLog, JobStop } from '../workbench/JobsTab.js';
 import { workbenchProjects } from '../workbench/workbenchState.js';
 import { gpuBadge, jobStatus, MAX_JOB_CARDS, spanText, timesText } from './jobs.js';
+import { useRunLooks } from './runLooks.js';
 import { closeRun, pickRun, setRunsChip, setRunsProject, useNarrow, useRunsPick, useRunsScope } from './runsFilter.js';
 import {
   bigElapsed,
@@ -114,16 +113,19 @@ interface RowProps {
   walk: boolean;
   /** A phone: a tap opens the run's own page. */
   phone: boolean;
+  /** Drawn outside the 실행 tab (the 프로젝트 tab's 지금 움직이는 것, T-213): a press opens the tab on this
+   *  project with the run picked, and the row leaves out its project chip. */
+  away?: string;
 }
 
 /** Equal drawings, equal rows: a new job list re-renders only the rows whose drawing changed (T-207). */
 const sameRow = (a: RowProps, b: RowProps): boolean =>
-  a.sig === b.sig && a.picked === b.picked && a.walk === b.walk && a.phone === b.phone && sameLook(a.face, b.face) && sameLook(a.runner, b.runner);
+  a.sig === b.sig && a.picked === b.picked && a.walk === b.walk && a.phone === b.phone && a.away === b.away && sameLook(a.face, b.face) && sameLook(a.runner, b.runner);
 
 const refAttrs = (key: string) =>
   key.startsWith('job:') ? { 'data-job-ref': key.slice(4) } : key.startsWith('codex:') ? { 'data-codex-ref': key.slice(6) } : {};
 
-const RunRow = memo(function RunRow({ view: v, face, runner, picked, walk, phone }: RowProps) {
+export const RunRow = memo(function RunRow({ view: v, face, runner, picked, walk, phone, away }: RowProps) {
   const live = v.state === 'running' || v.state === 'wait';
   const failed = v.state === 'failed' || v.state === 'timeout';
   return (
@@ -139,7 +141,7 @@ const RunRow = memo(function RunRow({ view: v, face, runner, picked, walk, phone
         data-live={live || undefined}
         aria-pressed={picked}
         {...refAttrs(v.key)}
-        onClick={() => pickRun(v.key, phone)}
+        onClick={() => (away === undefined ? pickRun(v.key, phone) : openRun(away, v.key, phone))}
       >
         <Tile kind={v.kind} face={face} tone={failed ? 'bad' : v.kind === 'job' ? 'job' : undefined} live={live} size={live ? 'row' : 'end'} />
         <span className="run-main">
@@ -150,10 +152,13 @@ const RunRow = memo(function RunRow({ view: v, face, runner, picked, walk, phone
             {v.kind === 'job' && <span className="run-role">{t('timeline.row.job')}</span>}
             {v.issue && <span className="run-id">{v.issue}</span>}
             <span className="run-sp" />
-            <span className="run-pj">
-              <Icon name="folder" size={11} pixel={null} />
-              {v.project ?? t('jobs.outsideProject')}
-            </span>
+            {/* Away (one project's page) every row is that project's: no chip saying so. */}
+            {away === undefined && (
+              <span className="run-pj">
+                <Icon name="folder" size={11} pixel={null} />
+                {v.project ?? t('jobs.outsideProject')}
+              </span>
+            )}
           </span>
           <span className="run-r2" data-testid="run-line" data-line={v.lineKind}>
             {v.model && <span className="run-model">{v.model}</span>}
@@ -197,7 +202,7 @@ const RunRow = memo(function RunRow({ view: v, face, runner, picked, walk, phone
 export function RunsPanel() {
   const full = useAgtyStore();
   const engine = useEngineStore().state?.projects;
-  const looks = useGameLooks();
+  const { lookOf, modelOf } = useRunLooks();
   const { projects, shown, names, scope } = useRunsScope();
   const pick = useRunsPick();
   const now = useTick(RUNS_LIST_TICK_MS);
@@ -223,22 +228,6 @@ export function RunsPanel() {
   const shownItems = [...list.measured, ...list.unmeasured, ...list.ended];
   const picked = items.find((i) => i.key === pick.key) ?? list.measured[0] ?? list.unmeasured[0] ?? list.ended[0] ?? list.earlier[0] ?? null;
 
-  // The runner of a job is the owner of its project's room; a sub-agent runs as itself; Codex rides a terminal tile.
-  const lookOf = (item: RunItem): { face: AgentAppearance | null; runner: AgentAppearance | null } => {
-    const s = item.source;
-    if (s.kind === 'subagent' && s.run.employeeId) {
-      const look = lookByName(`emp:${s.run.employeeId}`, full.characterPresets);
-      return { face: look, runner: look };
-    }
-    if (item.kind !== 'job' || !item.project) return { face: null, runner: null };
-    const owner = full.officeSnapshot?.orchestrators.find((o) => o.name === item.project);
-    const id = owner ? (owner.agentId ?? virtualAgentId(`orch:${owner.name}`)) : null;
-    return { face: null, runner: id !== null ? (looks?.getAppearance(id) ?? null) : null };
-  };
-  const modelOf = (item: RunItem) => {
-    const m = item.source.kind === 'codex' ? item.source.task.model : null;
-    return m ? (modelName(modelBadge(m), m) ?? m) : null;
-  };
   const top = list.measured[0] ?? list.unmeasured.find((i) => i.state === 'running');
   const row = (item: RunItem) => {
     const view = rowView(item, now, clock, modelOf(item));

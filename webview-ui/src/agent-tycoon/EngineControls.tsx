@@ -641,6 +641,7 @@ export function EngineLayer() {
       {toast && (
         <FloatingToast
           key={toast.id}
+          over={toast.own === true}
           className="w-max max-w-[min(420px,calc(100vw-32px))] cursor-pointer"
           frameClassName={`px-12 py-8 text-sm break-words ${toast.tone === 'error' ? 'text-red-400' : toast.tone === 'info' ? 'text-yellow-300' : 'text-text'}`}
           onDismiss={() => engineDismissToast(toast.id)}

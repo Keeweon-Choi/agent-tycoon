@@ -65,6 +65,10 @@ export interface Binding {
   rebound?: true;
   /** The run's last known context (its 피로도): kept past its end and across a restart. */
   context?: { tokens: number; max: number; basis?: ContextLimitBasis; compactions?: number };
+  /** T-231: the spawner's transcript when the run was bound, where the sub-agent's own transcript sits
+   *  beside (`<it minus .jsonl>/subagents/`): still found after the Lead's conversation is renewed and
+   *  after a restart. Absent on records made before T-231 and when the spawner had no transcript. */
+  transcript?: string;
 }
 
 interface ProjectRoster {
@@ -81,6 +85,8 @@ export interface Work {
   /** How the run was first seen, and who spawned it (kept with a new binding). */
   seen?: 'spawn' | 'tool' | 'replay';
   spawner?: string | null;
+  /** T-231: the spawner's transcript (kept with a new binding). */
+  transcript?: string | null;
 }
 
 /** Whether `employee` fits `work`. Every employee fits every work for now. */
@@ -225,6 +231,7 @@ export class RosterStore {
       ...(work.desc && { desc: work.desc.slice(0, ROSTER_DESC_MAX) }),
       ...(work.seen && { seen: work.seen }),
       ...(work.spawner && { spawner: work.spawner }),
+      ...(work.transcript && { transcript: work.transcript }),
     };
     this.prune(p);
     this.flush();
@@ -275,6 +282,12 @@ export class RosterStore {
     ctx.compactions = count;
     this.dirty = true;
     return true;
+  }
+
+  /** T-231: an execution's binding and project (a copy), or null when there is none. */
+  bindingOf(execution: string): { project: string; binding: Binding } | null {
+    const found = this.find(execution);
+    return found && { project: found.project, binding: { ...found.b, paid: [...found.b.paid] } };
   }
 
   /** The employee an execution is (or was last) bound to. */
@@ -357,7 +370,8 @@ export class RosterStore {
 
   private find(execution: string): { project: string; p: ProjectRoster; b: Binding } | null {
     for (const [project, p] of Object.entries(this.projects)) {
-      const b = p.executions[execution];
+      // Own keys only: an execution id never reaches the object's prototype.
+      const b = Object.hasOwn(p.executions, execution) ? p.executions[execution] : undefined;
       if (b) return { project, p, b };
     }
     return null;

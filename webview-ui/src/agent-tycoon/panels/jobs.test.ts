@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { CodexTask, OfficeJob } from '../../../../core/src/messages.js';
-import { setLanguage } from '../../i18n/index.js';
+import { setLanguage, t } from '../../i18n/index.js';
 import {
   codexKind,
   codexStatus,
@@ -41,6 +41,10 @@ describe('tense', () => {
       kind: 'done',
       text: '\ub05d\ub0a8(\uc131\uacf5) · 12\ubd84 \uac78\ub9bc',
     });
+  });
+  it('untimed (the timeline card says the time beside it): the outcome or the state alone', () => {
+    expect(jobStatus(job({ started: ago(15), ended: ago(3), exit: 0 }), NOW, false).text).toBe('\ub05d\ub0a8(\uc131\uacf5)');
+    expect(jobStatus(job({ started: ago(15) }), NOW, false).text).toBe(t('jobs.running'));
   });
   it('a non-zero exit is a failure without its code', () => {
     expect(jobStatus(job({ started: ago(6), ended: ago(3), exit: 1 }), NOW)).toEqual({

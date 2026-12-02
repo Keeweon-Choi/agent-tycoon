@@ -36,10 +36,11 @@ import type { Messenger } from '../engine/messenger.js';
 import { cliOf, DEFAULT_PROVIDER } from '../engine/registry.js';
 import type { ClientMessageContext, WsSend } from '../hooks.js';
 import type { AgentEntry } from '../providers/types.js';
+import type { Binding } from '../roster.js';
 import { askSide, parseSideAsk, SIDE_MODEL_RE } from '../sideQuestion.js';
 import { pickerCommands, type SlashCatalogue, slashRefusal } from '../slashCommands.js';
 import type { WorkReader, WorkTarget, WorkViews } from '../workView.js';
-import { echo, fileReader, parseWorkView, subagentReader } from '../workView.js';
+import { echo, fileReader, parseWorkView, runReader, subagentReader, usableTranscript } from '../workView.js';
 
 interface ChatDeps {
   opts: { chat?: boolean; store: AgentStateStore; home?: string; engineClaude?: string };
@@ -50,6 +51,8 @@ interface ChatDeps {
   work: WorkViews;
   entryOf(agentId: number): AgentEntry | null;
   leads(): Lead[];
+  /** T-231: the roster's binding of an execution (a sub-agent run), or null. */
+  binding(execution: string): Binding | null;
   readScreen(agentId: number): void;
   publish<T extends { type: string }>(msg: T): void;
   officeState(): OfficeSnapshot;
@@ -61,9 +64,6 @@ export class OfficeChat {
 
   /** T-115: the side question in flight (one per daemon) and who asked it, to stop it when its drawer or socket closes. */
   private side: { send: WsSend; requestId: string; stop: AbortController } | null = null;
-
-  /** T-210: the wake running per project name (a second tap meanwhile shares it). */
-  private readonly waking = new Map<string, Promise<boolean>>();
 
   constructor(private readonly deps: ChatDeps) {}
 
@@ -200,6 +200,9 @@ export class OfficeChat {
     }
     if (msg.type === 'workView') {
       const req = this.deps.opts.chat ? parseWorkView(msg) : null;
+      // T-231: a `run` asked for with no usable id is told why; any other malformed view is dropped.
+      if (!req && this.deps.opts.chat && msg.kind === 'run' && msg.on === true)
+        send({ type: 'workContent', kind: 'run', items: [], ...refused('work_run_bad_id') });
       if (!req) return true;
       if (req.on && !privileged) {
         send({
@@ -324,15 +327,26 @@ export class OfficeChat {
   workReader(t: WorkTarget): WorkReader | Refused {
     const none = refused('work_record_missing');
     const store = this.deps.opts.store;
+    const root = path.join(this.deps.opts.home ?? os.homedir(), '.claude/projects');
+    if (t.kind === 'run')
+      return runReader(t.id!, {
+        binding: (execution) => this.deps.binding(execution),
+        transcriptOf: (name) => this.deps.leads().find((l) => l.name === name)?.transcript ?? null,
+        projectsRoot: root,
+      });
     if (t.kind === 'subagent') {
+      // T-231: the transcript its Lead had when it spawned (a renewed Lead has a new one), else the one now.
+      const recorded = this.deps.binding(`claude:${t.id!}`);
       const lead =
-        store.get(t.agentId!)?.jsonlFile ||
-        this.deps.leads().find((l) => l.agentId === t.agentId)?.transcript;
-      return lead ? subagentReader(lead, t.id!) : none;
+        usableTranscript(recorded?.transcript, root) ||
+        // A hook's path can be the character's file: checked like a recorded one.
+        usableTranscript(store.get(t.agentId!)?.jsonlFile, root) ||
+        usableTranscript(this.deps.leads().find((l) => l.agentId === t.agentId)?.transcript, root);
+      const name = recorded?.spawner ?? this.deps.entryOf(t.agentId!)?.name;
+      return lead ? subagentReader(lead, t.id!, { lead: { ...(name && { name }) } }) : none;
     }
     const id = t.agentId!;
     if (!store.get(id)?.jsonlFile) return none;
-    const root = path.join(this.deps.opts.home ?? os.homedir(), '.claude/projects');
     return fileReader(() => store.get(id)?.jsonlFile ?? null, root);
   }
 
@@ -409,8 +423,8 @@ export class OfficeChat {
    * typed (Messenger.send -> Engine.wake), without the message. Whoever may send to `name` may
    * wake it (chatSend's rules and the engine's own refusal), nobody else; one that is awake or
    * that a person turned off is left alone. No step-up, as a message needs none. Never rejects.
-   * A tap while that name's wake is still running (another device) shares its result: Engine.wake
-   * itself answers false for a name it is already starting.
+   * A tap while that name's wake is under way (another device's tap, or a message's) shares that
+   * start and its outcome: Engine.wake does (T-216).
    */
   private async chatWake(req: ChatWake, privileged: boolean, device: string): Promise<ChatWakeResult> {
     const engine = this.deps.messenger ? this.deps.engine : null;
@@ -423,29 +437,18 @@ export class OfficeChat {
         : !engine || !agent
           ? refused('not_engine_project')
           : engine.refuses(req.name, { from: null, source });
-    const running = access ? undefined : this.waking.get(req.name);
     const refusal =
-      access ??
-      (running || !agent ? null : agent.live ? refused('wake_awake') : !agent.wantRunning ? refused('wake_off') : null);
+      access ?? (!agent ? null : agent.live ? refused('wake_awake') : !agent.wantRunning ? refused('wake_off') : null);
     const what = `wake ${JSON.stringify(req.name).slice(0, 66)} gui:${device}`;
     if (refusal || !engine) {
       console.log(`[agty engine] ${what}: refused (${refusal?.error})`);
       return { type: 'chatWakeResult', requestId: req.requestId, name: req.name, ok: false, ...pickRefusal(refusal ?? { error: '' }) };
     }
-    let wake = running;
-    if (!wake) {
-      wake = engine.wake(req.name).finally(() => this.waking.delete(req.name));
-      this.waking.set(req.name, wake);
-    }
-    const ok = await wake;
-    console.log(`[agty engine] ${what}: ${ok ? 'woke' : 'failed'}`);
-    return {
-      type: 'chatWakeResult',
-      requestId: req.requestId,
-      name: req.name,
-      ok,
-      ...(!ok && refused('wake_failed')),
-    };
+    const out = await engine.wake(req.name, device);
+    console.log(`[agty engine] ${what}: ${out.ok ? 'woke' : `failed (${out.error ?? '-'})`}`);
+    // T-216: why, as engineAction start says it (Claude's own words, `detail`, to the client only).
+    const why = out.error ? { error: out.detail ? `${out.error} (${out.detail})` : out.error } : refused('wake_failed');
+    return { type: 'chatWakeResult', requestId: req.requestId, name: req.name, ok: out.ok, ...(!out.ok && why) };
   }
 
   /** Change or remove a boss message that has not reached the Typist yet. */

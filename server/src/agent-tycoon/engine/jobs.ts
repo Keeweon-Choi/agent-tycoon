@@ -395,6 +395,23 @@ export function workerCommand(
   return `${platform === 'win32' ? '' : 'exec '}${[node, worker, ...args].map(q).join(' ')}`;
 }
 
+/** T-228: each history row built on its own: a record that cannot be one (hand-edited, an older shape) is
+ *  left out, not the whole answer (it would blank the 7일 / 30일 views for the 30 days it is kept). One
+ *  line says how many were left out, never what they hold. */
+export function historyRows<R, T>(records: readonly R[], row: (r: R) => T, leftOut: (count: number) => void): T[] {
+  let bad = 0;
+  const rows = records.flatMap((r) => {
+    try {
+      return [row(r)];
+    } catch {
+      bad++;
+      return [];
+    }
+  });
+  if (bad) leftOut(bad);
+  return rows;
+}
+
 export class Jobs {
   readonly dir: string;
   private readonly platform: NodeJS.Platform;
@@ -634,29 +651,45 @@ export class Jobs {
       if (r.ended) this.forgetBars(r.id);
       const bars = readsBars ? this.barsOf(r) : [];
       return {
-        id: r.id,
-        pid: r.pid ?? 0,
-        project: r.project,
-        cmd: r.cmd,
-        tab: null,
-        label: this.nameOf(r),
-        created: r.started,
-        started: startedOf(this.dir, r),
-        ended: r.ended,
-        exit: r.exit,
-        stopped: r.stopped === true,
+        ...this.rowOf(r, gpu),
         // Nothing runs while it waits for the GPU: no log, no bar (F-15).
         progress: r.ended || gpu.gpu === 'queued' ? null : this.progressOf(r),
         ...(bars.length && { bars }),
         ...(r.ended && r.exit !== 0 && r.stopped !== true && this.stopOf(r, r.ended)),
-        ...(r.gpu && gpu),
-        ...(r.run && { run: r.run }),
       };
     });
     this.officeRows = rows;
     this.liveRecords.clear();
     for (const [id, r] of liveRecords) this.liveRecords.set(id, r);
     return rows;
+  }
+
+  /** T-228: every kept record (30 days past its end) that `keep(start, end)` takes, as the office's row
+   *  without what is read from its log (no progress, no bars, no stop line). `start` is when it was asked
+   *  for (ms; NaN unreadable), `end` null while it runs. */
+  historyJobs(keep: (start: number, end: number | null) => boolean): OfficeJob[] {
+    const kept = this.list(true).filter((r) => keep(Date.parse(r.started), r.ended ? Date.parse(r.ended) : null));
+    return historyRows(kept, (r) => this.rowOf(r), (n) => this.log(`run history: ${n} job record(s) left out (unreadable shape)`));
+  }
+
+  /** A record's office row: its stored facts, nothing read from its log. */
+  private rowOf(r: JobRecord, gpu = gpuOf(this.dir, r)): OfficeJob {
+    return {
+      id: r.id,
+      pid: r.pid ?? 0,
+      project: r.project,
+      cmd: r.cmd,
+      tab: null,
+      label: this.nameOf(r),
+      created: r.started,
+      started: startedOf(this.dir, r),
+      ended: r.ended,
+      exit: r.exit,
+      stopped: r.stopped === true,
+      progress: null,
+      ...(r.gpu && gpu),
+      ...(r.run && { run: r.run }),
+    };
   }
 
   /** Update only moved running logs from the last full office build, without scanning the jobs folder. */
