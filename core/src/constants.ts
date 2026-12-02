@@ -99,3 +99,11 @@ export const WEBVIEW_ERROR_STACK_MAX = 2000;
 export const WEBVIEW_ERROR_REGION_MAX = 64;
 /** Lines of a stack kept (its top: where it broke). */
 export const WEBVIEW_ERROR_STACK_LINES = 12;
+
+// ── Messenger (T-226) ────────────────────────────────────────
+
+/** The owner's message to an agent whose turn goes on waits this many minutes, then goes in while it
+ *  works, with Enter (a Claude session: it takes typed input mid-turn and queues it). The engine
+ *  waits by it (OWNER_BUSY_MS) and the waiting bubble says it. */
+export const OWNER_BUSY_MINUTES = 1;
+export const OWNER_BUSY_MS = OWNER_BUSY_MINUTES * 60_000;

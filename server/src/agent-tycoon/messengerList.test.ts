@@ -9,6 +9,7 @@ import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { MessengerContact } from '../../../core/src/messages.js';
+import { configDirectory } from './configPath.js';
 import { registryPath, saveRegistry } from './engine/registry.js';
 import { RENEW_HISTORY_VERSION, renewHistoryPath } from './engine/renewals.js';
 import { startEngineOffice } from './officeTestKit.js';
@@ -25,6 +26,11 @@ const line = (type: 'user' | 'assistant', text: string, s: number, uuid: string)
     message: { role: type, content: type === 'user' ? text : [{ type: 'text', text }] },
   })}\n`;
 const sid = (n: number) => `c0000000-0000-4000-8000-00000000000${n}`;
+const REMOVED = 'c0000000-0000-4000-8000-000000000010';
+const OTHERS = 'c0000000-0000-4000-8000-000000000011';
+const UNWORKED = 'c0000000-0000-4000-8000-000000000012';
+const ZERO = 'c0000000-0000-4000-8000-000000000013';
+const STRAY = 'c0000000-0000-4000-8000-000000000014';
 
 const homes: string[] = [];
 afterEach(() => {
@@ -94,6 +100,104 @@ describe('T-186: the list of conversations', () => {
     // The list's order (messengerStore sortConversations): the newest last message first, none last.
     const order = [...rows()].sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0)).map((c) => c.name);
     expect(order).toEqual(names);
+    t.stop();
+  }, 30_000);
+
+  it('T-229: a recorded session whose file is gone is marked once it has worked, and shows the older conversations its own folder holds', async () => {
+    const { home } = makeEngineHome();
+    homes.push(home);
+    const folder = (name: string) => {
+      const dir = path.join(home, 'work', name);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    };
+    const [gone, quiet, kept, older, twice, alone, neighbour, removed, unworked, zero] = [
+      'gone', 'quiet', 'kept', 'older', 'twice', 'alone', 'neighbour', 'removed', 'unworked', 'zero',
+    ].map(folder);
+    saveRegistry(registryPath(home), [
+      { name: 'gone', folder: gone, wantRunning: true, idleRetired: true, sessionId: sid(1) },
+      { name: 'quiet', folder: quiet, wantRunning: false },
+      { name: 'kept', folder: kept, wantRunning: false, sessionId: sid(2) },
+      { name: 'older', folder: older, wantRunning: false, sessionId: sid(3) },
+      { name: 'twice', folder: twice, wantRunning: true, idleRetired: true, sessionId: sid(4) },
+      { name: 'alone', folder: alone, wantRunning: false, sessionId: sid(5) },
+      // Started and never talked to: a session, no file, no work seen (no level record; a record with none).
+      { name: 'unworked', folder: unworked, wantRunning: false, sessionId: UNWORKED },
+      { name: 'zero', folder: zero, wantRunning: false, sessionId: ZERO },
+    ]);
+    const worked = ['gone', 'kept', 'older', 'twice', 'alone'].map((n) => [`engine:${n}`, { xp: 2, rebirths: 0 }]);
+    write(
+      path.join(configDirectory(home), 'levels.json'),
+      JSON.stringify({ v: 1, levels: { ...Object.fromEntries(worked), 'engine:zero': { xp: 0, rebirths: 1 } } }),
+    );
+    // A conversation in unworked's folder that is not known to be its own stays out of its row.
+    write(transcriptPath(unworked, STRAY, home), line('user', 'stray q', 12, 'y1') + line('assistant', 'stray a', 13, 'y2'));
+    // gone, older, twice, alone: their recorded session's file (sid 1, 3, 4, 5) is never written.
+    fs.mkdirSync(path.dirname(transcriptPath(gone, sid(1), home)), { recursive: true });
+    write(transcriptPath(kept, sid(2), home), line('user', 'kept q', 1, 'k1') + line('assistant', 'kept a', 2, 'k2'));
+    write(transcriptPath(older, sid(6), home), line('user', 'older q', 3, 'o1') + line('assistant', 'older a', 4, 'o2'));
+    write(transcriptPath(twice, sid(7), home), line('user', 'first q', 5, 't1') + line('assistant', 'first a', 6, 't2'));
+    write(transcriptPath(twice, sid(8), home), line('user', 'second q', 7, 't3') + line('assistant', 'second a', 8, 't4'));
+    // Newer in twice's own folder, but a removed agent's conversation: never shown as twice's.
+    write(transcriptPath(twice, OTHERS, home), line('user', 'others q', 12, 'x1') + line('assistant', 'others a', 13, 'x2'));
+    // alone: only a sub-folder's file in its own folder, and another project's conversation next door.
+    const own = path.dirname(transcriptPath(alone, sid(5), home));
+    write(path.join(own, sid(9), 'subagents', 'agent-x.jsonl'), line('assistant', 'sub a', 9, 's1'));
+    write(transcriptPath(neighbour, sid(9), home), line('user', 'next q', 10, 'n1') + line('assistant', 'next a', 11, 'n2'));
+    // A removed agent whose kept record names a file that is gone.
+    fs.mkdirSync(configDirectory(home), { recursive: true });
+    fs.writeFileSync(
+      path.join(configDirectory(home), 'name-history.json'),
+      JSON.stringify({
+        v: 1,
+        entries: [
+          { name: 'removed', until: 1, as: '~asg-removed', gone: { folder: removed, sessionId: REMOVED, transcript: transcriptPath(removed, REMOVED, home) } },
+          { name: 'other', until: 2, as: '~asg-other', gone: { folder: twice, sessionId: OTHERS, transcript: transcriptPath(twice, OTHERS, home) } },
+        ],
+      }),
+    );
+    const t = await startEngineOffice({ home, chat: true });
+    t.office.onClientOpened(() => undefined);
+    const rows = () => {
+      t.office.recompute();
+      const all = (t.last('messengerContacts') as { contacts: MessengerContact[] } | undefined)?.contacts ?? [];
+      return Object.fromEntries(all.map((c) => [c.name, c]));
+    };
+    await vi.waitFor(() => expect(rows().twice?.preview).toBe('second a'), WAIT);
+    const by = rows();
+    // Marked: a recorded session (or a removed agent's kept record) whose file is gone, nothing else.
+    expect(by.gone).toMatchObject({ historyGone: true });
+    expect(by.gone.preview).toBeUndefined();
+    expect(by['~asg-removed']).toMatchObject({ historyGone: true, canSend: false });
+    expect(by['~asg-other']).toMatchObject({ preview: 'others a' });
+    expect(by['~asg-other'].historyGone).toBeUndefined();
+    expect(by.quiet.historyGone).toBeUndefined();
+    for (const name of ['unworked', 'zero']) {
+      expect(by[name]).toBeDefined();
+      expect(by[name].historyGone).toBeUndefined();
+      expect(by[name].preview).toBeUndefined();
+    }
+    expect(by.kept.historyGone).toBeUndefined();
+    expect(by.kept).toMatchObject({ preview: 'kept a', lastAt: Date.parse(at(2)) });
+    // Item 5: the older conversation its folder holds is its row's last message and time.
+    expect(by.older).toMatchObject({ historyGone: true, preview: 'older a', lastAt: Date.parse(at(4)) });
+    expect(by.twice).toMatchObject({ historyGone: true, preview: 'second a', lastAt: Date.parse(at(8)) });
+    // Never another project's folder, never a sub-folder.
+    expect(by.alone.historyGone).toBe(true);
+    expect(by.alone.preview).toBeUndefined();
+    // The pane: both older conversations, oldest first; nothing for alone.
+    const history = async (agentId: number) => {
+      const sent: Array<Record<string, unknown>> = [];
+      t.office.onClientMessage({ type: 'chatHistory', agentId, requestId: `h${agentId}` }, (m) => sent.push(m as Record<string, unknown>), true);
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'chatHistoryResult')).toBe(true), WAIT);
+      return (sent.find((m) => m.type === 'chatHistoryResult') as { items: Array<{ text: string }> }).items.map((i) => i.text);
+    };
+    expect(await history(by.twice.agentId)).toEqual(['first q', 'first a', 'second q', 'second a']);
+    expect(await history(by.alone.agentId)).toEqual([]);
+    // The file comes back (a backup): it is the conversation again, without a restart.
+    write(transcriptPath(older, sid(3), home), line('user', 'back q', 14, 'b1') + line('assistant', 'back a', 15, 'b2'));
+    await vi.waitFor(() => expect(rows().older.preview).toBe('back a'), WAIT);
+    expect(rows().older.historyGone).toBeUndefined();
     t.stop();
   }, 30_000);
 

@@ -14,7 +14,7 @@ import { blocksEdgeSwipe, EDGE_TAP_TARGETS, GUARD, landing } from './phoneHistor
 function atRoot(tab: Tab): boolean {
   if (tab === 'messenger') {
     const m = messengerGetSnapshot();
-    return m.active === null && m.activeRoom === null;
+    return m.active === null && m.activeRoom === null && m.activeRun === null;
   }
   if (tab === 'board') return hudGetSnapshot().officeTab === 'status';
   if (tab === 'devroom') return devroomGetSnapshot().page === null;

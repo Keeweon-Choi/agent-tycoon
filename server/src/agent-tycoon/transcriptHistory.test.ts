@@ -4,7 +4,7 @@ import * as path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { historyHop, readRenewHistory, renewHistoryPath } from './engine/renewals.js';
-import { chatFiles, chatHistory, chatSearch, leadHistoryHop, repliedState } from './transcriptHistory.js';
+import { chatFiles, chatHistory, chatSearch, leadHistoryHop, olderLeft, repliedState } from './transcriptHistory.js';
 import { chatItems, TranscriptTail } from './transcriptView.js';
 
 const root = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agty-history-'));
@@ -425,6 +425,39 @@ describe('REPLY-FULL: is the replied message still in the agent\'s context?', ()
       expect(historyHop(path.join(dir, 'other.jsonl'), T0 + 50_000, [], readRenewHistory(home), () => null)).toBeNull();
       const page = await chatHistory(newFile);
       expect(page.items.map((x) => x.session)).toEqual(['old', 'old', undefined]);
+    } finally {
+      leadHistoryHop.hop = undefined;
+    }
+  });
+});
+
+describe('T-229: what is left when the recorded transcript is gone', () => {
+  it('the recorded history first (not past its end), else the newest of its own folder, never a skipped or nested one', () => {
+    const dir = root();
+    const at = (name: string) => path.join(dir, `${name}.jsonl`);
+    const gone = at('gone');
+    const none = new Set<string>();
+    expect(olderLeft(gone, none)).toBeNull();
+    fs.mkdirSync(path.join(dir, 'gone', 'subagents'), { recursive: true });
+    write(path.join(dir, 'gone', 'subagents', 'nested.jsonl'), [record(9)]);
+    expect(olderLeft(gone, none)).toBeNull();
+    write(at('a'), [record(1)]);
+    write(at('b'), [record(3)]);
+    write(at('c'), [record(5)]);
+    expect(olderLeft(gone, none)).toBe(at('c'));
+    expect(olderLeft(gone, new Set(['c']))).toBe(at('b'));
+    try {
+      const bytes = fs.statSync(at('a')).size;
+      leadHistoryHop.hop = () => ({ file: at('a'), end: bytes });
+      expect(olderLeft(gone, none)).toBe(at('a'));
+      // It went on after the swap: what follows is not this agent's.
+      leadHistoryHop.hop = () => ({ file: at('a'), end: bytes - 1 });
+      expect(olderLeft(gone, none)).toBe(at('c'));
+      // A recorded one in another folder is not read.
+      const other = path.join(root(), 'z.jsonl');
+      write(other, [record(7)]);
+      leadHistoryHop.hop = () => ({ file: other, end: fs.statSync(other).size });
+      expect(olderLeft(gone, none)).toBe(at('c'));
     } finally {
       leadHistoryHop.hop = undefined;
     }

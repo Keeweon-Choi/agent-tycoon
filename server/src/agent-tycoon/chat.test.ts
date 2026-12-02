@@ -816,6 +816,17 @@ describe('chat: typing an agty send', () => {
     expect(ptys[1].written.slice(-2)).toEqual(['\x18', '\x13']);
   });
 
+  it("T-226 queue: the working screen allowed but Enter only, never the chord, even known busy or after Claude Code's queued hint", async () => {
+    const { chat, ptys } = make(draftScreen, true);
+    const busy = chat.type('a0000016', 'message', { whileWorking: true, busy: true, queue: true });
+    await new Promise((r) => setTimeout(r, 20));
+    ptys[0].emit(screenOf([SUGGESTION], WORKING));
+    await waitFor(() => expect(ptys[0].written).toContain('\r'));
+    ptys[0].emit(screenOf([SUGGESTION], 'Press Ctrl+X Ctrl+S to send now'));
+    expect(await busy).toBe('typed');
+    expect(ptys[0].written).toEqual(['\x1b[200~message\x1b[201~', '\r']);
+  });
+
   it('a question dialog mid-turn: nothing written, even whileWorking', async () => {
     const { chat, ptys } = make();
     const typed = chat.type('a0000016', 'message', { whileWorking: true });

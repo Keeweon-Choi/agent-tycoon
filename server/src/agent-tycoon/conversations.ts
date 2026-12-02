@@ -64,6 +64,8 @@ export interface Lead {
   picker?: boolean;
   /** PERM-PROMPT: a permission dialog holds its session: the card. */
   permission?: MessengerContact['permission'];
+  /** T-229: its recorded session's transcript is not on disk (MessengerContact.historyGone). */
+  historyGone?: boolean;
 }
 
 const VIDEO_LINE = /^\[첨부\] [^\n]+ \(video\/[^(),]+, \d+ KB\)$/gm;
@@ -90,6 +92,7 @@ export function contactOf(
     ...(lead.held && { held: true }),
     ...(lead.picker && { picker: true }),
     ...(lead.permission && { permission: lead.permission }),
+    ...(lead.historyGone && { historyGone: true }),
     ...(room && {
       room: room.name,
       ...(room.id && { roomId: room.id }),
@@ -523,6 +526,7 @@ export class Conversations {
         !!l.picker,
         l.project ?? null,
         l.permission ?? null,
+        !!l.historyGone,
         (l.queued ?? []).filter((q) => !q.cancelled).map((q) => [q.id, q.text]),
       ]),
     );

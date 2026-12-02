@@ -19,6 +19,7 @@ import {
   clearSearchAll,
   closeConversation,
   closeRoomTab,
+  closeRunTab,
   contactKey,
   conversationSections,
   dismissSend,
@@ -63,6 +64,7 @@ import {
   showConversation,
   showMessengerList,
   showRoom,
+  showRun,
   sortConversations,
   startsEarlierSession,
   unreadCount,
@@ -366,6 +368,32 @@ it('room rows keep a preview and unread activity, and room/back navigation is se
   expect(snap()).toMatchObject({ activeRoom: null, openRooms: [] });
 });
 
+it('T-231: a run opens as a tab beside the conversations and each of them brings itself up alone', () => {
+  contacts([contact('alpha', 1, [1])]);
+  openMessenger(1);
+  showRun('claude:a');
+  expect(snap()).toMatchObject({ active: null, activeRoom: null, activeRun: 'claude:a', openRuns: ['claude:a'], open: [1] });
+  showRun('claude:b');
+  showRun('claude:a');
+  expect(snap().openRuns).toEqual(['claude:a', 'claude:b']); // no second tab
+  showConversation(1);
+  expect(snap()).toMatchObject({ active: 1, activeRun: null, openRuns: ['claude:a', 'claude:b'] });
+  showRun('claude:a');
+  showRoom('release');
+  expect(snap()).toMatchObject({ activeRoom: 'release', activeRun: null });
+  closeRoomTab('release');
+  showRun('claude:a');
+  closeRunTab('claude:a');
+  expect(snap()).toMatchObject({ activeRun: 'claude:b', openRuns: ['claude:b'] });
+  closeRunTab('claude:b');
+  expect(snap()).toMatchObject({ activeRun: null, active: 1, openRuns: [] });
+  showRun('claude:c');
+  showMessengerList();
+  expect(snap()).toMatchObject({ active: null, activeRun: null, openRuns: ['claude:c'] });
+  for (const id of ['d', 'e', 'f', 'g']) showRun(`claude:${id}`);
+  expect(snap().openRuns).toEqual(['claude:d', 'claude:e', 'claude:f', 'claude:g']); // the oldest tab leaves
+});
+
 it('a closed conversation counts new replies; opening it marks them read, per device', () => {
   contacts([contact('alpha', 1, [1]), contact('beta', 2, [1])]);
   expect(snap().read).toEqual({ alpha: rid(1), beta: rid(1) }); // first sight: the baseline
@@ -387,6 +415,38 @@ it('a closed conversation counts new replies; opening it marks them read, per de
   contacts([contact('alpha', 1, [1, 2, 3, 4, 5], 5), contact('beta', 2, [1], 1)]);
   expect(unreadCount(snap().contacts[0].replies, snap().read.alpha)).toBe(1);
   off();
+});
+
+it('T-229: an older conversation in the place of one no longer here is no new reply (no notice, nothing unread), nor is its file coming back', () => {
+  const heard: string[] = [];
+  const off = onLeadReply((r) => heard.push(r.name));
+  contacts([contact('alpha', 1, [5, 6], 6)]);
+  contacts([{ ...contact('alpha', 1, [1, 2], 2), historyGone: true }]);
+  expect(unreadCount(snap().contacts[0].replies, snap().read.alpha)).toBe(0);
+  contacts([{ ...contact('alpha', 1, [], 0), historyGone: true }]);
+  contacts([{ ...contact('alpha', 1, [1, 2], 2), historyGone: true }]);
+  contacts([contact('alpha', 1, [5, 6], 6)]);
+  expect(unreadCount(snap().contacts[0].replies, snap().read.alpha)).toBe(0);
+  expect(heard).toEqual([]);
+  // A reply after that notifies as ever.
+  contacts([contact('alpha', 1, [5, 6, 7], 7)]);
+  expect(heard).toEqual(['alpha']);
+  off();
+});
+
+it('T-229: an older conversation ending in a room turn raises no room notice', () => {
+  const heard: string[] = [];
+  const off = onLeadReply((r) => heard.push(r.preview));
+  contacts([{ agentId: 1, name: 'alpha', replies: [], historyGone: true }]);
+  contacts([{ agentId: 1, name: 'alpha', replies: [], historyGone: true, room: 'all', roomId: 'all', roomReply: { id: '1-a', text: 'weeks old' } }]);
+  off();
+  expect(heard).toEqual([]);
+});
+
+it('T-229: a message waiting for an agent with nothing left does not make the older conversation unread', () => {
+  contacts([{ agentId: 1, name: 'alpha', replies: [], lastAt: 900, preview: 'waiting', historyGone: true }]);
+  contacts([{ agentId: 1, name: 'alpha', replies: ['1-a', '2-b'], lastAt: 900, preview: 'waiting', historyGone: true }]);
+  expect(unreadCount(snap().contacts[0].replies, snap().read.alpha)).toBe(0);
 });
 
 it('storage that throws (private mode, blocked site data) breaks nothing', () => {

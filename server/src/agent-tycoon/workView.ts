@@ -110,7 +110,8 @@ export interface SubOptions {
   lead?: LineOptions['lead'];
 }
 
-/** A transcript file's first record, read once per file (same path and inode). */
+/** A transcript file's first record (a fork's: the one after its context reference), read once per file
+ *  (same path and inode). */
 class Head {
   private seen: { file: string; ino: number; items: ChatItem[]; at: number | null } | null = null;
   constructor(private readonly parse: (line: string, n: number) => ChatItem[]) {}
@@ -125,19 +126,32 @@ class Head {
       fd = fs.openSync(file, 'r');
       const buf = Buffer.alloc(Math.min(st.size, HEAD_MAX_BYTES));
       const n = fs.readSync(fd, buf, 0, buf.length, 0);
-      const end = buf.subarray(0, n).indexOf(0x0a);
-      // No whole first line within the budget (still being written, or too long): none, and look again.
-      if (end < 0) return { items: [], at: null };
-      const line = buf.subarray(0, end).toString('utf8');
-      let at: number | null = null;
-      try {
-        const ts = (JSON.parse(line) as { timestamp?: unknown }).timestamp;
-        at = typeof ts === 'string' ? Date.parse(ts) || null : null;
-      } catch {
-        /* a torn first line: no time */
-      }
+      let fork = false;
       // The forward reader numbers the first line 1: the same ids for records without a uuid.
-      this.seen = { file, ino: st.ino, items: this.parse(line, 1), at };
+      for (let from = 0, no = 1; ; no++) {
+        const end = buf.subarray(0, n).indexOf(0x0a, from);
+        // No whole line within the budget (still being written, or too long): none, and look again.
+        if (end < 0) return { items: [], at: null };
+        const line = buf.subarray(from, end).toString('utf8');
+        from = end + 1;
+        let at: number | null = null;
+        try {
+          const r = JSON.parse(line) as { type?: unknown; timestamp?: unknown };
+          // A forked sub-agent's file opens with a reference to its Lead's conversation: no words, no time.
+          // Its prompt is the next record that has any.
+          if (no === 1 && r.type === 'fork-context-ref') {
+            fork = true;
+            continue;
+          }
+          at = typeof r.timestamp === 'string' ? Date.parse(r.timestamp) || null : null;
+        } catch {
+          /* a torn first line: no time */
+        }
+        const items = this.parse(line, no);
+        if (fork && !items.length) continue;
+        this.seen = { file, ino: st.ino, items, at };
+        break;
+      }
       return this.seen;
     } catch {
       return { items: [], at: null };
@@ -356,8 +370,9 @@ export function runState(b: Binding | null, finished: boolean, found: boolean, f
   // `tool`, `replay` and records from before T-185 hold the time it first read of it.
   const sawSpawn = b?.seen === 'spawn' ? time(b.first ?? b.started) : null;
   const started = firstAt ?? sawSpawn;
-  // An end the daemon saw itself; a restart's is not one, nor one after a re-bind (it may be a replay's).
-  const ended = b && b.endedBy === 'end' && !b.rebound ? time(b.ended) : null;
+  // An end the daemon saw itself; a restart's is not one, nor one of a run it read of at start-up or
+  // re-bound then (that end may be the read's: the 타임라인's rule).
+  const ended = b && b.endedBy === 'end' && !b.rebound && b.seen !== 'replay' ? time(b.ended) : null;
   return {
     state: finished ? 'finished' : b && b.ended === null ? 'running' : 'endUnconfirmed',
     fileMissing: !found,

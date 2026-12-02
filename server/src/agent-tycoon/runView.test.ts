@@ -321,6 +321,39 @@ describe('a run, opened by its id', () => {
     expect(reply.cut).toBe(true);
   });
 
+  it("keeps a forked sub-agent's prompt first: its file opens with a reference to the Lead's conversation", async () => {
+    const lead = leadTranscript(root, '-w-alpha', 'sess-1');
+    const o = office({ transcript: () => lead });
+    o.spawn('toolu_F1');
+    const { file } = writeSubagent(lead, {
+      agentId: 'f1',
+      toolUseId: 'toolu_F1',
+      prompt: '갈라져 나와 할 일',
+      at: T0,
+      steps: steps(WORK_MAX_ITEMS + 40),
+    });
+    // The reference, then a bookkeeping record, neither with any words; the prompt after them.
+    const before = [{ type: 'fork-context-ref', parentSessionId: 'sess-1' }, { type: 'api-request', requestId: 'r0' }];
+    fs.writeFileSync(file, before.map((r) => `${JSON.stringify(r)}\n`).join('') + fs.readFileSync(file, 'utf8'));
+    const { open } = chatOver(o.roster, () => lead);
+    const reply = await open({ kind: 'run', id: 'claude:toolu_F1' });
+    expect(reply.items[0]).toMatchObject({ kind: 'user', text: '갈라져 나와 할 일', from: 'peer' });
+    expect(reply.items).toHaveLength(WORK_MAX_ITEMS);
+    expect(reply.cut).toBe(true);
+    expect(reply.run?.started).toBe(new Date(T0).toISOString());
+  });
+
+  it('an end of a run only read of at start-up is not given as one the daemon saw', async () => {
+    const lead = leadTranscript(root, '-w-alpha', 'sess-1');
+    const o = office({ transcript: () => lead, live: false });
+    o.spawn('toolu_E1');
+    o.end('toolu_E1');
+    expect(o.roster.bindingOf('claude:toolu_E1')?.binding).toMatchObject({ seen: 'replay', endedBy: 'end' });
+    const { open } = chatOver(o.roster, () => lead);
+    const reply = await open({ kind: 'run', id: 'claude:toolu_E1' });
+    expect(reply.run).toEqual({ state: 'endUnconfirmed', fileMissing: true, spawner: 'alpha' });
+  });
+
   it("marks the Lead's later message as the Lead's (its words out of Claude Code's wrapper), the interruption line not", async () => {
     const lead = leadTranscript(root, '-w-alpha', 'sess-1');
     const o = office({ transcript: () => lead });

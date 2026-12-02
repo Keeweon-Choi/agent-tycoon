@@ -18,7 +18,8 @@
  * land and shows in the input box (T-165), unless the session waits on a permission or question (held). The messenger hands over an
  * ordinary message only when the session is idle or busy with background work alone (its main
  * turn over), so a busy session file takes it too (Claude Code starts a new turn, or queues it);
- * a `now` message into a running turn goes with Claude's chat:sendNow chord instead of Enter.
+ * a `now` message into a running turn goes with Claude's chat:sendNow chord instead of Enter (T-226:
+ * and the boss's words due go with Enter into one).
  * MSG-RECALL (11-01 14:51: the owner's Up in this terminal recalled an older prompt, and our Enter
  * submitted it instead of the new message): the input box is read off the host's mirror first, and
  * a draft or a recalled prompt there makes the message wait (`inputBusy`); viewers' keys wait from
@@ -223,6 +224,9 @@ export class ClaudePtyAgent implements AgentProvider {
   private readonly unsent = new Map<string, string>();
   /** Terminal id -> Claude's own pid, for a launcher that starts Claude as its child. */
   private found: Record<string, number> | null = null;
+  /** Last good parse per pid: Claude Code rewrites its session file in place, so a read can land mid-write
+   *  (as ClaudeSessions). Read as no session, the boss's message to a running agent went to its inbox (T-226). */
+  private readonly parsed = new Map<number, unknown>();
 
   constructor(private readonly o: ClaudePtyOptions) {
     this.platform = o.platform ?? process.platform;
@@ -279,14 +283,13 @@ export class ClaudePtyAgent implements AgentProvider {
 
   private sessionAt(pid: number) {
     try {
-      const row = sessionFromFile(
-        JSON.parse(fs.readFileSync(path.join(sessionsDir(this.o.home), `${pid}.json`), 'utf-8')),
-        pid,
-      );
-      return row && row !== 'unknown' ? row : null;
-    } catch {
-      return null;
+      this.parsed.set(pid, JSON.parse(fs.readFileSync(path.join(sessionsDir(this.o.home), `${pid}.json`), 'utf-8')));
+    } catch (err) {
+      // Torn (half rewritten): what it was, if that process still runs. Anything else: no file, no session.
+      if (!(err instanceof SyntaxError)) this.parsed.delete(pid);
     }
+    const row = this.parsed.has(pid) ? sessionFromFile(this.parsed.get(pid), pid) : null;
+    return row && row !== 'unknown' ? row : null;
   }
 
   private get foundFile(): string {
@@ -469,6 +472,13 @@ export class ClaudePtyAgent implements AgentProvider {
     return s.id ? this.steady(s.id, pickerOnScreen, false, (open) => open) : Promise.resolve(false);
   }
 
+  /** Claude Code's chat:sendNow, as two key presses. */
+  private async pressSendNow(id: string): Promise<void> {
+    await this.host.write(id, SEND_NOW[0]);
+    await sleep(SEND_NOW_GAP_MS);
+    await this.host.write(id, SEND_NOW[1]);
+  }
+
   /** A permission or question: the session file or OSC says so. */
   private waiting(s: LiveSession): boolean {
     return s.status === 'waiting' || this.host.status.get(s.id ?? '')?.state === 'blocked';
@@ -529,12 +539,29 @@ export class ClaudePtyAgent implements AgentProvider {
     const osc = () => this.host.status.get(id);
     const fileStatus = () => this.live().find((x) => x.id === id)?.status;
     const working = () => osc()?.state === 'working' || fileStatus() === 'busy';
-    // busy: the messenger only hands over an ordinary message when the main turn is over (background work only).
+    // The session's own word on a permission or question, read live.
+    const asking = () => fileStatus() === 'waiting' || osc()?.state === 'blocked';
+    // busy: the messenger only hands over a message when the main turn is over (background work only),
+    // a `now` one, or the boss's words due (T-226).
     const ready = turnEnded(s.status) || s.status === 'busy' || (s.status === undefined && readyToType(osc()));
     const now = !!o.now && s.status === 'busy';
     // A picker (held) is read off the screen in the box check below, with the keys held back.
     if (!ready || this.waiting(s)) return 'notReady';
     const clean = cleanText(text);
+    // T-226: nothing to type and `now`: chat:sendNow alone, for what Claude Code's queue holds. Only into an
+    // empty box (read off the screen) of a session still working: an idle one queues nothing, a draft
+    // would go in with it.
+    if (!clean) {
+      if (!now) return 'notReady';
+      return this.host.typing(id, async () => {
+        const box = await this.steady(id, (term) => boxOf(term, clean, undefined), 'taken' as const, (b) => b === 'picker');
+        const live = this.live().find((x) => x.id === id);
+        if (!live || live.status !== 'busy' || this.waiting(live) || box === 'picker') return 'notReady' as const;
+        if (box !== 'free') return 'inputBusy' as const;
+        await this.pressSendNow(id);
+        return 'unconfirmed' as const;
+      });
+    }
     const file = this.transcript(s);
     const before = lastPrompt(tail(file));
     // T-88: the mark is looked for in everything written since now, not only the tail (typedSince).
@@ -599,7 +626,7 @@ export class ClaudePtyAgent implements AgentProvider {
           seen = await this.onScreen(id, after, null);
           // The session's own word, read live (as waiting()): also for a screen we cannot read, or a
           // dialog a narrow viewer wraps past the screen test.
-          asks = fileStatus() === 'waiting' || osc()?.state === 'blocked';
+          asks = asking();
           if (asks) break;
           if (seen === 'permission') dialog = true;
           rowless = seen === 'rowless' ? rowless + 1 : 0;
@@ -620,11 +647,8 @@ export class ClaudePtyAgent implements AgentProvider {
         }
         if (seen === 'empty') this.o.log(`"${p.name}": our paste did not show in its input box in ${this.t.shownMs} ms; Enter anyway`);
       }
-      if (now) {
-        await this.host.write(id, SEND_NOW[0]);
-        await sleep(SEND_NOW_GAP_MS);
-        await this.host.write(id, SEND_NOW[1]);
-      } else await this.host.write(id, '\r');
+      if (now) await this.pressSendNow(id);
+      else await this.host.write(id, '\r');
       return null;
     });
     if (typed) return typed;
@@ -648,7 +672,8 @@ export class ClaudePtyAgent implements AgentProvider {
       if (o.messageId && last && last.key !== before?.key) {
         // Another prompt a working session took from its queue (the owner typed one into the terminal
         // just before our Enter): ours may sit behind it in that queue, so wait for our mark.
-        if (last?.queued && working()) return settled('unconfirmed');
+        // So too when it worked before our Enter: what its queue held first may open the next turn.
+        if (busy || (last.queued && working())) return settled('unconfirmed');
         // A person's prompt record instead of ours: the history-recall swap (11-01 14:51).
         this.o.log(`"${p.name}": a prompt without ⟨m:${o.messageId}⟩ went in instead of it`);
         return settled('lost');
@@ -659,10 +684,11 @@ export class ClaudePtyAgent implements AgentProvider {
       // TYPIST-STALE: no prompt, no turn, and our paste still whole in the box: Enter again (a
       // composer not ready yet, an Enter a slow paste swallowed), PTY_SUBMIT_RETRIES times at most.
       // T-81: never on a slash command: its picker may be drawn late, and this Enter would pick a row.
-      if (!slash && !now && enters <= this.t.retries && Date.now() >= again && !working()) {
+      // T-226: in a session that worked before our Enter too (one it queued leaves the box empty).
+      if (!slash && !now && enters <= this.t.retries && Date.now() >= again && (!working() || busy)) {
         again = Date.now() + this.t.retryMs;
         await this.host.typing(id, async () => {
-          if ((await look()) !== 'ours') return;
+          if ((await look()) !== 'ours' || asking()) return;
           enters++;
           this.o.log(`"${p.name}": our paste is still in its input box; Enter again`);
           await this.host.write(id, '\r');

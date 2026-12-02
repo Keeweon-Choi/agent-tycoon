@@ -1,7 +1,10 @@
 /**
  * T-99 flow 3: a permission request reaches the owner as a card in the messenger and is answered with its
  * buttons only (keys do nothing), allow then deny; the session's own --settings hook gets the answer.
+ * T-226: a message to an agent at work says when it usually goes in (within a minute).
  */
+import * as path from 'path';
+
 import { expect, test } from '../../fixtures/standalone';
 import { permissionRequest } from '../../helpers/hooks';
 import { openConversation, sendMessage } from '../../helpers/messenger';
@@ -15,6 +18,8 @@ import {
 } from '../../helpers/team';
 
 const DEPLOY = { command: 'npm run deploy -- --prod', description: '운영 배포' };
+const TIDY = { command: 'npm run tidy', description: '정리' };
+const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t226');
 
 test.use({
   standaloneOptions: {
@@ -32,6 +37,16 @@ test.use({
         .at(700)
         .appendJsonl(buildAssistantTextRecord('권한 결과: {{permission}}'))
         .at(800)
+        .appendJsonl(buildTurnDurationRecord())
+        // T-226: a long turn (one agent takes one scenario: its prompts are groups of it).
+        .onPrompt('정리')
+        .at(300)
+        .appendJsonl(buildAssistantToolUseRecord('tu-tidy', 'Bash', TIDY))
+        .at(10_000)
+        .appendJsonl(buildUserToolResultRecord('tu-tidy', 'ok'))
+        .at(10_100)
+        .appendJsonl(buildAssistantTextRecord('정리 끝'))
+        .at(10_200)
         .appendJsonl(buildTurnDurationRecord())
         .build(),
     ],
@@ -96,6 +111,9 @@ test('a permission card is answered with 허용 and 거부, never with keys @are
   await sendMessage(page, 'alpha', '메모 하나 남길게');
   const queued = conv.getByTestId('pending').filter({ hasText: '보냄(대기 중)' });
   await expect(queued).toContainText('확인 창에 먼저 답해 주세요', { timeout: 15_000 });
+  // The dialog is the reason, not the turn: neither turn label.
+  await expect(queued).not.toContainText('일하는 중이에요');
+  await expect(queued).not.toContainText('일이 끝나면 전달돼요');
   await card.getByRole('button', { name: '거부', exact: true }).click();
   await expect(conv.getByTestId('quest-record').filter({ hasText: '거부함' })).toBeVisible({
     timeout: 15_000,
@@ -105,4 +123,19 @@ test('a permission card is answered with 허용 and 거부, never with keys @are
   // ...and goes in once the turn the answer let finish is over.
   await expect(queued).toHaveCount(0, { timeout: 30_000 });
   await expect(conv.getByText('메모 하나 남길게').first()).toBeVisible();
+  await expect(ring).toHaveAttribute('data-ring', 'idle', { timeout: 15_000 });
+
+  // ── T-226: a message to an agent at work says when it goes in ──
+  await sendMessage(page, 'alpha', '정리해 줘');
+  await expect(ring).toHaveAttribute('data-ring', 'working', { timeout: 15_000 });
+  await sendMessage(page, 'alpha', '끝나면 이것도');
+  const waiting = conv.getByTestId('pending').filter({ hasText: '끝나면 이것도' });
+  await expect(waiting).toContainText('보냄(대기 중) · 일하는 중이에요 · 보통 1분 안에 전달돼요', {
+    timeout: 15_000,
+  });
+  await expect(waiting.getByRole('button', { name: '지금 보내기', exact: true })).toBeVisible();
+  await page.screenshot({ path: path.join(ARTIFACTS, 'waiting-label-desktop.png') });
+  // The turn ends (10 s, inside the minute): it goes in then.
+  await expect(waiting).toHaveCount(0, { timeout: 30_000 });
+  await expect(conv.getByText('끝나면 이것도').first()).toBeVisible();
 });

@@ -180,13 +180,13 @@ export const leadHistoryHop: {
 /** The previous session: the newest other top-level transcript that ended before `ceiling`. */
 // ponytail: an unrelated session in the same folder can be taken for the previous one; only for
 // conversations no history names (before K1's renew-history.json, or never renewed nor swapped).
-function previous(file: string, ceiling: number): string | null {
+function previous(file: string, ceiling: number, skip?: ReadonlySet<string>): string | null {
   let best: { file: string; at: number } | null = null;
   try {
     for (const entry of fs.readdirSync(path.dirname(file), { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
       const candidate = path.join(path.dirname(file), entry.name);
-      if (candidate === file) continue;
+      if (candidate === file || skip?.has(path.basename(entry.name, '.jsonl'))) continue;
       const at = edgeTime(candidate, false);
       if (at !== null && at < ceiling && (!best || at > best.at)) best = { file: candidate, at };
     }
@@ -194,6 +194,26 @@ function previous(file: string, ceiling: number): string | null {
     /* A session may disappear during renew. */
   }
   return best?.file ?? null;
+}
+
+/** T-229: a recorded session whose transcript `file` is gone: the conversation to read instead, in the
+ *  chain's order: the one the recorded history says it continues, else the folder guess above. Only a
+ *  top-level file of `file`'s own folder, never one of `skip` (other agents' and live sessions' ids).
+ *  The chain reaches further back from it. Null: none is left. */
+// ponytail: nothing on disk says when the gone session began, so the guess has no ceiling: a session
+// run by hand in this folder after it (and over by now) is taken for an older conversation, with "what came
+// after is no longer here" under it.
+export function olderLeft(file: string, skip: ReadonlySet<string>): string | null {
+  const hop = leadHistoryHop.hop?.(file, Infinity);
+  // A transcript that went on past the hop is another agent's by now (a Lead swap): not read whole.
+  if (hop && path.dirname(hop.file) === path.dirname(file) && !skip.has(path.basename(hop.file, '.jsonl'))) {
+    try {
+      if (fs.statSync(hop.file).size <= hop.end) return hop.file;
+    } catch {
+      /* gone too */
+    }
+  }
+  return previous(file, Infinity, hop ? new Set([...skip, path.basename(hop.file, '.jsonl')]) : skip);
 }
 
 /** Complete lines newest first (with their byte offsets), from `end` back, under a byte budget shared across sessions. */

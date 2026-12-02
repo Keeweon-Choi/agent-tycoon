@@ -180,8 +180,11 @@ const AGENT_VIEW = 'space to reply';
 const NOT_A_PROMPT = ['describe a task for a new session', AGENT_VIEW];
 /** A turn running: the spinner line above the input box ("✻ Working… (esc to interrupt)"). */
 const WORKING = 'esc to interrupt';
-/** Claude Code's chat:sendNow (ctrl+x ctrl+s): during a turn Enter only queues the input for the
- *  turn's end; this sends it at once, cutting the turn (즉시 보내기, user 10-22 18:33).
+/** Claude Code's chat:sendNow (ctrl+x ctrl+s): during a turn Enter only queues the input (Claude
+ *  Code 2.1.334 takes it after a tool step, or at the turn's end); this sends the whole queue now
+ *  (즉시 보내기, user 10-22 18:33), by default without cancelling: a running tool is moved to the
+ *  background where it can be, else the request or the turn is aborted. T-226's queue option keeps
+ *  to Enter.
  *  ponytail: the default binding; a user who rebinds it in ~/.claude/keybindings.json gets
  *  their own action here, read that file if that ever matters. */
 const SEND_NOW = '\x18\x13';
@@ -672,8 +675,10 @@ class ChatPty {
         this.log(`not ready in ${JSON.stringify(this.name)}: ${checksOf(this.screen, whileWorking)}`);
         return 'notReady';
       }
+      // T-226: the working screen allowed, but Enter only (Claude Code queues it): no chord.
+      const cut = whileWorking && !o.queue;
       // Seen before the paste: a tall draft may push the spinner line off the screen.
-      const running = whileWorking && (!!o.busy || turnRunning(this.screen));
+      const running = cut && (!!o.busy || turnRunning(this.screen));
       this.touch();
       // Viewers' keys wait until the Enter is in: none lands inside this message.
       this.held = [];
@@ -711,7 +716,7 @@ class ChatPty {
           return 'notReady';
         }
       }
-      if (running || (whileWorking && (!!o.busy || turnRunning(this.screen)))) {
+      if (running || (cut && (!!o.busy || turnRunning(this.screen)))) {
         // The chord as two key presses: in one chunk Claude Code's input may not see ctrl+x, ctrl+s.
         this.session.write(SEND_NOW[0]);
         await new Promise((r) => setTimeout(r, SEND_NOW_GAP_MS));
@@ -719,14 +724,14 @@ class ChatPty {
       } else {
         // 즉시 보내기 with no running turn seen: Enter. If a turn was running after all, Claude Code only
         // queues it (U-31), so leave the checks in the log to see what the turn check missed.
-        if (whileWorking)
+        if (cut)
           this.log(
             `즉시 보내기 into ${JSON.stringify(this.name)}: no running turn seen, pressed Enter: ${checksOf(this.screen, whileWorking)}`,
           );
         this.session.write('\r');
         // Enter only queued it: Claude Code then shows its ctrl+x ctrl+s hint. Send it now after all.
         if (
-          whileWorking &&
+          cut &&
           (await this.until(() => sendNowHint(this.screen), SEND_NOW_HINT_MS, t.pollMs))
         ) {
           this.session.write(SEND_NOW[0]);

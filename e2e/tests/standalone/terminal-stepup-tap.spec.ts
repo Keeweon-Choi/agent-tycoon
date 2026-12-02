@@ -95,4 +95,7 @@ test('the terminal Face ID tap opens the passkey sheet at once and shows its ref
   await expect.poll(() => sheets(page)).toEqual([true, true]);
   await expect(overlay).toContainText('패스키를 취소했어요');
   await page.screenshot({ path: shot('phone-overlay-pixel.png') });
+  // The daemon stops before the page closes: the page asks /api/auth/me again and the route above would
+  // fail the finished test (ECONNREFUSED).
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });

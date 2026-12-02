@@ -10,6 +10,7 @@ import { useEngineStore } from '../engineStore.js';
 import { useAgtyStore } from '../officeStore.js';
 import { scopeToProject, teamOf, workbenchProjects } from '../workbench/workbenchState.js';
 import type { RunChip } from './runsModel.js';
+import { TIMELINE_SPANS, type TimelineSpan } from './timeline.js';
 
 let picked: string | null = null;
 const listeners = new Set<() => void>();
@@ -55,6 +56,30 @@ export function useRunsScope() {
   const list = useMemo(() => (shown ? names.split('\n') : null), [shown, names]);
   const scope = useMemo(() => (list ? scopeToProject(list) : null), [list]);
   return { projects, shown, names: list, scope };
+}
+
+/** T-228: the 타임라인's picked period, kept in this browser like the screen style (junk or a blocked store:
+ *  1시간). Here so a door to it can pick the period (game/openJobs.ts `openTimelineToday`). */
+const TIMELINE_SPAN_KEY = 'agty.timeline-span';
+let span: TimelineSpan | null = null;
+function savedSpan(): TimelineSpan {
+  try {
+    const raw = localStorage.getItem(TIMELINE_SPAN_KEY);
+    return TIMELINE_SPANS.find((s) => s === raw) ?? 'hour';
+  } catch {
+    return 'hour';
+  }
+}
+const timelineSpan = (): TimelineSpan => (span ??= savedSpan());
+export const useTimelineSpan = () => useSyncExternalStore(subscribe, timelineSpan);
+export function setTimelineSpan(next: TimelineSpan): void {
+  span = next;
+  try {
+    localStorage.setItem(TIMELINE_SPAN_KEY, next);
+  } catch {
+    // A blocked store: the pick lasts while the page is open.
+  }
+  listeners.forEach((l) => l());
 }
 
 const NARROW = '(max-width: 640px)';

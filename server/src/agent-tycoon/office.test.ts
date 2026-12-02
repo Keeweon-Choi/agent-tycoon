@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { OfficeSnapshot, UsageState } from '../../../core/src/messages.js';
+import type { EngineState, OfficeSnapshot, UsageState } from '../../../core/src/messages.js';
 import { AgentRuntime } from '../agentRuntime.js';
 import { AgentStateStore } from '../agentStateStore.js';
 import { claudeProvider } from '../providers/hook/claude/claude.js';
@@ -13,6 +13,7 @@ import { STORE_META_V } from './characterPresets.js';
 import type { AgentChoicesReader } from './engine/agentCapabilities.js';
 import { codexDir, saveCodex } from './engine/codex.js';
 import { GIT_AVAILABLE, makeTempRepo } from './engine/git/testRepo.js';
+import type { MessengerOptions } from './engine/messenger.js';
 import { ezRulesPath } from './ezRules.js';
 import { agtyHooks } from './hooks.js';
 import type { HwSource } from './hw/hwSource.js';
@@ -544,6 +545,25 @@ describe('office with the built-in engine', () => {
     });
     return { home, store, office, messages };
   }
+
+  it("T-226: the messenger gives the owner's bound by the caps the page reads (the published engineState: attach 'pty')", async () => {
+    const { home, office, messages } = await engineOffice();
+    const work = path.join(home, 'w', 'alpha');
+    fs.mkdirSync(work, { recursive: true });
+    const add = await office.engine!.run(
+      { type: 'engineAction', requestId: 'a', action: 'add', name: 'alpha', folder: work } as never,
+      true,
+      'test',
+    );
+    expect(add.ok).toBe(true);
+    office.recompute();
+    const st = [...messages].reverse().find((m) => m.type === 'engineState') as EngineState | undefined;
+    const p = st?.projects.find((x) => x.name === 'alpha');
+    expect(st?.agentCaps?.[p?.provider ?? 'claude']?.attach).toBe('pty'); // what the page's capsOf reads
+    const midTurn = (office.messenger as unknown as { opts: MessengerOptions }).opts.midTurnInput!;
+    expect(midTurn('alpha')).toBe(true);
+    expect(midTurn('nobody')).toBe(false);
+  });
 
   it('engineState carries what the injected reader found, never a probe of the real CLIs', async () => {
     const found = { claude: { models: ['m1'], efforts: ['low'] } };

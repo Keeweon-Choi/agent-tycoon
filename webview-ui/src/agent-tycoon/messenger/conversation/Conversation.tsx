@@ -84,6 +84,8 @@ import { StaleCliBand } from '../StaleCliBand.js';
 import { Thinking } from '../Thinking.js';
 import { toolRuns } from '../toolFold.js';
 import { ToolRun } from '../ToolRun.js';
+import { turnWaitOf } from '../turnWait.js';
+import { HistoryGone } from './HistoryGone.js';
 import { useChatSearch } from './useChatSearch.js';
 import { useDraft } from './useDraft.js';
 import { useHistoryJump } from './useHistoryJump.js';
@@ -151,7 +153,12 @@ export function Conversation({
   const received = m.received[agentId] ?? [];
   const canSend = m.canSend[agentId] ?? contact?.canSend ?? false;
   // D5 (MVP): a 'run' agent takes work from its Lead or a room, not a person's DM.
-  const noDirectChat = !takesDirectChat(capsOf(engine, engine?.projects.find((project) => project.name === name)?.provider));
+  const caps = capsOf(engine, engine?.projects.find((project) => project.name === name)?.provider);
+  const noDirectChat = !takesDirectChat(caps);
+  // T-229: nothing of its past conversation is left: there is no 대화의 처음 to show.
+  const noneLeft = !!contact?.historyGone && items?.length === 0 && pending.length === 0;
+  // T-229: a message from here starts this agent on a new conversation.
+  const canStart = canSend && !store.officeReadOnly && !noDirectChat;
   const typing = row?.busy === true;
   // RENEW-STUCK: its messages wait for the new conversation (즉시 cannot reach the old one).
   const renewing = row?.renewing === true;
@@ -800,7 +807,7 @@ export function Conversation({
                     {t('messenger.retryLoad')}
                     {m.historyError[agentId]}
                   </button>
-                ) : historyDone ? (
+                ) : historyDone && !noneLeft ? (
                   t('messenger.startOfConversation')
                 ) : full && !m.jumpLoading[agentId] ? (
                   t('messenger.searchOlder')
@@ -810,7 +817,11 @@ export function Conversation({
             {!items ? (
               <p className="text-text-muted text-sm">{t('messenger.loadingConversation')}</p>
             ) : items.length === 0 && pending.length === 0 ? (
-              <p className="text-text-muted text-sm">{t('messenger.emptyConversation')}</p>
+              noneLeft ? (
+                <HistoryGone after={false} canStart={canStart} />
+              ) : (
+                <p className="text-text-muted text-sm">{t('messenger.emptyConversation')}</p>
+              )
             ) : (
               items.map((item, index) =>
                 runs.hidden.has(index) ? null : (
@@ -860,11 +871,14 @@ export function Conversation({
                 </div>
               ))
             )}
+            {/* T-229: the older conversations its folder still holds end here; the recorded one after them is not there (not under a jump's older window). */}
+            {contact?.historyGone && !!items?.length && !m.historyWindowed[agentId] && <HistoryGone after canStart={canStart} />}
             {typing && <Thinking name={shown} />}
-            {pending.map((p) => (
+            {pending.map((p, i) => (
               <Pending
                 key={p.requestId}
                 p={p}
+                turnWait={typing ? turnWaitOf(pending, i, caps?.attach === 'pty') : undefined}
                 project={name}
                 projectRoot={projectRoot}
                 agentId={agentId}

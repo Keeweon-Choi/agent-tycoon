@@ -78,7 +78,7 @@ function rig(
     renewing: (n) => renewing.has(n),
     held: (n) => Promise.resolve(blocked.has(n)),
   };
-  const typed: Array<{ id: string; text: string; whileWorking?: boolean; earlier?: string[] }> = [];
+  const typed: Array<{ id: string; text: string; whileWorking?: boolean; queue?: boolean; earlier?: string[] }> = [];
   let result: TypeResult = opts.typed ?? 'typed';
   const events = new EngineEvents(eventsPath(home));
   let now = Date.parse('2026-10-21T23:05:00+09:00');
@@ -91,6 +91,7 @@ function rig(
           id,
           text,
           ...(o?.whileWorking && { whileWorking: true }),
+          ...(o?.queue && { queue: true }),
           ...(o?.earlier?.length && { earlier: o.earlier }),
         });
         o?.onTyped?.();
@@ -98,6 +99,7 @@ function rig(
       },
     },
     events,
+    midTurnInput: () => true, // a Claude agent (T-226: the boss's bound)
     timing: { ...FAST, ...opts.timing },
     now: () => now,
     log: () => undefined,
@@ -1797,7 +1799,7 @@ describe('TOKEN-GUARD liveness: approved work is never capped', () => {
     expect(r.events().filter((e) => e.type === 'token_guard' || e.type === 'send_stuck')).toEqual([]);
   });
 
-  it('a session busy for hours: its messages just wait (no hold, no drop, no inbox), then go in', async () => {
+  it('a session busy for hours: its messages wait (no hold, no drop, no inbox), the boss\'s for OWNER_BUSY_MS at most (T-226), then go in', async () => {
     const r = rig();
     r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy' });
     await r.m.send(boss('alpha', 'when you are done'));
@@ -1806,9 +1808,12 @@ describe('TOKEN-GUARD liveness: approved work is never capped', () => {
       r.advance(60_000);
       await r.m.tick();
     }
-    expect(r.typed).toEqual([]);
-    expect(r.queueFiles()).toHaveLength(2);
+    // The boss's went in while it worked, once, with Enter (queued for its next step, the turn not
+    // cut); the agent's still waits.
+    expect(r.typed.map((t) => [t.text.split('\n')[1], t.whileWorking, t.queue])).toEqual([['when you are done', true, true]]);
+    expect(r.queueFiles()).toHaveLength(1);
     expect(r.inbox('alpha')).toEqual([]);
+    expect(r.events().filter((e) => e.type === 'send_stuck' || e.type === 'send_lost')).toEqual([]);
     r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
     await r.m.tick();
     await r.m.tick();

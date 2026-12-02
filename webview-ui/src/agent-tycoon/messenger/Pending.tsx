@@ -1,6 +1,7 @@
 /** Messenger pending-send bubble. */
 import { useState } from 'react';
 
+import { OWNER_BUSY_MINUTES } from '../../../../core/src/constants.js';
 import type { ChatReply } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
 import { t } from '../../i18n/index.js';
@@ -24,12 +25,17 @@ export function Pending({
   project,
   projectRoot,
   permissionWait,
+  turnWait,
   onQuote,
   onReply,
 }: {
   p: PendingSend;
   /** PERM-PROMPT: its lead waits on a permission dialog: a waiting message says why. */
   permissionWait?: boolean;
+  /** T-226: its agent works: the message usually goes in within OWNER_BUSY_MINUTES ('bound': an agent
+   *  that takes typed input mid-turn) or at the turn's end ('end': one prompt at a time, or a command or
+   *  an unconfirmed paste ahead, turnWaitOf). An aim, not a bound: a miss can delay it. */
+  turnWait?: 'bound' | 'end';
   agentId: number;
   sendNow: () => void;
   approve: () => void;
@@ -48,7 +54,8 @@ export function Pending({
   const waiting = p.state === 'queued' || p.state === 'sending';
   // MSG-RECALL: lost to another prompt twice: 전달 실패 · 다시 보내기, never 대기 중 forever.
   const lost = p.state === 'queued' && !!p.lost;
-  const actions = p.state === 'queued' && !!p.queueId && !p.editing && !p.cancelling;
+  // T-226: one in the session already cannot be taken back or changed.
+  const actions = p.state === 'queued' && !!p.queueId && !p.editing && !p.cancelling && !p.typed;
   const approvable = actions && p.held && !editingHere;
   // MSG-RECALL: a 즉시 message waiting for the input box can be forced too; a lost one has 다시 보내기.
   const promotable =
@@ -127,6 +134,18 @@ export function Pending({
           {p.edited && !cancelled && t('messenger.editedSuffix')}
           {waiting && p.now && t('messenger.nowSuffix')}
           {p.state === 'queued' && permissionWait && t('permPrompt.queued')}
+          {p.state === 'queued' &&
+            (p.typed || turnWait) &&
+            !lost &&
+            (p.typed || !p.now) &&
+            !p.held &&
+            !p.inputWait &&
+            !permissionWait &&
+            (p.typed
+              ? t('messenger.typedWait')
+              : turnWait === 'bound'
+                ? t('messenger.turnWaitBound', { minutes: OWNER_BUSY_MINUTES })
+                : t('messenger.turnWait'))}
           {p.state === 'queued' &&
             !lost &&
             p.inputWait &&

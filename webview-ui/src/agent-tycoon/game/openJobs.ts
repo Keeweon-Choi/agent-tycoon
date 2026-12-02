@@ -1,5 +1,5 @@
 import { showOffice } from '../hud/hudStore.js';
-import { setRunsPick, setRunsProject } from '../panels/runsFilter.js';
+import { setRunsPick, setRunsProject, setTimelineSpan } from '../panels/runsFilter.js';
 
 /** The 현황판's 실행 tab on every project (the job chip, the control center's 실행 중, the 실행 중 card). */
 export function openJobs(): void {
@@ -18,4 +18,11 @@ export function openRun(project: string, key: string, phone: boolean): void {
   setRunsProject(project);
   setRunsPick(key, phone);
   showOffice('runs');
+}
+
+/** The 타임라인 tab at 오늘 on one project (T-231: the messenger's 타임라인에서 더 보기). */
+export function openTimelineToday(project: string): void {
+  setRunsProject(project);
+  setTimelineSpan('today');
+  showOffice('timeline');
 }

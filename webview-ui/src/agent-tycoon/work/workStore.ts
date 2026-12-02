@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from 'react';
 
-import type { ChatItem, ClientMessage, WorkContent } from '../../../../core/src/messages.js';
+import type { ChatItem, ClientMessage, WorkContent, WorkRun } from '../../../../core/src/messages.js';
 import type { ModelBadge } from '../modelBadges.js';
 import { serverText } from '../serverText.js';
 import type { TempKind, TempRow, WorkRef } from '../temps.js';
@@ -30,9 +30,13 @@ export interface WorkSnapshot {
   items: ChatItem[] | null;
   title: string | null;
   error: string | null;
+  /** T-231: items between the first (the prompt, kept) and the rest were left out. */
+  cut?: boolean;
+  /** T-231: how a `run` stands. */
+  run?: WorkRun;
 }
 
-const EMPTY: WorkSnapshot = { open: null, items: null, title: null, error: null };
+export const EMPTY: WorkSnapshot = { open: null, items: null, title: null, error: null };
 
 // ── Pure rules (unit-tested) ─────────────────────────────────
 
@@ -45,14 +49,21 @@ export function sameRef(a: WorkRef, b: { kind: string; agentId?: number; id?: st
  *  or (append) follow, capped; an error shows. */
 export function applyContent(snap: WorkSnapshot, msg: WorkContent): WorkSnapshot {
   if (!snap.open || !sameRef(snap.open.ref, msg)) return snap;
-  const items = msg.append
-    ? [...(snap.items ?? []), ...msg.items].slice(-WORK_ITEMS_MAX)
-    : msg.items.slice(-WORK_ITEMS_MAX);
+  const all = msg.append ? [...(snap.items ?? []), ...msg.items] : msg.items;
+  let cut = msg.append ? snap.cut : msg.cut;
+  let items = all.slice(-WORK_ITEMS_MAX);
+  // T-231: the prompt stays first: the one the daemon kept (`cut`), or the first words of the whole run.
+  if (all.length > WORK_ITEMS_MAX && (cut || all[0].kind === 'user')) {
+    items = [all[0], ...all.slice(1 - WORK_ITEMS_MAX)];
+    cut = true;
+  }
   return {
     ...snap,
     items,
     title: msg.title ?? snap.title,
     error: msg.error ? serverText(msg) : null,
+    cut,
+    run: msg.run ?? snap.run,
   };
 }
 

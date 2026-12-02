@@ -117,6 +117,8 @@ export interface PendingSend {
   inputWait?: boolean;
   /** MSG-RECALL: that wait passed two minutes: the bubble says why and that 지금 보내기 goes. */
   inputWaitLong?: boolean;
+  /** T-226: typed into the session, not seen in its transcript yet. */
+  typed?: boolean;
   /** MSG-RECALL: lost to another prompt twice: it waits for 다시 보내기 (the 지금 보내기 request). */
   lost?: boolean;
   /** Failed only because the socket dropped before its result: it may have reached the daemon,
@@ -154,6 +156,10 @@ export interface MessengerSnapshot {
   activeRoom: string | null;
   /** MSG-UI2: rooms kept as tabs beside the open conversations (a room left for the list stays here). */
   openRooms: string[];
+  /** T-231: a Lead's sub-agent run shown in its own (read-only) conversation screen, by its execution. */
+  activeRun: string | null;
+  /** T-231: runs kept as tabs, at most MAX_OPEN (the oldest leaves). */
+  openRuns: string[];
   items: Record<number, ChatItem[]>;
   canSend: Record<number, boolean>;
   slashCommands: Record<number, SlashCommandsList['commands']>;
@@ -213,7 +219,7 @@ export interface MessengerSnapshot {
    *  terminal over it (T-81 C). Until the next send's answer, or the contact list no longer shows
    *  the lead held. */
   picker: Record<number, true>;
-  /** MSG-SPLIT: the panes (per viewer); the focused one mirrors `active`/`activeRoom`. */
+  /** MSG-SPLIT: the panes (per viewer); the focused one mirrors `active`/`activeRoom`/`activeRun`. */
   split: PaneState;
   /** MSG-SPLIT: the desktop messenger is wide enough for its panes (the phone never is). */
   splitWide: boolean;
@@ -256,6 +262,8 @@ const initial = (): MessengerSnapshot => ({
   active: null,
   activeRoom: null,
   openRooms: [],
+  activeRun: null,
+  openRuns: [],
   items: {},
   canSend: {},
   slashCommands: {},
@@ -599,10 +607,12 @@ export function mergeQueued(pending: PendingSend[], queued: ChatQueued[]): Pendi
         ...(notSaved && { refusal: t('messenger.error.editNotSaved') }),
         text: q.text,
         state: q.cancelled ? 'cancelled' : 'queued',
-        now: out[i].now || q.now,
+        // T-226: a typed one's press ends when the daemon says so (its chord may have done nothing).
+        now: q.typed ? !!q.now : out[i].now || q.now,
         held: !!q.held,
         inputWait: !!q.inputWait,
         inputWaitLong: !!q.inputWaitLong,
+        typed: !!q.typed,
         lost: !!q.failed,
         ...(q.messageId && { messageId: q.messageId }),
         ...(q.edited && { edited: true }),
@@ -622,6 +632,7 @@ export function mergeQueued(pending: PendingSend[], queued: ChatQueued[]): Pendi
         ...(q.held && { held: true }),
         ...(q.inputWait && { inputWait: true }),
         ...(q.inputWaitLong && { inputWaitLong: true }),
+        ...(q.typed && { typed: true }),
         ...(q.failed && { lost: true }),
         ...(q.replyTo && { replyTo: q.replyTo }),
       });
@@ -946,16 +957,19 @@ export function messengerHandleMessage(
       // with no reply gets the start of time, so its first reply counts (as a room's does).
       // ponytail: an empty transcript whose first line and first reply come in one list still
       // takes that reply as the mark.
-      if (read[c.name] === undefined && (last || c.lastAt !== undefined)) {
+      // T-229: with historyGone, lastAt can be a waiting message's: no transcript was read.
+      if (read[c.name] === undefined && (last || (c.lastAt !== undefined && !c.historyGone))) {
         read[c.name] = last ?? '0-';
         baseline = true;
       }
-      if (prev && last && prev.replies.at(-1) !== last && !reading(c.agentId))
+      // T-229: an older conversation taking the place of one no longer here (or its file coming back) is no new reply.
+      const older = c.historyGone || prev?.historyGone;
+      if (prev && last && prev.replies.at(-1) !== last && !older && !reading(c.agentId))
         for (const l of replyListeners)
           l({ agentId: c.agentId, name: c.name, preview: serverLine(c.preview ?? ''), itemId: last });
       // ROOM-NOTICE: a new text reply in a room turn: its own notice (the room on screen is
       // judged in the notice rules, not by the lead's one-to-one chat being open).
-      const room = c.roomReply && prev && prev.roomReply?.id !== c.roomReply.id ? roomOfContact(c) : null;
+      const room = !older && c.roomReply && prev && prev.roomReply?.id !== c.roomReply.id ? roomOfContact(c) : null;
       if (room && c.roomReply)
         for (const l of replyListeners)
           l({ agentId: c.agentId, name: c.name, preview: serverLine(c.roomReply.text), room });
@@ -1161,18 +1175,22 @@ function syncRead(): void {
  *  tab, notice) goes to the focused pane; after a reload the focused pane's comes back; every
  *  lead in a pane on screen is an open conversation (one chatView each, as a tab is). */
 function syncPanes(prev: MessengerSnapshot): void {
-  let { split, active, activeRoom, open, openRooms } = snapshot;
+  let { split, active, activeRoom, activeRun, open, openRooms, openRuns } = snapshot;
   const shown = panesShown(split, snapshot.splitWide);
-  const none = active === null && activeRoom === null;
-  if (!none || active !== prev.active || activeRoom !== prev.activeRoom) {
+  const none = active === null && activeRoom === null && activeRun === null;
+  if (!none || active !== prev.active || activeRoom !== prev.activeRoom || activeRun !== prev.activeRun) {
     // A lead not listed yet is placed when the list comes (this runs on every change).
-    const key = activeRoom !== null ? `room:${activeRoom}` : active === null ? null : nameOf(active);
+    const key =
+      activeRun !== null ? `run:${activeRun}` : activeRoom !== null ? `room:${activeRoom}` : active === null ? null : nameOf(active);
     if (key !== undefined) split = placeInPane(split, key, shown);
   } else if (snapshot.splitWide) {
     const back = paneTarget(split.panes[split.focus], snapshot.contacts, snapshot.rooms);
     if (back && 'room' in back) {
       activeRoom = back.room;
       if (!openRooms.includes(back.room)) openRooms = [...openRooms, back.room];
+    } else if (back && 'run' in back) {
+      activeRun = back.run;
+      if (!openRuns.includes(back.run)) openRuns = [...openRuns, back.run];
     } else if (back) active = back.agentId;
   }
   const leads = (shown > 1 ? split.panes.slice(0, shown) : [])
@@ -1181,7 +1199,7 @@ function syncPanes(prev: MessengerSnapshot): void {
   if (active !== null && active !== snapshot.active) leads.push(active);
   open = keepOpen(open, leads, MAX_OPEN);
   if (split !== prev.split) savePanes(split);
-  snapshot = { ...snapshot, split, active, activeRoom, open, openRooms };
+  snapshot = { ...snapshot, split, active, activeRoom, activeRun, open, openRooms, openRuns };
 }
 
 // ── Actions ─────────────────────────────────────────────────
@@ -1199,6 +1217,7 @@ export function openMessenger(
     open: openConversation(snapshot.open, agentId),
     active: agentId,
     activeRoom: null,
+    activeRun: null,
     terminalHint: opts.terminal ? agentId : null,
     pendingJump:
       opts.at === undefined
@@ -1297,7 +1316,7 @@ export function closeMessenger(): void {
 
 /** Show an open conversation, or the list (null; the phone's back). */
 export function showConversation(agentId: number | null): void {
-  set({ active: agentId, activeRoom: null });
+  set({ active: agentId, activeRoom: null, activeRun: null });
 }
 
 /** C3: open room `id` (a notice's click); false while the room list does not have it. */
@@ -1313,6 +1332,7 @@ export function showRoom(roomId: string): void {
   set({
     active: null,
     activeRoom: roomId,
+    activeRun: null,
     openRooms: snapshot.openRooms.includes(roomId) ? snapshot.openRooms : [...snapshot.openRooms, roomId],
   });
 }
@@ -1329,8 +1349,33 @@ export function closeRoomTab(roomId: string): void {
   });
 }
 
+/** T-231: open a sub-agent run as a peer of the conversations (phone back returns to the list). */
+export function showRun(execution: string): void {
+  openWindow('messenger');
+  set({
+    active: null,
+    activeRoom: null,
+    activeRun: execution,
+    openRuns: snapshot.openRuns.includes(execution) ? snapshot.openRuns : [...snapshot.openRuns, execution].slice(-MAX_OPEN),
+  });
+}
+
+/** T-231: close a run's tab; when it was the one shown, the last run, conversation or room left comes up. */
+export function closeRunTab(execution: string): void {
+  const openRuns = snapshot.openRuns.filter((id) => id !== execution);
+  if (snapshot.activeRun !== execution) return set({ openRuns });
+  const activeRun = openRuns.at(-1) ?? null;
+  const active = activeRun === null ? (snapshot.open.at(-1) ?? null) : null;
+  set({
+    openRuns,
+    activeRun,
+    active,
+    activeRoom: activeRun === null && active === null ? (snapshot.openRooms.at(-1) ?? null) : null,
+  });
+}
+
 export function showMessengerList(): void {
-  set({ active: null, activeRoom: null });
+  set({ active: null, activeRoom: null, activeRun: null });
 }
 
 /** MSG-SPLIT: the desktop messenger got wide enough for panes (or lost it, or left the screen). */
@@ -1350,6 +1395,7 @@ export function focusMessengerPane(index: number): void {
     split: { ...snapshot.split, focus: index },
     active: to && 'agentId' in to ? to.agentId : null,
     activeRoom: to && 'room' in to ? to.room : null,
+    activeRun: to && 'run' in to ? to.run : null,
   });
 }
 
@@ -1361,7 +1407,8 @@ export function closeMessengerPane(index: number): void {
     split: closePane(snapshot.split, index),
     ...(to && 'agentId' in to && { open: snapshot.open.filter((id) => id !== to.agentId) }),
     ...(to && 'room' in to && { openRooms: snapshot.openRooms.filter((id) => id !== to.room) }),
-    ...(focused && { active: null, activeRoom: null }),
+    ...(to && 'run' in to && { openRuns: snapshot.openRuns.filter((id) => id !== to.run) }),
+    ...(focused && { active: null, activeRoom: null, activeRun: null }),
   });
 }
 

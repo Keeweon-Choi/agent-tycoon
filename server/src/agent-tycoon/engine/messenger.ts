@@ -11,9 +11,27 @@
  * (~/.claude/sessions status `idle`) and the input line is empty (the
  * Typist's screen check). A `now` message (the boss's 즉시 보내기 in the app:
  * Ctrl+Enter, or 지금 보내기 on a waiting one, promote) also goes in while the
- * session works (status `busy`, the working screen allowed; Claude Code queues
- * input typed during a turn for its next step), ahead of older messages that
- * wait for idle; an empty input line and no dialog are still required.
+ * session works (status `busy`, the working screen allowed), with Claude Code's
+ * chat:sendNow; ahead of older messages that wait for idle; an empty input line
+ * and no dialog are still required. The chord (2.1.334) sends Claude Code's whole
+ * queue now, by default without cancelling: a running tool is moved to the
+ * background where it can be, else the request or the turn is aborted. With an
+ * empty queue it does nothing.
+ * T-226: the boss's direct message (no room post, no `--if-idle`) to an agent
+ * that takes typed input mid-turn (its caps' attach 'pty', read from the engine
+ * state the page reads too: midTurnInput) goes in too once it waited
+ * OWNER_BUSY_MS (core constants) for a turn that goes on, with his other waiting
+ * direct ones, in the order written (one paste), but with a plain Enter: Claude
+ * Code queues it and takes it after a tool step, or at the end of the turn (a
+ * step with no tool call, the fold suspended, the last allowed iteration, a
+ * text that starts with `/`). Never a command (nor his words behind one), a held or a
+ * failed message. Agent messages, engine notices and room posts still wait for idle.
+ * A paste whose mark is not in the transcript yet (unconfirmed) is written into its
+ * queue files (`awaiting`): a daemon started meanwhile looks for its mark instead
+ * of typing it again, and types it again only once the turn ended without it. While
+ * the turn goes on (status `busy`, whatever the transcript's end looks like) no time
+ * makes it delivered or lost; 지금 보내기 on it presses chat:sendNow alone (no second
+ * paste; again at the earliest pressAgainMs later), and one on another message goes past it.
  * A session whose status stays `busy` while background sub-agents run counts
  * as idle once its transcript says the main turn ended (turnOver: a
  * `turn_duration` record after the latest prompt, or a text-only reply 5 s
@@ -49,6 +67,7 @@ import {
 } from '../../../../core/src/agent-tycoon/reply.js';
 import { type Coded, refused, ROOM_NOTICE_END, ROOM_NOTICE_LINE } from '../../../../core/src/agent-tycoon/serverText.js';
 import { slashTextProblem } from '../../../../core/src/agent-tycoon/slashText.js';
+import { OWNER_BUSY_MS } from '../../../../core/src/constants.js';
 import type { ChatReply } from '../../../../core/src/messages.js';
 import { LABEL } from '../labels.js';
 import { maskText } from '../mask.js';
@@ -74,8 +93,14 @@ export const MESSENGER_TIMING = {
   inputWaitNoteMs: 2 * 60_000,
   /** T-165: messages waiting this long for the input box are reported once (event send_input_wait). */
   inputWaitAlertMs: 10 * 60_000,
-  /** MSG-RECALL: an unconfirmed paste looked for this long at most, then taken as delivered. */
+  /** MSG-RECALL: an unconfirmed paste of a session that says nothing (no status, no transcript) is
+   *  taken as delivered after this long. One whose turn goes on is never (T-226). */
   awaitMaxMs: 10 * 60_000,
+  /** T-226: the boss's direct words go into a turn that goes on once they waited this long (OWNER_BUSY_MS). */
+  ownerBusyMs: OWNER_BUSY_MS,
+  /** T-226: chat:sendNow pressed for a typed message whose mark still does not show after this long
+   *  (Claude Code ignores the chord in a sub-agent's view, say): 지금 보내기 can press it again. */
+  pressAgainMs: 30_000,
   /** T-230: this long after a session's start (its start hook, deliverInbox), a try that finds it
    *  not ready yet (no status, no OSC idle: Claude Code still starting) is no miss: the next tick
    *  looks again, instead of retryMs later. */
@@ -157,6 +182,10 @@ export interface QueuedSend {
   /** T-88: its last paste: the transcript and that file's size just before it, so a daemon that
    *  starts meanwhile still looks for its mark in everything written since (Messenger.seen). */
   pasted?: { file: string; at: number };
+  /** T-226: typed into a working session and not seen in its transcript yet (Messenger.awaiting):
+   *  `id` the mark of the paste's first message, `since` when it was typed. A daemon started
+   *  meanwhile looks for that mark and never types it again while the turn goes on. */
+  awaiting?: { id: string; since: number };
 }
 
 export type SendCode =
@@ -192,9 +221,12 @@ export type TypeOptions = {
   earlier?: string[];
   /** The current message reached the session's input box (even if its submit is still uncertain). */
   onTyped?: () => void;
-  /** The engine sees the session working (status busy): a 즉시 보내기 cuts in with chat:sendNow even
+  /** The engine sees the session working (status busy): a 즉시 보내기 goes in with chat:sendNow even
    *  when the screen's spinner text is not recognised (U-31: Claude Code changed it). */
   busy?: boolean;
+  /** T-226: with whileWorking, Enter only (never chat:sendNow): Claude Code queues the paste (read
+   *  after a tool step, or at the turn's end). */
+  queue?: boolean;
 };
 export interface Typist {
   type(id: string, text: string, o?: TypeOptions): Promise<TypeResult>;
@@ -243,7 +275,7 @@ export interface MessengerEngine {
     name: string,
     text: string,
     o: { task?: string; group?: QueuedSend['group']; messageId?: string; now?: boolean; force?: boolean },
-  ): Promise<TypeResult> | null;
+  ): Promise<TypeResult> | null; // an empty text with `now`: chat:sendNow alone, for what the session's queue holds
   /** REPLY-FULL: the message reply `id` names, as `name`'s session has it (Engine.replied). */
   replied?(name: string, id: string): Promise<'recent' | 'missing' | { text: string } | null>;
 }
@@ -327,11 +359,22 @@ const fromApp = (m: QueuedSend): boolean =>
 /** The boss's words from anywhere (the app or the terminal): no sender, and not the engine. */
 const fromOwner = (m: QueuedSend): boolean => !m.from && m.source !== 'engine';
 
+/** T-226: the boss's words to this agent alone: not a room post (it waits like every post) and not
+ *  `--if-idle` (only if idle, never mid-turn). */
+const ownerDirect = (m: QueuedSend): boolean => fromOwner(m) && !m.group && !m.ifIdle;
+
+
+/** T-226: `p` may share the paste `first` (the owner's words) begins: not tried before, or tried with it.
+ *  What was tried goes again exactly as it was, as the input box may hold it (then its Enter only:
+ *  claudePty boxOf 'ours'). ponytail: a try that put nothing in counts too (its later words then go by
+ *  themselves after it); tell the two apart by the refusal if that wait ever matters. */
+const joins = (first: QueuedSend, p: QueuedSend): boolean =>
+  !first.pasted || (first.pasted.file === p.pasted?.file && first.pasted.at === p.pasted.at);
 
 /** TOKEN-GUARD (TG-04): an agent's or the engine's plain message, which may share one paste (one
- *  turn) with the ones waiting next to it. The boss's words (no sender and not the engine: the app
- *  or the terminal), commands, room posts, Task hand-overs,
- *  replies and inbox deliveries always go alone (their turn is bound to them by their header). */
+ *  turn) with the ones waiting next to it. Commands, room posts, Task hand-overs, replies and inbox
+ *  deliveries always go alone (their turn is bound to them by their header). The boss's words (no
+ *  sender and not the engine: the app or the terminal) share a paste only with his own (T-226, tick). */
 const mergeable = (m: QueuedSend): boolean =>
   !!m.messageId && !fromOwner(m) && !m.raw && !m.inbox && !m.now && !m.group && (!m.task || !!m.notice) && !m.replyTo;
 /** K1: a notice that never wakes its session (the owner's words are never one, but a room 공지). */
@@ -612,6 +655,10 @@ export function parseQueued(raw: string): QueuedSend | null {
   const pasted = j.pasted as { file?: unknown; at?: unknown } | undefined;
   if (ok && pasted !== undefined && !(typeof pasted?.file === 'string' && Number.isSafeInteger(pasted.at) && (pasted.at as number) >= 0))
     delete j.pasted;
+  // A bad `awaiting` loses only the guard: the transcript's marks still keep a typed one from a second paste.
+  const awaiting = j.awaiting as { id?: unknown; since?: unknown } | undefined;
+  if (ok && awaiting !== undefined && !(typeof awaiting?.id === 'string' && MESSAGE_ID.test(awaiting.id) && Number.isSafeInteger(awaiting.since)))
+    delete j.awaiting;
   return ok ? (j as QueuedSend) : null;
 }
 
@@ -668,7 +715,8 @@ export function readdressFiles(
     if (!item || (item.to !== from && item.to !== to)) continue;
     if (item.inbox) fs.rmSync(file, { force: true });
     else if (item.to === from && item.created < before)
-      writeAtomic(file, JSON.stringify({ ...item, to }));
+      // T-226: typed into the session before the swap: not a paste to look for in the new one.
+      writeAtomic(file, JSON.stringify({ ...item, to, awaiting: undefined }));
   }
   let files: string[] = [];
   try {
@@ -707,6 +755,9 @@ export interface MessengerOptions {
   ledger?: TurnLedger;
   /** ROOM-MODES: false drops a waiting 공지 (its room deleted, its member gone from it). */
   noticeLive?: (item: QueuedSend) => boolean;
+  /** T-226: `name` takes typed input while it works (its provider's caps say attach 'pty'), so the
+   *  boss's direct words go in after OWNER_BUSY_MS. Absent or false: they wait for the turn's end. */
+  midTurnInput?: (name: string) => boolean;
   /** A room timeline observes its member's queue/typed/inbox progress. */
   onDelivery?: (
     item: QueuedSend,
@@ -739,8 +790,15 @@ interface Awaiting {
   items: QueuedSend[];
   /** When it was typed: looked for awaitMaxMs at most. */
   since: number;
-  /** When its turn was first seen over. */
+  /** When its turn was first seen over (never while its status is `busy`). */
   overAt?: number;
+  /** Since when nothing can be read of its session (no status, or no transcript). */
+  silentAt?: number;
+  /** Since when its session is not there at all. */
+  goneAt?: number;
+  /** T-226: 지금 보내기 on it: chat:sendNow is to be pressed, or was at `pressedAt` (pressAgainMs). */
+  cut?: 'asked' | 'pressed';
+  pressedAt?: number;
 }
 
 interface TypedMessage {
@@ -786,11 +844,11 @@ export class Messenger {
   private readonly lostOnce = new Set<string>();
   /** MSG-RECALL: message ids the owner sent with 지금 보내기 while they waited for the box. */
   private readonly forced = new Set<string>();
-  /** MSG-RECALL: per project, a paste whose Enter went in while the session worked: its mark is
-   *  looked for until the turn is over (overAt: when it was first seen over). Nothing else goes
+  /** MSG-RECALL: per project, the pastes whose Enter went in while the session worked: each mark is
+   *  looked for until the turn is over (overAt: when it was first seen over). Only a 지금 보내기 goes
    *  in meanwhile, and its messages stay listed but cannot be held or cancelled (being typed).
-   *  ponytail: in memory; after a daemon restart the retry guard reads from its paste (pasted). */
-  private readonly awaiting = new Map<string, Awaiting>();
+   *  T-226: also in its queue files (QueuedSend.awaiting), read back by loadQueue after a restart. */
+  private readonly awaiting = new Map<string, Awaiting[]>();
   /** T-88: per message id typed in by this daemon, the transcript and the offset its mark is looked
    *  for from (typedSince): its size before the paste, moved on past every complete line looked at. */
   private readonly pastedAt = new Map<string, { file: string; at: number }>();
@@ -1024,6 +1082,7 @@ export class Messenger {
     held?: boolean;
     inputWait?: boolean;
     inputWaitLong?: boolean;
+    typed?: boolean;
     failed?: boolean;
     messageId?: string;
     replyTo?: ChatReply;
@@ -1042,6 +1101,15 @@ export class Messenger {
     if (!p) return { ok: false, code: 'not_queued', ...refused('not_waiting') };
     if (p.item.raw)
       return { ok: false, code: 'not_queued', ...refused('command_after_turn') };
+    // T-226: typed already (Claude Code holds it for its next step): another paste would be a second
+    // copy, so chat:sendNow alone is pressed (tick, pressNow), once however often this is asked.
+    if (this.isTyping(p)) {
+      const w = this.awaitingOf(p.item);
+      if (!w || !this.opts.midTurnInput?.(to)) return this.typingRefusal();
+      w.cut ??= 'asked';
+      void this.tick();
+      return { ok: true, delivered: 'queued', id };
+    }
     // MSG-RECALL: 지금 보내기 on one waiting for the input box: the owner's choice, no box check.
     if (p.item.messageId && this.inputWait.has(to)) this.forced.add(p.item.messageId);
     if (p.item.failed) {
@@ -1105,7 +1173,8 @@ export class Messenger {
       this.log(`cancel ${to}: ${err instanceof Error ? err.message : String(err)}`);
       return { ok: false, code: 'queue_failed', ...refused('queue_write_failed') };
     }
-    if (!('messageFile' in target)) this.pending = this.pending.filter((p) => p !== target);
+    if ('messageFile' in target) this.requeueInbox(to, path.basename(target.messageFile));
+    else this.pending = this.pending.filter((p) => p !== target);
     this.cancelled.set(to, [
       ...(this.cancelled.get(to) ?? []).filter((p) => p.id !== id),
       { id, text: target.item.text, at: target.item.created, cancelled: true },
@@ -1153,7 +1222,8 @@ export class Messenger {
       this.log(`edit ${to}: ${err instanceof Error ? err.message : String(err)}`);
       return { ok: false, code: 'queue_failed', ...refused('queue_write_failed') };
     }
-    if (!('messageFile' in target)) target.item = item;
+    if ('messageFile' in target) this.requeueInbox(to, path.basename(target.messageFile));
+    else target.item = item;
     this.opts.events.append('send_edit', item.source, { to, id });
     void this.tick();
     return { ok: true, delivered: 'queued', id };
@@ -1163,6 +1233,20 @@ export class Messenger {
   deliverInbox(name: string): void {
     this.startedAt.set(name, this.now());
     this.refusal.delete(name); // each start tells its first refusal again
+    this.queueInbox(name);
+  }
+
+  /** T-226: a start already queued inbox file `file` (queueInbox copies its text) and it was cancelled
+   *  or edited since: that delivery is made anew from the files as they are now. */
+  private requeueInbox(name: string, file: string): void {
+    const p = this.pending.find((x) => x.item.to === name && x.item.inbox?.includes(file));
+    if (!p) return;
+    this.done(p);
+    this.queueInbox(name);
+  }
+
+  /** The inbox as one queued delivery. */
+  private queueInbox(name: string): void {
     const dir = path.join(this.inboxDir, name);
     const queued = new Set(this.pending.flatMap((p) => p.item.inbox ?? []));
     let files: string[];
@@ -1265,6 +1349,11 @@ export class Messenger {
   /** D3b: after a Lead swap (readdressFiles ran): forget what this daemon held in memory for
    *  `names` (pending items, typed hints, retry pauses) and read their queue files again. */
   resync(names: string[]): void {
+    // T-226: typed and unconfirmed is nothing being typed now: read again from its file, as the rest.
+    for (const name of names) {
+      for (const w of this.awaiting.get(name) ?? []) for (const i of w.items) this.typingItems.delete(i);
+      this.awaiting.delete(name);
+    }
     // The one being typed stays as it is (its own tick finishes it).
     this.pending = this.pending.filter((p) => !names.includes(p.item.to) || this.typingItems.has(p.item));
     for (const name of names) {
@@ -1286,16 +1375,21 @@ export class Messenger {
   // ── Internals ───────────────────────────────────────────────
 
   private queuedView(id: string, item: QueuedSend) {
+    const w = this.awaitingOf(item);
+    const typed = !!w;
     return {
       id,
       text: item.text,
       at: item.created,
-      ...(item.now && { now: true }),
+      // T-226: of a typed one, whether its chord counts as pressed (the page offers 지금 보내기 otherwise).
+      ...((w ? w.cut : item.now) && { now: true }),
       ...(item.edited && { edited: true }),
       ...(item.held && { held: true }),
       ...(item.failed && { failed: true }),
-      ...(!item.failed && this.inputWait.has(item.to) && { inputWait: true }),
+      ...(typed && { typed: true }),
+      ...(!item.failed && !typed && this.inputWait.has(item.to) && { inputWait: true }),
       ...(!item.failed &&
+        !typed &&
         this.now() - (this.inputWait.get(item.to) ?? Infinity) >= this.t.inputWaitNoteMs && { inputWaitLong: true }),
       ...(item.replyTo && { replyTo: item.replyTo }),
       ...this.idOf(item),
@@ -1354,6 +1448,11 @@ export class Messenger {
     );
   }
 
+  /** T-226: the unconfirmed paste `item` is in. */
+  private awaitingOf(item: QueuedSend): Awaiting | undefined {
+    return this.awaiting.get(item.to)?.find((w) => w.items.includes(item));
+  }
+
   private typingRefusal(): SendResult {
     return { ok: false, code: 'typing', ...refused('already_typing') };
   }
@@ -1390,9 +1489,29 @@ export class Messenger {
     if (turnEnded(s.status)) return forced ?? line[0]; // idle, or `shell` (RENEW-STUCK)
     // Only `busy` takes a 즉시 message. Any other status (`waiting`, none at all)
     // is judged by the transcript like a busy one: is its main turn over?
-    const urgent = s.status === 'busy' ? (forced ?? line.find((p) => p.item.now)) : undefined;
+    // 지금 보내기 before the boss's words due (T-226): only his own press asks for chat:sendNow.
+    const urgent = s.status === 'busy' ? (forced ?? line.find((p) => p.item.now) ?? this.ownerHead(line)) : undefined;
     if (urgent || !line.length || !s.transcript) return urgent;
     return turnOver(tail(s.transcript), this.now(), this.t.quietMs) ? (forced ?? line[0]) : undefined;
+  }
+
+  /** T-226: the boss's oldest waiting direct message to a working session, once it waited
+   *  ownerBusyMs. Not when that one is a command of his (it waits for idle, and his later words keep
+   *  their order). */
+  private ownerHead<T extends { item: QueuedSend }>(line: T[]): T | undefined {
+    const head = line.find((p) => ownerDirect(p.item));
+    return head && this.ownerDue(head.item) ? head : undefined;
+  }
+
+  /** T-226: the boss's direct words (not a command) that waited ownerBusyMs, to an agent that takes
+   *  typed input mid-turn. The page shows its bound label by the same caps (midTurnInput). */
+  private ownerDue(m: QueuedSend): boolean {
+    return ownerDirect(m) && !m.raw && this.now() - m.created >= this.t.ownerBusyMs && !!this.opts.midTurnInput?.(m.to);
+  }
+
+  /** What may go in while the session works: 즉시 보내기, or the boss's words due (T-226). */
+  private cutsIn(m: QueuedSend): boolean {
+    return (!!m.now && !m.raw) || this.ownerDue(m);
   }
 
   private waitReason(to: string, s: { status?: string }): string {
@@ -1435,6 +1554,7 @@ export class Messenger {
     const item = items[0];
     const to = item.to;
     const id = s.id;
+    const queued = items.filter((i) => this.pending.some((p) => p.item === i));
     const held = await (this.opts.engine.held?.(to) ?? Promise.resolve(false)).catch(() => false);
     if (held) {
       if (!this.heldNow.has(to)) this.log(`"${to}" waits on its terminal; its messages wait too`);
@@ -1447,6 +1567,9 @@ export class Messenger {
     this.heldNow.delete(to);
     // TYPIST-STALE: the prompt the transcript ends with before this try (boxPrompt).
     const before = s.transcript ? (lastPrompt(tail(s.transcript))?.key ?? '') : undefined;
+    // T-226: on disk before the paste: a daemon stopped while it waits for the verdict leaves it too.
+    const guard = item.messageId && !item.raw && !item.inbox ? { id: item.messageId, since: this.now() } : undefined;
+    if (guard) this.markAwaiting(items, guard);
     // T-88: where this paste's marks are looked for from (seen), whatever the turn writes after it.
     if (s.transcript) {
       const size = fs.statSync(s.transcript, { throwIfNoEntry: false })?.size ?? 0;
@@ -1467,7 +1590,10 @@ export class Messenger {
         }
       }
     }
-    const r = await this.typeIn(id, items);
+    const r = await this.typeIn(id, items, queued);
+    // Typed: its file goes. Unconfirmed: Claude may hold it (await). Anything else was not submitted: at
+    // most its text is in the input box, which the next try's box check finds.
+    if (guard && r !== 'typed' && r !== 'unconfirmed' && r !== 'pickerOpen') this.markAwaiting(items);
     if (r === 'inputBusy' && before !== undefined) this.boxPrompt.set(to, before);
     return r;
   }
@@ -1522,7 +1648,7 @@ export class Messenger {
 
   /** Type through the Typist, one attach at a time; a miss holds this target off for a while.
    *  D5: an agent that takes messages itself gets it from its provider (no attach). */
-  private typeIn(id: string, items: QueuedSend[]): Promise<TypeResult> {
+  private typeIn(id: string, items: QueuedSend[], queued: QueuedSend[]): Promise<TypeResult> {
     const item = items[0];
     const text = pasteOf(items);
     // The turn belongs to the first message (its header starts the paste); the others are known too.
@@ -1531,13 +1657,15 @@ export class Messenger {
       for (const i of [...items].reverse()) this.opts.ledger?.typed(item.to, i);
     };
     // Check and mark in one synchronous step (MSG-HOLD2): no hold can slip in between.
-    if (this.heldOnDisk(items)) return Promise.resolve('notReady');
+    if (this.heldOnDisk(queued)) return Promise.resolve('notReady');
     const own = this.opts.engine.deliver?.(item.to, text, {
       ...(item.task && { task: item.task }),
       ...(item.group && { group: item.group }),
       // MSG-RECALL: the id the delivery confirms by, only when the paste carries its mark (a raw
       // command has no header to carry one).
       ...(item.messageId && text.includes(` ⟨m:${item.messageId}⟩`) && { messageId: item.messageId }),
+      // Only 지금 보내기 presses chat:sendNow. The boss's words due (T-226) go with Enter, which a busy
+      // session's input takes too: Claude Code queues them.
       ...(item.now && !item.raw && { now: true }),
       ...(item.messageId && this.forced.has(item.messageId) && { force: true }),
     });
@@ -1559,11 +1687,12 @@ export class Messenger {
     }
     const run = this.typing.then(async () => {
       let r: TypeResult;
-      if (this.heldOnDisk(items)) return 'notReady' as const; // held while waiting for the Typist
+      if (this.heldOnDisk(queued)) return 'notReady' as const; // held while waiting for the Typist
       try {
         for (const i of items) this.typingItems.add(i);
         r = await this.opts.typist.type(id, text, {
-          whileWorking: !!item.now && !item.raw,
+          whileWorking: this.cutsIn(item),
+          ...(!item.now && this.cutsIn(item) && { queue: true }),
           busy: (() => {
             const s = this.opts.engine.sessionOf(item.to);
             return typeof s === 'object' && s?.status === 'busy';
@@ -1646,6 +1775,7 @@ export class Messenger {
     } catch {
       return;
     }
+    const loaded: Pending[] = [];
     for (const n of names) {
       const file = path.join(this.queueDir, n);
       if (this.pending.some((p) => p.file === file)) continue;
@@ -1663,7 +1793,28 @@ export class Messenger {
       // T-88: a paste an earlier daemon made: its mark is looked for from where it was typed.
       if (item.pasted && item.messageId && !this.pastedAt.has(item.messageId))
         this.pastedAt.set(item.messageId, item.pasted);
-      this.add({ file, item });
+      const p = { file, item };
+      loaded.push(p);
+      this.add(p);
+    }
+    // T-226: a paste an earlier daemon typed whose mark was not seen yet: looked for again (confirm),
+    // never typed again while its turn goes on; its first message (the mark's) first, as it was typed.
+    // Only what was read just now: this daemon's own tries carry the guard too (attempt).
+    // One that will not be looked for (held, failed) loses its guard: it is a waiting message again.
+    for (const p of loaded) {
+      const a = p.item.awaiting;
+      if (!a || this.awaitingOf(p.item)) continue;
+      if (p.item.held || p.item.failed) {
+        this.markAwaiting([p.item]);
+        continue;
+      }
+      const items = loaded
+        .filter((x) => x.item.to === p.item.to && x.item.awaiting?.id === a.id && !x.item.held && !x.item.failed)
+        .map((x) => x.item)
+        .sort((x, y) => Number(y.messageId === a.id) - Number(x.messageId === a.id));
+      for (const i of items) this.typingItems.add(i);
+      this.awaiting.set(p.item.to, [...(this.awaiting.get(p.item.to) ?? []), { id: a.id, items, since: a.since }]);
+      this.log(`"${p.item.to}": ⟨m:${a.id}⟩ typed before this start, not seen yet; looked for, not typed again`);
     }
   }
 
@@ -1723,19 +1874,37 @@ export class Messenger {
         const s = this.opts.engine.sessionOf(to);
         if (s === null || s === 'terminal') {
           const reason = s === 'terminal' ? 'terminal' : 'off';
+          // T-226: its unconfirmed pastes went with it: nothing to look for in the next session. Not at
+          // the first look: a session file caught half written reads as no session, and Claude holds them.
+          const gone = this.awaiting.get(to) ?? [];
+          for (const w of gone) w.goneAt ??= this.now();
+          if (gone.some((w) => this.now() - w.goneAt! < this.t.quietMs)) continue;
+          for (const w of gone) {
+            for (const i of w.items) this.typingItems.delete(i);
+            this.markAwaiting(w.items);
+          }
+          this.awaiting.delete(to);
           // An inbox delivery's files stay where they are, for the next start.
           for (const p of beforeHold())
             if (p.item.inbox) this.done(p);
+            else if (this.readBefore(p.item)) {
+              this.done(p);
+              this.record(p.item, 'pane', 'already_typed', true);
+            }
             else if (fyi(p.item)) continue; // K1: waits in the queue for a later paste, never lost
             else if (this.toInbox(p.item, reason, true)) this.done(p);
           continue;
         }
         for (const p of beforeHold())
-          if (p.item.ifIdle && this.now() - p.item.created >= this.t.ifIdleMs)
+          if (p.item.ifIdle && !this.isTyping(p) && this.now() - p.item.created >= this.t.ifIdleMs)
             if (this.toInbox(p.item, 'input_busy', true)) this.done(p);
-        // MSG-RECALL: a paste still waiting for its mark: nothing else goes in until it is settled.
-        const waiting = this.awaiting.get(to);
-        if (waiting && !this.confirm(to, s, waiting)) continue;
+        // MSG-RECALL: a paste still waiting for its mark: nothing but a 지금 보내기 goes in until it is settled.
+        const open = [...(this.awaiting.get(to) ?? [])].filter((w) => !this.confirm(to, s, w));
+        for (const w of open) {
+          if (w.cut === 'pressed' && this.now() - w.pressedAt! >= this.t.pressAgainMs) delete w.cut;
+          if (w.cut === 'asked' && s.status === 'busy' && !this.opts.engine.renewing(to)) await this.pressNow(to, w);
+        }
+        if (open.length && s.status !== 'busy') continue;
         // TYPIST-STALE: the box that held them back went in (a new prompt in the transcript): look
         // again as soon as the session is ready, not after the pause (11-04: 대기 중 past the answer).
         const boxed = this.boxPrompt.get(to);
@@ -1744,7 +1913,10 @@ export class Messenger {
           this.retryAt.delete(to);
         }
         // K1: FYIs never start a paste; they ride in the next one an agent or the engine makes.
-        const line = beforeHold().filter((p) => !fyi(p.item) && !p.item.failed);
+        const line = beforeHold().filter(
+          (p) =>
+            !fyi(p.item) && !p.item.failed && !this.isTyping(p) && (!open.length || (!!p.item.now && !p.item.raw)),
+        );
         const first = this.next(to, s, line);
         if (!first) continue;
         // K1: an action-needed notice at the head waits out its window, so its burst is one turn.
@@ -1781,10 +1953,29 @@ export class Messenger {
             batch.push(p);
           }
         }
+        // T-226: the boss's words due: his other waiting direct ones go along, in the order written, in
+        // one paste (a paste into a working session is confirmed only once Claude takes it, and nothing
+        // else goes in meanwhile: one after another would come minutes apart). Never past a command;
+        // never his room posts or `--if-idle` ones (they wait for idle). Idle too: what waited goes as one.
+        if (this.ownerDue(first.item)) {
+          let bytes = Buffer.byteLength(messageOf(first.item));
+          for (const p of line.slice(line.indexOf(first) + 1)) {
+            if (!ownerDirect(p.item)) continue;
+            if (p.item.raw || !joins(first.item, p.item)) break;
+            if (typedBefore(p)) continue;
+            bytes += Buffer.byteLength(messageOf(p.item)) + 2;
+            if (bytes > TEXT_MAX) break;
+            batch.push(p);
+          }
+        }
         // ROOM-MODES: the room's 공지 ride with the owner's words too (carriesNotices).
         if (carriesNotices(first.item))
           batch.push(
-            ...this.riders(to, Buffer.byteLength(pasteOf(batch.map((p) => p.item))), (p) => typedBefore(p)),
+            ...this.riders(
+              to,
+              Buffer.byteLength(pasteOf(batch.map((p) => p.item))),
+              (p) => (ownerDirect(first.item) && !joins(first.item, p.item)) || typedBefore(p),
+            ),
           );
         const r = await this.attempt(s, batch.map((p) => p.item));
         if (r === 'lost' || r === 'unsubmitted') this.lost(to, batch, r === 'unsubmitted');
@@ -1806,17 +1997,16 @@ export class Messenger {
   }
 
   /** MSG-HOLD2: the last look before typing, at the files themselves: a message whose queue file
-   *  is gone (cancelled) or says `held` is not typed. Called in the same synchronous step that
+   *  is gone or says `held` is not typed, nor one no longer in the queue as this try took it (T-226:
+   *  cancelled, edited, held, 지금 보내기 pressed, re-addressed while the try waited): the next look
+   *  types what is there then. Called in the same synchronous step that
    *  marks the messages as being typed, so a hold either lands before it (and wins) or finds them
-   *  being typed (and is refused): never both. Messages with no queue file (a send typed at once)
-   *  cannot be held. */
-  private heldOnDisk(items: QueuedSend[]): boolean {
-    for (const item of items) {
-      // By its id too: a hold or an edit replaced the pending entry's object meanwhile.
-      const p = this.pending.find(
-        (x) => x.item === item || (!!item.messageId && x.item.messageId === item.messageId && x.item.to === item.to),
-      );
-      if (!p) continue;
+   *  being typed (and is refused): never both. `queued`: the try's messages that had a queue file (a
+   *  send typed at once has none and cannot be held). */
+  private heldOnDisk(queued: QueuedSend[]): boolean {
+    for (const item of queued) {
+      const p = this.pending.find((x) => x.item === item);
+      if (!p) return true;
       let onDisk: QueuedSend | null = null;
       try {
         onDisk = parseQueued(fs.readFileSync(p.file, 'utf-8'));
@@ -1873,7 +2063,59 @@ export class Messenger {
     const id = items[0]?.messageId;
     if (!id) return;
     for (const i of items) this.typingItems.add(i);
-    this.awaiting.set(to, { id, items, since: this.now() });
+    this.awaiting.set(to, [
+      ...(this.awaiting.get(to) ?? []),
+      { id, items, since: this.now(), ...(items[0].now && { cut: 'pressed' as const, pressedAt: this.now() }) },
+    ]);
+    this.markAwaiting(items, { id, since: this.now() }); // a send typed at once is in the queue only now
+  }
+
+  /** T-226: 지금 보내기 on words the session's queue holds: chat:sendNow alone (Claude Code 2.1.334 sends
+   *  its whole queue now), no paste; the mark confirms them as before. Not pressed (the box taken, a
+   *  picker, the turn just over): asked again at the next look. Pressed, they are `now` ones; the keys
+   *  alone do not say the program took the chord, so the press counts for pressAgainMs. */
+  private async pressNow(to: string, w: Awaiting): Promise<void> {
+    const r = await (this.opts.engine.deliver?.(to, '', { now: true }) ?? Promise.resolve('failed' as const)).catch(
+      () => 'failed' as const,
+    );
+    if (r !== 'unconfirmed') return;
+    w.cut = 'pressed';
+    w.pressedAt = this.now();
+    for (const i of w.items) {
+      if (!fromApp(i) || roomNotice(i)) continue;
+      i.now = true;
+      const p = this.pending.find((x) => x.item === i);
+      try {
+        if (p) writeAtomic(p.file, JSON.stringify(i));
+      } catch (err) {
+        this.log(`queue ${to}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /** T-226: `awaiting` into (or out of) the items and their queue files, so a daemon started before
+   *  the mark is seen looks for it instead of typing the paste again (loadQueue). The items change in
+   *  place: Awaiting.items and the pending list keep pointing at them. Out: by id too, as a hold or an
+   *  edit may have replaced the pending entry's object meanwhile (heldOnDisk). */
+  private markAwaiting(items: QueuedSend[], a?: { id: string; since: number }): void {
+    for (const i of items) {
+      if (a) i.awaiting = a;
+      else delete i.awaiting;
+      const p = this.pending.find(
+        (x) => x.item === i || (!a && !!i.messageId && x.item.messageId === i.messageId && x.item.to === i.to),
+      );
+      if (!p) continue;
+      if (!a) delete p.item.awaiting;
+      try {
+        const onDisk = parseQueued(fs.readFileSync(p.file, 'utf-8'));
+        if (!onDisk || (a && onDisk.text !== i.text)) continue;
+        const { awaiting: _a, ...rest } = onDisk;
+        writeAtomic(p.file, JSON.stringify(a ? { ...rest, awaiting: a } : rest));
+      } catch (err) {
+        // Gone meanwhile (heldOnDisk says so next), or not writable: only the restart guard is lost.
+        this.log(`queue ${i.to}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   /**
@@ -1882,20 +2124,26 @@ export class Messenger {
    * instant the turn ends) loses it; else it waits. True once settled either way.
    */
   private confirm(to: string, s: { status?: string; transcript?: string }, w: Awaiting): boolean {
+    delete w.goneAt;
     const text = s.transcript ? tail(s.transcript) : '';
     // In the paste's order (its riding FYIs last): lost() names and counts it by its first message.
     const batch = w.items.flatMap((i) => this.pending.filter((p) => p.item === i));
     const settled = () => {
-      this.awaiting.delete(to);
+      const left = this.awaiting.get(to)?.filter((x) => x !== w) ?? [];
+      if (left.length) this.awaiting.set(to, left);
+      else this.awaiting.delete(to);
       for (const i of w.items) this.typingItems.delete(i);
     };
     if (!batch.length) {
       settled(); // its messages left meanwhile (cancelled, moved to the inbox with the session gone)
       return true;
     }
-    // Its mark, or (no status, no transcript to read, a turn that never ends) awaitMaxMs gone by: the
-    // paste and its Enter went in, so it is delivered, never typed again.
-    const capped = this.now() - w.since >= this.t.awaitMaxMs;
+    // Its mark, or (no status, or no transcript: nothing to read it from) awaitMaxMs gone by: the paste
+    // and its Enter went in, so it is delivered, never typed again. A turn that goes on is no such case:
+    // Claude Code holds the paste until it takes its queue, however long that takes (T-226).
+    if (s.status && s.transcript) delete w.silentAt;
+    else w.silentAt ??= this.now();
+    const capped = w.silentAt !== undefined && this.now() - w.silentAt >= this.t.awaitMaxMs;
     if (capped) this.log(`"${to}": ⟨m:${w.id}⟩ not seen in ${this.t.awaitMaxMs / 60_000} min; taken as delivered`);
     const seen = s.transcript ? this.seen(s.transcript, w.id, () => text) : false;
     if (seen === null && !capped) return false; // not looked through yet: no verdict this tick
@@ -1908,13 +2156,17 @@ export class Messenger {
       }
       return true;
     }
-    if (!turnEnded(s.status) && !(text && turnOver(text, this.now(), this.t.quietMs))) {
+    // Busy is no end: a text block at the transcript's end may have a long tool call streaming behind
+    // it, and a turn a meta prompt began has no prompt of a person: Claude Code holds the paste until
+    // it takes its queue.
+    if (!turnEnded(s.status) && (s.status === 'busy' || !(text && turnOver(text, this.now(), this.t.quietMs)))) {
       delete w.overAt;
       return false;
     }
     w.overAt ??= this.now();
     if (this.now() - w.overAt < this.t.quietMs) return false;
     settled();
+    this.markAwaiting(w.items);
     this.log(`"${to}": no prompt with ⟨m:${w.id}⟩ by the turn's end`);
     this.settle(to, 'lost');
     this.lost(to, batch);
@@ -1932,11 +2184,29 @@ export class Messenger {
   private seen(file: string, id: string, tailText: () => string): boolean | null {
     if (alreadyTyped(tailText(), id)) return true;
     let from = this.pastedAt.get(id);
-    if (from && from.file !== file) this.pastedAt.set(id, (from = { file, at: 0 }));
+    if (from && from.file !== file) {
+      // Read there before the session moved on: the last look at the old file, to its end.
+      const old = typedSince(from.file, from.at, id);
+      if (old.typed) return true;
+      if (!old.done) {
+        this.pastedAt.set(id, { file: from.file, at: old.next });
+        return null;
+      }
+      this.pastedAt.set(id, (from = { file, at: 0 }));
+    }
     if (!from) return false;
     const r = typedSince(file, from.at, id);
     this.pastedAt.set(id, { file, at: r.next });
     return r.typed || (r.done ? false : null);
+  }
+
+  /** T-226: its mark is in the transcript it was typed into (to its end): read before that session went. */
+  private readBefore(item: QueuedSend): boolean {
+    const at = item.messageId ? this.pastedAt.get(item.messageId) : undefined;
+    if (!at) return false;
+    let r = typedSince(at.file, at.at, item.messageId!);
+    while (!r.typed && !r.done) r = typedSince(at.file, r.next, item.messageId!);
+    return r.typed;
   }
 
   private done(p: Pending): void {
@@ -1963,7 +2233,7 @@ export class Messenger {
       writeAtomic(file, messageOf({ ...item, raw: undefined }));
       // The `.md` remains the inbox's real payload. Its sidecar gives the
       // office a stable id and text to edit without changing delivery format.
-      if (fromApp(item)) writeAtomic(`${file}.meta.json`, JSON.stringify({ ...item, pasted: undefined }));
+      if (fromApp(item)) writeAtomic(`${file}.meta.json`, JSON.stringify({ ...item, pasted: undefined, awaiting: undefined }));
     } catch (err) {
       this.log(`inbox ${item.to}: ${err instanceof Error ? err.message : String(err)}`);
       return null;

@@ -1195,6 +1195,10 @@ export const MESSAGE_ACTIONS_LONG_PRESS_MS = 500;
 export const QUOTE_PEEK_MAX_PX = 256;
 /** MSG-SPLIT: the desktop messenger's width from which 2 or 2×2 conversations fit beside its list. */
 export const MESSENGER_SPLIT_MIN_PX = 960;
+/** T-231: how many of a Lead's sub-agent runs that ended today its fold shows (the rest: 타임라인에서 더 보기). */
+export const MESSENGER_RUNS_TODAY_MAX = 5;
+/** T-231: a run younger than this says 실행 중 alone (no 0 minutes). */
+export const MSG_RUN_ELAPSED_MIN_MS = 60_000;
 /** ROOM-THREADS: a tagged room post still unanswered shows its thread's waiting rail this long. */
 export const ROOM_WAITING_MS = 24 * 60 * 60 * 1000;
 /** ROOM-FOLD: the browser setting that remembers which threads the reader opened (every thread with replies is folded

@@ -53,7 +53,7 @@ import { approvals, questionAsks } from './dashboardModel.js';
 import { codexKind, codexStatus, jobStatus, spanText } from './jobs.js';
 import { OwnerToDo } from './OwnerToDo.js';
 import { askRunHistoryAgain, type SendRunHistory, useRunHistory } from './runHistory.js';
-import { useNarrow, useRunsScope } from './runsFilter.js';
+import { setTimelineSpan, useNarrow, useRunsScope, useTimelineSpan } from './runsFilter.js';
 import { RunsProjectSelect } from './RunsPanel.js';
 import {
   clockText,
@@ -99,24 +99,6 @@ function useTicking(on: boolean): number {
     return () => window.clearInterval(timer);
   }, [on]);
   return now;
-}
-
-/** T-228: the picked period, kept in this browser like the screen style (junk or a blocked store: 1시간). */
-export const TIMELINE_SPAN_KEY = 'agty.timeline-span';
-function savedSpan(): TimelineSpan {
-  try {
-    const raw = localStorage.getItem(TIMELINE_SPAN_KEY);
-    return TIMELINE_SPANS.find((s) => s === raw) ?? 'hour';
-  } catch {
-    return 'hour';
-  }
-}
-function saveSpan(span: TimelineSpan): void {
-  try {
-    localStorage.setItem(TIMELINE_SPAN_KEY, span);
-  } catch {
-    // A blocked store: the pick lasts while the tab is open.
-  }
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -310,7 +292,7 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   const reasons = useWaitReasons();
   const { contacts } = useMessenger();
   const { projects, shown, names, scope } = useRunsScope();
-  const [span, setSpanNow] = useState<TimelineSpan>(savedSpan);
+  const span = useTimelineSpan();
   /** T-228: the past day opened from the 7일 / 30일 list (its host midnight); not kept. */
   const [day, setDay] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -321,8 +303,7 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   const setSpan = (s: TimelineSpan) => {
     // The period on screen picked again asks again (no other way to retry).
     if (s === span && isPeriod(s)) askRunHistoryAgain();
-    setSpanNow(s);
-    saveSpan(s);
+    setTimelineSpan(s);
     setDay(null);
   };
   const openDay = (d: number) => {

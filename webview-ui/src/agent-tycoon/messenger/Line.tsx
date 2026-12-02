@@ -6,7 +6,7 @@ import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import type { ChatItem, ChatReply } from '../../../../core/src/messages.js';
+import type { ChatItem, ChatReply, TempEmployee } from '../../../../core/src/messages.js';
 import { MESSAGE_ACTIONS_LONG_PRESS_MS, MSG_TYPE_TICK_MS } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { writeClipboardText } from '../../terminal/clipboard.js';
@@ -490,7 +490,7 @@ export function Line({
   onQuestionTag?: (name: string, fromId: string) => void;
   /** MSG-UI2: the sender's face beside the bubble (`show`: this message starts a run; later ones
    *  keep the column empty so the bubbles line up). Absent: no face column. */
-  face?: { show: boolean; name: string };
+  face?: { show: boolean; name: string; /** T-231: a sub-agent's own temp employee (its run's view). */ employee?: Pick<TempEmployee, 'employeeId' | 'nameId'> };
   /** GAME-UI-1 G1 (01): the conversation's newest line, come in while it was open (it may type in). */
   fresh?: boolean;
 }) {
@@ -765,7 +765,7 @@ export function Line({
       {faced ? (
         <>
           {faced.show ? (
-            <SenderFace name={faced.name} employee={peer ? noticeEmployee(item, tempStaff) : undefined} portrait />
+            <SenderFace name={faced.name} employee={peer ? noticeEmployee(item, tempStaff) : faced.employee} portrait />
           ) : (
             <FaceSpacer />
           )}

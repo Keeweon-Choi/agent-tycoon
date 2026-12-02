@@ -29,6 +29,7 @@ import type {
   BuildingState,
   CodexTask,
   CodexTasks as CodexTasksMsg,
+  EngineState,
   FolderList,
   HostInfo,
   HwSample,
@@ -36,6 +37,7 @@ import type {
   OfficeJob,
   OfficeSnapshot,
 } from '../../../core/src/messages.js';
+import { normalizeProjectPath } from '../../../core/src/normalizeProjectPath.js';
 import { pickDiversePalette } from '../../../core/src/paletteUtils.js';
 import type { AgentRuntime } from '../agentRuntime.js';
 import type { AgentStateStore } from '../agentStateStore.js';
@@ -114,7 +116,7 @@ import { pruneLogs } from './engine/logPrune.js';
 import { McpTools } from './engine/mcpTools.js';
 import type { MESSENGER_TIMING, Typist } from './engine/messenger.js';
 import { Messenger } from './engine/messenger.js';
-import { CLAUDE_PTY_PROVIDER, DEFAULT_PROVIDER, loadRegistry, registryPath, SESSION_ID_RE } from './engine/registry.js';
+import { CLAUDE_PTY_PROVIDER, cliOf, DEFAULT_PROVIDER, loadRegistry, registryPath, SESSION_ID_RE } from './engine/registry.js';
 import { historyHop, readRenewHistory } from './engine/renewals.js';
 import { AGTY_BIN_DIR, cleanEnv } from './engine/sessionEnv.js';
 import { buildSessionPath } from './engine/sessionPath.js';
@@ -146,7 +148,7 @@ import { registerOwnerProfileRoutes } from './ownerProfile.js';
 import { builtInPacksDir, builtInSheetDirs, PackStore } from './packs.js';
 import { PartyStore } from './parties.js';
 import { PinStore } from './pins.js';
-import { aliasOf, deleteGoneConversation, detachSpecData, type FormerName, purgedNow, purgeSpecData, readNameHistory } from './projectData.js';
+import { aliasOf, deleteGoneConversation, detachSpecData, type FormerName, goneSessionIds, purgedNow, purgeSpecData, readNameHistory } from './projectData.js';
 import { parseProjectRepo, ProjectRepos } from './projectRepo.js';
 import type { ClaudeSession } from './providers/claudeProvider.js';
 import {
@@ -177,7 +179,7 @@ import { engineJobsOutput, localStatusReport } from './statusReport.js';
 import { Street, streetAgents } from './street.js';
 import { TempStaff } from './tempStaff.js';
 import { TrackingFeed } from './tracking/feed.js';
-import { leadHistoryHop } from './transcriptHistory.js';
+import { leadHistoryHop, olderLeft } from './transcriptHistory.js';
 import { senderAlias } from './transcriptView.js';
 import { managedInstall, registerUpdateRoutes, UpdateNotice } from './updateNotice.js';
 import { claudeUsageProbe, type EarlyUsageReset, UsageSource } from './usage.js';
@@ -403,6 +405,8 @@ export class Office {
   private readonly hireLooks = new Map<string, { palette: number; hueShift: number }>();
   /** T-186: the transcript of each resting or stopped engine agent's last session, by folder and session id. */
   private readonly restingFiles = new Map<string, string>();
+  /** T-229: for a resting agent's gone file, the older conversation found in its folder (olderLeftOf). */
+  private readonly olderFiles = new Map<string, { stamp: string; history: FormerName[]; file: string | null }>();
   /** U-30: the pinned conversations. */
   readonly pins: PinStore;
   /** FEAT-PARTY-V2: the parties the owner composed. */
@@ -932,6 +936,13 @@ export class Office {
             ledger: this.turnLedger,
             noticeLive: (item) =>
               !!item.group && !!this.groupStore?.find(item.group.roomId)?.members.includes(item.to),
+            // T-226: the boss's bound, by the test the page makes (capsOf over the engine state it was
+            // sent): the agent's provider takes typed input mid-turn. None published yet: no bound.
+            midTurnInput: (name) => {
+              const st = this.latest.get('engineState')?.msg as EngineState | undefined;
+              const p = st?.projects.find((x) => x.name === name);
+              return !!p && st?.agentCaps?.[p.provider ?? DEFAULT_PROVIDER]?.attach === 'pty';
+            },
             onDelivery: (item, delivered) => {
               this.groupMessages?.observe(item, delivered);
               // PERM-PROMPT: a message held for its session's terminal is a trigger to look.
@@ -2687,7 +2698,16 @@ export class Office {
     if (this.engine)
       this.nameHistory.forEach((e, i) => {
         if (e.gone?.transcript && !e.gone.deleted)
-          gone.push({ agentId: -(i + 1), key: e.as, name: e.as, transcript: e.gone.transcript, dir: e.gone.folder, canSend: false });
+          gone.push({
+            agentId: -(i + 1),
+            key: e.as,
+            name: e.as,
+            transcript: e.gone.transcript,
+            dir: e.gone.folder,
+            canSend: false,
+            // T-229: its kept record names a file that is not there (no folder guess: the folder may be a new agent's).
+            ...(!fs.existsSync(e.gone.transcript) && { historyGone: true }),
+          });
       });
     for (const a of this.world.agents) {
       const agentId = this.binder.idOf(a.key);
@@ -2695,12 +2715,14 @@ export class Office {
       const permission = this.permission.cardFor(agentId);
       // D3: a Worker is listed under its project (a Lead's project is its own name).
       const project = a.key.startsWith('engine:') ? this.engine?.projectOf(a.name) : null;
+      const resting = a.transcript ? null : this.restingTranscript(a);
       out.push({
         agentId,
         key: a.key,
         name: a.name,
         ...(project && project !== a.name && { project }),
-        transcript: a.transcript ?? this.restingTranscript(a),
+        transcript: a.transcript ?? resting?.file ?? null,
+        ...(resting?.gone && { historyGone: true }),
         dir: a.dir,
         canSend: this.chat.canSend(a.key, a.name),
         ...(this.messenger &&
@@ -2719,13 +2741,53 @@ export class Office {
    *  character follows no file), but its conversation is still the messenger's: its last session's. */
   // ponytail: a Claude transcript path only (an ACP agent at rest still lists none: that needs the
   // engine's own agentOf(p).transcript); kept per folder and session id, one directory scan at most.
-  private restingTranscript(a: AgentEntry): string | null {
-    // Only a Claude session id (a UUID) names a file: another provider's may hold `../`.
+  private restingTranscript(a: AgentEntry): { file: string | null; gone?: true } | null {
+    // Only a UUID names a file: another provider's session id may hold `../`.
     if (!a.key.startsWith('engine:') || !a.sessionId || !SESSION_ID_RE.test(a.sessionId)) return null;
     const key = `${a.dir}\n${a.sessionId}`;
     let file = this.restingFiles.get(key);
     if (file === undefined) this.restingFiles.set(key, (file = transcriptPath(a.dir, a.sessionId, this.opts.home)));
-    return file;
+    if (fs.existsSync(file)) return { file };
+    // Found in another folder once, and gone from there: its own folder is the one to look in.
+    if (path.basename(path.dirname(file)) !== normalizeProjectPath(a.dir))
+      this.restingFiles.set(key, (file = transcriptPath(a.dir, a.sessionId, this.opts.home)));
+    if (fs.existsSync(file)) return { file };
+    // T-229: a recorded session without a file proves no conversation (started and never talked to):
+    // only an agent the office has seen work had one. Any other is listed as before.
+    if (!this.levels.view(a.key)?.xp) return { file };
+    // A Codex or an ACP agent's id can be a UUID too, and never names a Claude file: nothing is missing.
+    const provider = this.workerRuns.providerOfName(a.name);
+    if (!provider || cliOf({ provider }) !== DEFAULT_PROVIDER) return { file };
+    // Its file is not there: the older conversations its own folder still holds, else none.
+    return { file: this.olderLeftOf(a, file), gone: true };
+  }
+
+  /** olderLeft(file) without live sessions' and removed agents' conversations (one an heir took over is
+   *  the heir's), looked up again only when the folder's entries, those sessions or the removals change. */
+  // ponytail: a folder another engine agent works in too (a Worker in its Lead's, two paths Claude writes as
+  // one name) shows none: no file says whose it is, and another agent's words must never be under this name.
+  // ponytail: a folder's mtime moves when a file is added or removed, not when one grows: a conversation
+  // in that folder that becomes the newest by growing is taken at the next change there (or restart).
+  private olderLeftOf(a: AgentEntry, file: string): string | null {
+    const folder = normalizeProjectPath(a.dir);
+    if (this.world.agents.some((o) => o.key !== a.key && o.key.startsWith('engine:') && normalizeProjectPath(o.dir) === folder))
+      return null;
+    let mtime: number;
+    try {
+      mtime = fs.statSync(path.dirname(file)).mtimeMs;
+    } catch {
+      return null; // no folder: nothing left
+    }
+    const live = this.world.agents.flatMap((o) => o.sessionId ?? []);
+    const stamp = `${mtime}|${live.join()}`;
+    const history = this.nameHistory;
+    const seen = this.olderFiles.get(file);
+    if (seen?.stamp === stamp && seen.history === history) return seen.file;
+    const home = this.opts.home ?? os.homedir();
+    const removed = history.flatMap((e) => (e.gone && !e.gone.inherited ? goneSessionIds(home, e.as, e.gone) : []));
+    const older = olderLeft(file, new Set([...live, ...removed]));
+    this.olderFiles.set(file, { stamp, history, file: older });
+    return older;
   }
 
   /** Everyone on this view has their page hidden: it is not polled meanwhile. */

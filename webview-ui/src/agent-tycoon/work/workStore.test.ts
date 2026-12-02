@@ -71,6 +71,35 @@ describe('applying workContent', () => {
     expect(applyContent(snap(), content({ items: many })).items).toHaveLength(WORK_ITEMS_MAX);
   });
 
+  it('T-231: the prompt stays first when the newest are kept, and the gap after it is said', () => {
+    // The whole run from its start: the first words are the prompt.
+    const whole = [item(0, 'user'), ...Array.from({ length: WORK_ITEMS_MAX - 1 }, (_, i) => item(i + 1))];
+    const full = applyContent(snap(), content({ items: whole }));
+    expect(full.cut).toBeUndefined();
+    const more = applyContent(full, content({ items: [item(900), item(901)], append: true }));
+    expect(more.items).toHaveLength(WORK_ITEMS_MAX);
+    expect(more.items?.[0].id).toBe('0-x');
+    expect(more.items?.[1].id).toBe('3-x');
+    expect(more.items?.at(-1)?.id).toBe('901-x');
+    expect(more.cut).toBe(true);
+    // The daemon already cut: its first item is kept whatever it is.
+    const cut = applyContent(snap(), content({ items: [item(5), item(100)], cut: true }));
+    expect(cut.cut).toBe(true);
+    const grown = applyContent(cut, content({ items: Array.from({ length: WORK_ITEMS_MAX }, (_, i) => item(200 + i)), append: true }));
+    expect(grown.items?.[0].id).toBe('5-x');
+    expect(grown.items).toHaveLength(WORK_ITEMS_MAX);
+    // A window that starts in the middle keeps the newest only: nothing says its first line is the prompt.
+    const middle = Array.from({ length: WORK_ITEMS_MAX + 5 }, (_, i) => item(i));
+    const tail = applyContent(snap(), content({ items: middle }));
+    expect(tail.items?.[0].id).toBe('5-x');
+    expect(tail.cut).toBeUndefined();
+    // Replaced whole: the new answer says whether it is cut; the run's state is kept until a newer one.
+    const run = { state: 'running' as const, fileMissing: false };
+    const withRun = applyContent(grown, content({ items: [item(1, 'user')], run }));
+    expect(withRun).toMatchObject({ run, cut: undefined });
+    expect(applyContent(withRun, content({ items: [item(2)], append: true })).run).toBe(run);
+  });
+
   it('content for another view, or when none is open, is ignored', () => {
     const s = snap();
     expect(applyContent(s, content({ id: 'toolu_other', items: [item(1)] }))).toBe(s);

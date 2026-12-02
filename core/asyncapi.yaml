@@ -5447,7 +5447,10 @@ components:
         a recalled prompt (it goes in once the box is empty, or at chatSendNow
         without the box check), `inputWaitLong` once that wait passed two
         minutes; `failed` once it was lost to another prompt twice (it waits
-        for chatSendNow).
+        for chatSendNow). T-226: `typed` once it is typed into the session and
+        not seen in its transcript yet: no hold, edit or cancel; chatSendNow
+        presses Claude Code's send-now chord alone, and `now` says a press
+        counts (no longer than a bounded time without the message being seen).
       type: object
       additionalProperties: false
       required: [id, text, at]
@@ -5469,6 +5472,8 @@ components:
         inputWait:
           type: boolean
         inputWaitLong:
+          type: boolean
+        typed:
           type: boolean
         failed:
           type: boolean
@@ -5747,6 +5752,15 @@ components:
             T-141: the picker is one a command of ours opened (a `/model` the
             messenger typed from its queue, so the app has no send result that
             says so): the app shows its picker notice. Absent otherwise.
+          type: boolean
+        historyGone:
+          description: |
+            T-229: the transcript of the lead's recorded session is not on disk: a
+            Claude engine agent at rest that has worked before (its level record
+            has experience; a session alone proves no conversation), or a removed
+            agent's kept record. The preview and the conversation are then the
+            older conversations its own folder still holds (a Claude engine agent
+            whose folder no other engine agent shares), or none. Absent otherwise.
           type: boolean
         permission:
           $ref: '#/components/schemas/PermissionWait'

@@ -1,0 +1,109 @@
+// T-231: a Lead's sub-agent runs in the list: which, in which order, and only the times the daemon saw.
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+import type { SubagentRun, WorkRun } from '../../../../core/src/messages.js';
+import { en } from '../../i18n/en.js';
+
+let m: typeof import('./leadRuns.js');
+let clock: typeof import('./parts.js').clock;
+
+beforeAll(async () => {
+  vi.stubGlobal('window', {
+    location: { protocol: 'http:', host: 'localhost', search: '?agtyMock=1' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  });
+  m = await import('./leadRuns.js');
+  ({ clock } = await import('./parts.js'));
+  (await import('../../i18n/index.js')).setLanguage('en');
+});
+
+const MIN = 60_000;
+const DAY = new Date(2026, 11, 3).getTime();
+const NOW = DAY + 12 * 60 * MIN;
+const iso = (ms: number) => new Date(ms).toISOString();
+const run = (id: string, began: number, over: Partial<SubagentRun> = {}): SubagentRun => ({
+  execution: `claude:${id}`,
+  project: 'alpha',
+  started: iso(began),
+  seen: 'spawn',
+  desc: id,
+  ...over,
+});
+const done = (id: string, ended: number, over: Partial<SubagentRun> = {}) =>
+  run(id, ended - 5 * MIN, { ended: iso(ended), endedBy: 'end', ...over });
+const ids = (rows: { execution: string }[]) => rows.map((r) => r.execution.slice('claude:'.length));
+
+describe('the runs under a Lead', () => {
+  it('running first, the longest at the top; then five of those that ended today, newest first', () => {
+    const ended = Array.from({ length: 7 }, (_, i) => done(`e${i}`, DAY + (i + 1) * 60 * MIN));
+    const r = m.leadRuns([...ended, run('young', NOW - 2 * MIN), run('old', NOW - 40 * MIN)], 'alpha', DAY);
+    expect(ids(r.running)).toEqual(['old', 'young']);
+    expect(ids(r.today)).toEqual(['e6', 'e5', 'e4', 'e3', 'e2', 'e1', 'e0']);
+    expect(ids(r.shownToday)).toEqual(['e6', 'e5', 'e4', 'e3', 'e2']);
+  });
+
+  it("another Lead's and yesterday's runs are not listed; a Worker's count for its project", () => {
+    const r = m.leadRuns(
+      [
+        run('theirs', NOW - MIN, { project: 'beta', spawner: 'alpha' }),
+        done('yesterday', DAY - MIN),
+        done('worker', NOW - MIN, { spawner: 'alpha-worker' }),
+      ],
+      'alpha',
+      DAY,
+    );
+    expect(r.running).toEqual([]);
+    expect(ids(r.today)).toEqual(['worker']);
+  });
+
+  it('the head: what runs, else how many ended today, else no fold', () => {
+    const head = (runs: SubagentRun[]) => m.foldHead(m.leadRuns(runs, 'alpha', DAY));
+    expect(head([run('a', NOW), run('b', NOW), done('c', NOW)])).toBe('Handed over · 2 running');
+    expect(head([done('c', NOW), done('d', NOW)])).toBe('Handed over · 2 today');
+    expect(head([done('y', DAY - MIN)])).toBeNull();
+    expect(head([])).toBeNull();
+  });
+
+  it('a run read of only at start-up has no start and no end drawn; one released by a restart has no end', () => {
+    const r = m.leadRuns(
+      [
+        run('replayed', NOW - 10 * MIN, { seen: 'replay' }),
+        done('replayedEnd', NOW - 3 * MIN, { seen: 'replay' }),
+        done('restart', NOW - 2 * MIN, { endedBy: 'restart' }),
+        done('seen', NOW - MIN),
+      ],
+      'alpha',
+      DAY,
+    );
+    const text = (id: string) => m.runStateText([...r.running, ...r.today].find((x) => x.execution === `claude:${id}`)!, NOW);
+    expect(r.running[0].start).toBeNull();
+    expect(text('replayed')).toBe('Running');
+    expect(text('replayedEnd')).toBe('End not confirmed');
+    expect(text('restart')).toBe('End not confirmed');
+    expect(text('seen')).toBe(`Ended ${clock(NOW - MIN)}`);
+  });
+
+  it('a row says what it was asked to do, else what it is and when it began', () => {
+    expect(m.runTitle('Redraw the screen', NOW)).toBe('Redraw the screen');
+    expect(m.runTitle(undefined, NOW)).toBe(`Sub-agent · started ${clock(NOW)}`);
+    expect(m.runTitle(undefined, null)).toBe('Sub-agent');
+    expect(m.runStateText({ running: true, start: NOW - 12 * MIN, end: null }, NOW)).toBe('Running 12 min');
+    expect(m.runStateText({ running: true, start: NOW - 20_000, end: null }, NOW)).toBe('Running');
+  });
+});
+
+describe('the pane state', () => {
+  const answer = (over: Partial<WorkRun>): WorkRun => ({ state: 'running', fileMissing: false, ...over });
+  const row = { execution: 'claude:a', run: run('a', NOW - 9 * MIN), running: true, start: NOW - 9 * MIN, end: null };
+  const words = (...a: Parameters<typeof m.paneState>) => m.runStateText(m.paneState(...a), NOW);
+
+  it("is the daemon's answer, with the list's times where the list has them", () => {
+    expect(words(row, undefined)).toBe('Running 9 min');
+    expect(words(row, answer({ started: iso(NOW - 10 * MIN) }))).toBe('Running 9 min'); // one number in both places
+    expect(words(null, answer({ started: iso(NOW - 10 * MIN) }))).toBe('Running 10 min');
+    expect(words(row, answer({ state: 'finished' }))).toBe(en['devroom.sub.done']);
+    expect(words(null, answer({ state: 'endUnconfirmed' }))).toBe('End not confirmed');
+    expect(words(null, answer({ state: 'endUnconfirmed', ended: iso(NOW - MIN) }))).toBe(`Ended ${clock(NOW - MIN)}`);
+  });
+});

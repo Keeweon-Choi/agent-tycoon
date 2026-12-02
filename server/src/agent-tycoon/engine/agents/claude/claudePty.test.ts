@@ -209,6 +209,23 @@ describe('claude-pty argv and environment', () => {
 });
 
 describe('claude-pty live sessions', () => {
+  it('a session file caught half rewritten is what it was; a removed one is no session (T-226)', () => {
+    const { agent, home, writeSession } = rig('idle');
+    const file = path.join(home, '.claude/sessions', `${process.pid}.json`);
+    expect(agent.live()).toMatchObject([{ id: 'abcd1234', status: 'idle' }]);
+    for (const torn of ['', '{"pid":']) {
+      fs.writeFileSync(file, torn);
+      expect(agent.live()).toMatchObject([{ id: 'abcd1234', status: 'idle' }]);
+    }
+    writeSession('busy');
+    expect(agent.live()).toMatchObject([{ id: 'abcd1234', status: 'busy' }]);
+    fs.rmSync(file);
+    expect(agent.live()).toEqual([]);
+    // Never read whole (a daemon just started): nothing to say it is.
+    fs.writeFileSync(file, '');
+    expect(agent.live()).toEqual([]);
+  });
+
   it("joins the host's terminal to Claude's session file: held by the engine, its assignment", () => {
     const { agent, host } = rig('idle');
     expect(agent.live()).toEqual([
@@ -265,6 +282,97 @@ describe('claude-pty deliver', () => {
     host.writes.length = 0;
     expect(await agent.deliver(lead, 'now', { now: true })).toBe('typed');
     expect(host.writes.map((w) => w.data)).toEqual(['\x1b[200~now\x1b[201~', '\x18', '\x13']);
+  });
+
+  it('T-226: an empty text with `now` is chat:sendNow alone, only into an empty box of a working session', async () => {
+    const h = claudeHost();
+    const { agent, writeSession } = rig('busy', 'linux', h.client);
+    expect(await agent.deliver(lead, '', { now: true })).toBe('unconfirmed');
+    expect(h.writes).toEqual(['\x18', '\x13']);
+    h.writes.length = 0;
+    h.setBox('a draft');
+    expect(await agent.deliver(lead, '', { now: true })).toBe('inputBusy');
+    h.setBox('');
+    expect(await agent.deliver(lead, '', {})).toBe('notReady');
+    h.client.status.set('abcd1234', { state: 'blocked' });
+    expect(await agent.deliver(lead, '', { now: true })).toBe('notReady');
+    h.client.status.delete('abcd1234');
+    writeSession('idle');
+    expect(await agent.deliver(lead, '', { now: true })).toBe('notReady');
+    expect(h.writes).toEqual([]);
+    // No screen to read: not pressed on a guess.
+    const none = rig('busy');
+    expect(await none.agent.deliver(lead, '', { now: true })).toBe('inputBusy');
+    expect(none.host.writes).toEqual([]);
+  });
+
+  it('T-226: the chord alone: a session that turns idle, or shows a dialog or a picker, between the first look and the keys gets no key', async () => {
+    const change: Array<[string, (r: ReturnType<typeof rig>, h: ReturnType<typeof pickerHost>) => void]> = [
+      ['idle', (r) => r.writeSession('idle')],
+      ['dialog', (_r, h) => void h.client.status.set('abcd1234', { state: 'blocked' })],
+      ['picker', (_r, h) => void h.open()],
+    ];
+    for (const [what, then] of change) {
+      const h = pickerHost();
+      const r = rig('busy', 'linux', h.client);
+      const typing = h.client.typing.bind(h.client);
+      h.client.typing = ((t: string, fn: () => Promise<unknown>) => (then(r, h), typing(t, fn))) as typeof h.client.typing;
+      expect([what, await r.agent.deliver(lead, '', { now: true })]).toEqual([what, 'notReady']);
+      expect(h.writes).toEqual([]);
+    }
+  });
+
+  it('T-226 round 2: 지금 보내기 past a message Claude already holds: that one becomes the prompt first, ours comes after it: unconfirmed, never lost (a second paste)', async () => {
+    const { agent, host, submit } = rig('busy');
+    submit('the running turn');
+    host.react((d) => {
+      if (d !== '\x13') return;
+      submit('[사장 · 메신저 · 12-03 01:06] ⟨m:aaaaaaaa⟩\nfirst'); // the queue's head opens the next turn
+      setTimeout(() => submit('[사장 · 메신저 · 12-03 01:08] ⟨m:bbbbbbbb⟩\nurgent'), 200);
+    });
+    expect(
+      await agent.deliver(lead, '[사장 · 메신저 · 12-03 01:08] ⟨m:bbbbbbbb⟩\nurgent', { messageId: 'bbbbbbbb', now: true }),
+    ).not.toBe('lost');
+    await new Promise((r) => setTimeout(r, 250)); // its own record, before the home goes
+  });
+
+  it('T-226 round 2: a due paste queued behind a prompt the owner typed at the terminal, the turn ends and his opens the next one: unconfirmed, never lost', async () => {
+    const { agent, host, submit } = rig('busy');
+    submit('the running turn');
+    host.react((d) => {
+      if (d === '\r') submit('typed at the terminal');
+    });
+    expect(
+      await agent.deliver(lead, '[사장 · 메신저 · 12-03 01:08] ⟨m:bbbbbbbb⟩\nwords', { messageId: 'bbbbbbbb' }),
+    ).toBe('unconfirmed');
+  });
+
+  it('T-226 round 2: the Enter of a due paste into a working session did not take (our paste still whole in its box): Enter again', async () => {
+    const h = claudeHost();
+    const { agent } = rig('busy', 'linux', h.client, { submitMs: 600 });
+    const text = '[사장 · 메신저 · 12-03 01:08] ⟨m:bbbbbbbb⟩\nwords';
+    let n = 0;
+    h.onSubmit((t) => {
+      if (++n === 1) queueMicrotask(() => h.setBox(t)); // swallowed: the paste stays in the box
+    });
+    await agent.deliver(lead, text, { messageId: 'bbbbbbbb' });
+    expect(h.writes.filter((w) => w === '\r').length).toBeGreaterThan(1);
+  });
+
+  it('T-226: no Enter again once that working session waits on a permission, or while its box holds anything but our paste', async () => {
+    const text = '[사장 · 메신저 · 12-03 01:08] ⟨m:bbbbbbbb⟩\nwords';
+    for (const what of ['asks', 'other'] as const) {
+      const h = claudeHost();
+      const { agent } = rig('busy', 'linux', h.client, { submitMs: 600 });
+      h.onSubmit((t) =>
+        queueMicrotask(() => {
+          h.setBox(what === 'asks' ? t : 'a draft');
+          if (what === 'asks') h.client.status.set('abcd1234', { state: 'blocked' });
+        }),
+      );
+      expect(await agent.deliver(lead, text, { messageId: 'bbbbbbbb' })).toBe(what === 'asks' ? 'unsubmitted' : 'unconfirmed');
+      expect([what, h.writes.filter((w) => w === '\r').length]).toEqual([what, 1]);
+    }
   });
 
   it('a busy session waiting on a permission (held by OSC) takes nothing', async () => {

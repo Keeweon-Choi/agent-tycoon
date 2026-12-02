@@ -1,6 +1,6 @@
 /**
  * MSG-SPLIT: on a wide messenger, 1, 2 or 4 conversations side by side. Each pane holds a
- * conversation key (a lead's name, `room:<id>` for a room: the keys `read` and `pinned` use),
+ * conversation key (a lead's name, `room:<id>` for a room: the keys `read` and `pinned` use; `run:<execution>`),
  * one pane has the focus and mirrors the store's active conversation. Kept per viewer in
  * localStorage. Pure rules here; the store applies them.
  */
@@ -51,13 +51,15 @@ export function setPaneLayout(s: PaneState, layout: PaneLayout): PaneState {
   return { layout, panes, focus: to };
 }
 
-/** What a pane key stands for now: a lead (by name) or a room; null when neither is listed. */
+/** What a pane key stands for now: a lead (by name), a room or (T-231) a sub-agent run, whose record the
+ *  daemon answers for; null when the lead or room is not listed. */
 export function paneTarget(
   key: string | null,
   contacts: readonly { name: string; agentId: number }[],
   rooms: readonly { id: string }[],
-): { agentId: number } | { room: string } | null {
+): { agentId: number } | { room: string } | { run: string } | null {
   if (key === null) return null;
+  if (key.startsWith('run:')) return { run: key.slice('run:'.length) };
   if (key.startsWith('room:')) {
     const id = key.slice('room:'.length);
     return rooms.some((r) => r.id === id) ? { room: id } : null;

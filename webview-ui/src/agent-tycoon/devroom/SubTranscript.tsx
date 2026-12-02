@@ -8,20 +8,19 @@
  * the reader scrolled up. Read-only. Only that one is streamed (the work view, T-0056: `workView`
  * while shown, nothing after).
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ChatItem } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
 import { DEVROOM_RESULT_LINES } from '../../constants.js';
 import { t } from '../../i18n/index.js';
-import { transport } from '../../transport/index.js';
 import { elapsedDuration } from '../kinds.js';
 import { Line } from '../messenger/Line.js';
 import { useAgtyStore } from '../officeStore.js';
-import { applyContent, viewMessage, type WorkSnapshot } from '../work/workStore.js';
+import { useWorkView } from '../work/useWorkView.js';
 import { SMALL } from './devroomData.js';
 import { lineText, type SubRow } from './subagents.js';
-import { countSteps, failedSteps, failureHint, foldTranscript, outputsOf, type Step } from './subChat.js';
+import { type ChatBlock, countSteps, failedSteps, failureHint, foldTranscript, outputsOf, type Step } from './subChat.js';
 
 const subState = (s: SubRow): string => t(s.running ? 'devroom.sub.running' : 'devroom.sub.done');
 const subElapsed = (s: SubRow, now: number): string => elapsedDuration((s.endedAt ?? now) - s.since);
@@ -34,7 +33,7 @@ export function SubChip({ subs, open, onClick }: { subs: readonly SubRow[]; open
   return (
     <button
       type="button"
-      className={`shrink-0 px-6 h-22 pointer-coarse:min-h-36 border-2 ${SMALL} border-devroom-review-line text-devroom-review ${open ? 'bg-devroom-review-bg' : 'bg-transparent'}`}
+      className={`shrink-0 px-6 h-22 pointer-coarse:min-h-36 border-ui rounded-ui-card ${SMALL} border-devroom-review-line text-devroom-review ${open ? 'bg-devroom-review-bg' : 'bg-transparent'}`}
       aria-expanded={open}
       data-testid="devroom-sub-chip"
       onClick={(e) => {
@@ -57,7 +56,7 @@ export function SubList({ subs, now, onPick }: { subs: readonly SubRow[]; now: n
           <li key={s.key}>
             <button
               type="button"
-              className="w-full text-left px-10 py-6 pointer-coarse:min-h-44 hover:bg-btn-hover border-b-2 border-border flex flex-col gap-2 min-w-0"
+              className="w-full text-left px-10 py-6 pointer-coarse:min-h-44 hover:bg-btn-hover border-b-ui border-border flex flex-col gap-2 min-w-0"
               data-testid="devroom-sub-row"
               data-running={s.running || undefined}
               onClick={() => onPick(s.key)}
@@ -78,26 +77,6 @@ export function SubList({ subs, now, onPick }: { subs: readonly SubRow[]; now: n
       })}
     </ul>
   );
-}
-
-/** The work view of one sub-agent while `on`: its items as they come (nothing once it is off). */
-function useWorkView(sub: SubRow, on: boolean): WorkSnapshot {
-  const [snap, setSnap] = useState<WorkSnapshot>({ open: null, items: null, title: null, error: null });
-  const { agentId, parent } = sub;
-  useEffect(() => {
-    if (!on) return;
-    const ref = { kind: 'subagent' as const, agentId, id: parent };
-    setSnap({ open: { ref, kind: 'subagent', name: '', leadId: agentId, model: null, modelId: null }, items: null, title: null, error: null });
-    const off = transport.onMessage((m) => {
-      if (m.type === 'workContent') setSnap((s) => applyContent(s, m));
-    });
-    transport.send(viewMessage(ref, true));
-    return () => {
-      off();
-      transport.send(viewMessage(ref, false));
-    };
-  }, [agentId, parent, on]);
-  return snap;
 }
 
 /** A tool's result: its first lines, the rest behind a press. */
@@ -123,7 +102,7 @@ function Result({ text, failed }: { text: string; failed?: boolean }) {
 function Item({ item }: { item: ChatItem }) {
   if (item.kind === 'user')
     return (
-      <pre className="font-transcript whitespace-pre-wrap break-words m-0 px-8 py-6 bg-bg border-l-2 border-devroom-main-line text-accent-text" data-testid="devroom-sub-prompt">
+      <pre className="font-transcript whitespace-pre-wrap break-words m-0 px-8 py-6 bg-bg border-l-ui border-devroom-main-line text-accent-text" data-testid="devroom-sub-prompt">
         {item.text}
       </pre>
     );
@@ -149,7 +128,7 @@ function Item({ item }: { item: ChatItem }) {
 function TaskCard({ item }: { item: ChatItem }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="border-2 border-devroom-main-line bg-bg" data-testid="devroom-sub-task">
+    <div className="border-ui rounded-ui-card border-devroom-main-line bg-bg" data-testid="devroom-sub-task">
       <button
         type="button"
         className="w-full flex items-center gap-6 px-8 py-4 pointer-coarse:min-h-36 text-left min-w-0"
@@ -166,17 +145,17 @@ function TaskCard({ item }: { item: ChatItem }) {
 }
 
 /** Tool calls between two sayings: one summary line (kinds and counts); a failed call stays a line of its own. */
-function StepsRun({ steps }: { steps: Step[] }) {
+function StepsRun({ steps, className = '' }: { steps: Step[]; className?: string }) {
   const [open, setOpen] = useState(false);
   const failed = failedSteps(steps);
   const summary = countSteps(steps)
     .map(([kind, n]) => t(`devroom.sub.kind.${kind}`, { n }))
     .join(' · ');
   return (
-    <div className="flex flex-col gap-2" data-testid="devroom-sub-steps" data-failed={failed.length || undefined}>
+    <div className={`flex flex-col gap-2 ${className}`} data-testid="devroom-sub-steps" data-failed={failed.length || undefined}>
       <button
         type="button"
-        className="self-start max-w-full flex items-center gap-6 px-6 py-2 pointer-coarse:min-h-36 border-l-2 border-border text-text-muted hover:text-text text-left"
+        className="self-start max-w-full flex items-center gap-6 px-6 py-2 pointer-coarse:min-h-36 border-l-ui border-border text-text-muted hover:text-text text-left"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
@@ -207,24 +186,48 @@ function useFreshAfterFirst(key: string, items: ChatItem[] | null): ReadonlySet<
   return first.current?.key === key ? first.current.ids : null;
 }
 
+/** What a sub-agent said and did: its words as bubbles, the steps between them folded (the dev room's view, and
+ *  T-231 the messenger's, which draws faces and keeps the steps on the bubbles' line). */
+export function SubBlocks({
+  viewKey,
+  items,
+  blocks,
+  faceOf,
+  stepsClass,
+}: {
+  viewKey: string;
+  items: ChatItem[];
+  blocks: readonly ChatBlock[];
+  faceOf?: (item: ChatItem) => ComponentProps<typeof Line>['face'];
+  stepsClass?: string;
+}) {
+  const before = useFreshAfterFirst(viewKey, items);
+  const newest = items.filter((i) => i.kind === 'assistant').at(-1);
+  return blocks.map((b) =>
+    b.kind === 'steps' ? (
+      <StepsRun key={b.id} steps={b.steps} className={stepsClass} />
+    ) : (
+      <Line key={b.item.id} item={b.item} received={false} face={faceOf?.(b.item)} fresh={b.item.id === newest?.id && !!before && !before.has(b.item.id)} />
+    ),
+  );
+}
+
 /** One sub-agent's transcript, read-only, filling its pane. Without the work view (chat off) its steps. */
 export function SubTranscript({ sub, on, now, onBack }: { sub: SubRow; on: boolean; now: number; onBack: () => void }) {
   const chat = useAgtyStore().officeSnapshot?.chat === true;
-  const w = useWorkView(sub, on && chat);
+  const w = useWorkView({ kind: 'subagent', agentId: sub.agentId, id: sub.parent }, on && chat);
   const [raw, setRaw] = useState(false); // 명령 모두 보기
   const list = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
-  const before = useFreshAfterFirst(sub.key, w.items);
   const folded = useMemo(() => (w.items ? foldTranscript(w.items) : null), [w.items]);
   const outputs = useMemo(() => (folded ? outputsOf(folded.blocks) : []), [folded]);
   useEffect(() => {
     const el = list.current;
     if (el && stuck.current) el.scrollTop = el.scrollHeight; // follows its newest line, unless read further up
   }, [w.items, sub.lines]);
-  const newest = w.items?.filter((i) => i.kind === 'assistant').at(-1);
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="devroom-sub-view" data-sub={sub.key} data-mode={raw ? 'raw' : 'chat'}>
-      <div className={`shrink-0 flex items-center gap-8 px-8 py-4 bg-devroom-review-bg border-b-2 border-devroom-review-line min-w-0 ${SMALL}`}>
+      <div className={`shrink-0 flex items-center gap-8 px-8 py-4 bg-devroom-review-bg border-b-ui border-devroom-review-line min-w-0 ${SMALL}`}>
         <Button size="sm" className="text-2xs" data-testid="devroom-sub-back" onClick={onBack}>
           {t('devroom.sub.back')}
         </Button>
@@ -271,18 +274,12 @@ export function SubTranscript({ sub, on, now, onBack }: { sub: SubRow; on: boole
         ) : (
           <>
             {folded.prompt && <TaskCard item={folded.prompt} />}
-            {folded.blocks.map((b) =>
-              b.kind === 'steps' ? (
-                <StepsRun key={b.id} steps={b.steps} />
-              ) : (
-                <Line key={b.item.id} item={b.item} received={false} fresh={b.item.id === newest?.id && !!before && !before.has(b.item.id)} />
-              ),
-            )}
+            <SubBlocks viewKey={sub.key} items={w.items} blocks={folded.blocks} />
             {outputs.length > 0 && (
               <div className="flex flex-wrap items-center gap-4" data-testid="devroom-sub-outputs">
                 <span className="text-text-muted">{t('devroom.sub.outputs')}</span>
                 {outputs.map((c) => (
-                  <span key={`${c.kind}:${c.title}`} className="border-2 border-border px-6 max-w-full truncate text-text" title={c.title} data-kind={c.kind}>
+                  <span key={`${c.kind}:${c.title}`} className="border-ui rounded-ui-card border-border px-6 max-w-full truncate text-text" title={c.title} data-kind={c.kind}>
                     {c.kind === 'commit' ? '⎇' : '📄'} {c.label}
                   </span>
                 ))}
@@ -292,7 +289,7 @@ export function SubTranscript({ sub, on, now, onBack }: { sub: SubRow; on: boole
         )}
         {sub.running && <p className="font-transcript text-devroom-review">{t('devroom.sub.working')}</p>}
       </div>
-      <p className={`shrink-0 m-0 px-10 py-4 border-t-2 border-border text-text-muted truncate ${SMALL}`} data-testid="devroom-sub-readonly">
+      <p className={`shrink-0 m-0 px-10 py-4 border-t-ui border-border text-text-muted truncate ${SMALL}`} data-testid="devroom-sub-readonly">
         {t('devroom.sub.readOnly')}
       </p>
     </div>
