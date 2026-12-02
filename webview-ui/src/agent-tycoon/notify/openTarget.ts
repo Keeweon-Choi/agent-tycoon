@@ -9,6 +9,7 @@ import { openPreview } from '../devroom/devroomStore.js';
 import { openJobs } from '../game/openJobs.js';
 import { openMessenger, showRoomById } from '../messenger/messengerStore.js';
 import { agtyGetSnapshot, virtualAgentId } from '../officeStore.js';
+import { setRunsPick } from '../panels/runsFilter.js';
 import { openWorkbench, setWorkbenchTab } from '../workbench/workbenchStore.js';
 
 export const FOCUS_MS = 4_000;
@@ -27,8 +28,10 @@ function leadId(name: string): number | null {
   return orch ? (orch.agentId ?? virtualAgentId(`orch:${orch.name}`)) : null;
 }
 
-/** Scroll card `id` of the 작업실's job list or Codex runs into view and mark it for a moment (once it is drawn). */
+/** Pick run `id` in the 실행 tab (T-207: its row highlighted, its detail shown), scroll its row into view and
+ *  mark it for a moment (once it is drawn). */
 export function reveal(panel: 'job' | 'codex', id: string, tries = FIND_TRIES): void {
+  if (tries === FIND_TRIES) setRunsPick(`${panel}:${id}`);
   if (typeof document === 'undefined') return;
   const el = document.querySelector<HTMLElement>(`[data-${panel}-ref="${CSS.escape(id)}"]`);
   if (!el) {

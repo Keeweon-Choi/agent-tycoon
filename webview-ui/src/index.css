@@ -219,6 +219,10 @@
   --seg-warn: var(--color-status-permission);
   --seg-bad: var(--color-danger);
   --run-fail: var(--color-devroom-bad-bg);
+  /* T-207: a run's bar (game/JobRun.tsx RunLane): its empty track and the stripe of a run with nothing measured. */
+  --run-track: rgba(255, 255, 255, 0.08);
+  --run-stripe-on: rgba(55, 148, 255, 0.42);
+  --run-stripe-off: rgba(55, 148, 255, 0.12);
   --coin: var(--color-devroom-conf);
   --coin-line: var(--color-devroom-conf-line);
 
@@ -249,6 +253,7 @@
   /* A chip's or badge's cut corner. */
   --notch: 2px;
   --ui-motion: 100ms;
+  --ui-fill-ms: 800ms; /* a progress bar sliding to its next measured value (T-207) */
   /* FEAT-MESSENGER-GPT-LOOK (GPT mockup 2): the messenger's own layers, on top of the UI-DEPTH surfaces. */
   --msg-rail: #1a1a30; /* the conversation list, a step above the timeline */
   --msg-timeline: #121224; /* the deepest layer: bubbles float on it */

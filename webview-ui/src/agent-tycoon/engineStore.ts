@@ -215,6 +215,10 @@ export function engineConnectionLost(): void {
   });
 }
 
+/** T-210: another engine request's failure (the messenger's 깨우기), in the same toast. */
+export const engineErrorToast = (name: string, text: string): void =>
+  set({ toast: toast(name, { text, tone: 'error' }) });
+
 export function engineDismissToast(id: number): void {
   if (snapshot.toast?.id === id) set({ toast: null });
 }

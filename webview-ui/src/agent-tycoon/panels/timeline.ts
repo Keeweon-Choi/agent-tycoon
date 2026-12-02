@@ -86,7 +86,7 @@ const time = (v: string | null | undefined): number | null => {
 const jobRef = (job: OfficeJob) => job.id ?? `pid:${job.pid}`;
 
 /** The history line `attach` wrote for an execution: who attached it. */
-const attachedBy = (task: BoardTask, e: BoardExecution): string | undefined =>
+export const attachedBy = (task: BoardTask, e: BoardExecution): string | undefined =>
   task.history.find((h) => h.change === `execution ${e.id}`)?.by;
 
 export interface RunInput {
@@ -338,31 +338,53 @@ export function clockText(at: number, offsetMin: number): string {
 }
 
 // ── Placing the runs ─────────────────────────────────────────
+// The chart's own pixels: a label is drawn only where all of it fits without touching another label or
+// bar on its lane (on the row's first lanes only), else its run stands alone (its name a hover or a
+// click away, never cut to a stub);
+// every run keeps a bar of a least width and a hit area of its own, and runs on one lane keep a gap, so
+// a burst still reads as several.
 
 export interface Placed {
   run: TimelineRun;
-  /** Left and right of the bar, 0..1 of the chart. */
+  /** Its times on the chart, 0..1 (x1 = x0 for a mark). */
   x0: number;
   x1: number;
-  /** The room it holds on its lane (its label's width): at least `minSpan`. */
-  room: number;
-  /** Where that room begins: at the bar, or pulled left so it ends where the bar (or the now line) ends. */
+  /** Its drawn bar, px: at least the least width, however short (a mark's: its time). */
+  bar0: number;
+  bar1: number;
+  /** What it holds on its lane, px: its bar or hit area, its end mark and, labelled, its label. */
   left: number;
+  right: number;
+  /** Its label's left, px: at its start, or pulled left so it ends at the now line (or the edge). */
+  labelAt: number;
+  /** The label ends at its time or the now line instead of starting there. */
+  leftward: boolean;
+  labelled: boolean;
   /** It began before the window: drawn from the left edge. */
   clipped: boolean;
   lane: number;
-  /** Too short at this zoom to carry a label: its bar only (its card has the rest). */
-  bare: boolean;
 }
 
 export interface PlaceOptions {
-  /** A label's least room (share of the chart). */
-  minSpan: number;
-  /** A run shorter than this share draws no label and reserves no room for one. */
-  labelMin: number;
+  /** The chart's width, px. */
+  width: number;
+  /** A run's whole label, px (0: not measured yet: drawn without one). */
+  labelPx: (run: TimelineRun) => number;
+  /** What a labelled finished run's end mark takes past its bar (its tick, or the cross and its word), px. */
+  endPx: (run: TimelineRun) => number;
+  /** The least drawn bar, px. */
+  minBarPx: number;
+  /** The least clickable width of a run without a label (a mark: around its dot), px. */
+  hitPx: number;
+  /** Kept free between two things on one lane, px. */
+  gapPx: number;
+  /** A mark's pill begins this far before its time (its dot sits on the time), px. */
+  pinInsetPx: number;
   /** At most this many lanes a row; the rest folds into one "+N". */
   maxLanes: number;
-  /** Where a label's room may end: the now line, or (a narrow chart, whose heads cover its left) the right edge. */
+  /** Words go on at most this many lanes of a row (a mark's on the first only). */
+  labelLanes: number;
+  /** Where a label may end: the now line, or (a narrow chart, whose heads cover its left) the right edge. */
   edge: 'now' | 'end';
 }
 
@@ -380,47 +402,100 @@ export function inWindow(run: TimelineRun, w: TimeWindow): boolean {
   return run.start <= w.to && (run.end ?? w.now) >= w.from;
 }
 
-/**
- * Lanes for spans on one row: each on the first lane whose last span ended at or before its start, in
- * start order; overlapping spans never share a lane. Returns the lane of each input, by index.
- */
-export function packLanes(spans: readonly { x0: number; x1: number }[]): number[] {
-  const order = spans.map((_, i) => i).sort((a, b) => spans[a].x0 - spans[b].x0 || a - b);
-  const ends: number[] = [];
-  const lanes = new Array<number>(spans.length);
-  for (const i of order) {
-    let lane = ends.findIndex((end) => end <= spans[i].x0);
-    if (lane < 0) lane = ends.push(0) - 1;
-    ends[lane] = spans[i].x1;
-    lanes[i] = lane;
+type Span = { left: number; right: number };
+
+/** A run's place without a label and, when one fits inside the chart, with it. */
+function shapes(run: TimelineRun, w: TimeWindow, o: PlaceOptions) {
+  const W = o.width;
+  const a = xOf(run.start, w) * W;
+  const now = xOf(w.now, w) * W;
+  const b = run.mark ? a : xOf(run.end ?? w.now, w) * W;
+  const edge = Math.max(b, o.edge === 'now' ? now : W);
+  const label = o.labelPx(run);
+  let bar1 = a;
+  let bare: Span;
+  let box: Span;
+  let leftward: boolean;
+  if (run.mark) {
+    bare = { left: a - o.hitPx / 2, right: a + o.hitPx / 2 };
+    // Its pill grows right from its dot, or left when that would pass the edge.
+    leftward = a - o.pinInsetPx + label > edge;
+    box = leftward ? { left: a + o.pinInsetPx - label, right: a + o.pinInsetPx } : { left: a - o.pinInsetPx, right: a - o.pinInsetPx + label };
+  } else if (run.dashed) {
+    bar1 = Math.max(now, a);
+    bare = { left: a, right: Math.max(bar1, a + o.hitPx) };
+    // The wait's words end on the now line (on a narrow chart they start at its start).
+    leftward = o.edge === 'now';
+    box = leftward ? { left: Math.min(a, now - label), right: now } : { left: a, right: a + label };
+  } else {
+    bar1 = Math.max(b, a + o.minBarPx);
+    bare = { left: a, right: Math.max(bar1, a + o.hitPx) };
+    const at = Math.max(0, Math.min(a, edge - label));
+    leftward = at < a;
+    const end = run.end === null ? 0 : o.endPx(run);
+    box = { left: at, right: Math.max(at + label, bar1 + end) };
   }
-  return lanes;
+  // Inside the chart. A run's words end by the now line (`at` above); its end mark sits at its end and may
+  // reach into the future stretch: a run that failed just now keeps its cross and its word.
+  const fits = label > 0 && box.left >= 0 && box.right <= W;
+  const full: Span = { left: Math.min(bare.left, box.left), right: Math.max(bare.right, box.right) };
+  return { a, bar1, bare, full: fits ? full : null, labelAt: box.left, leftward };
 }
 
-/** The window's runs by row (fixed order, empty rows left out), each on its lane. */
+/** The window's runs by row (fixed order, empty rows left out), each on its lane, labelled where it fits. */
 export function placeRuns(runs: readonly TimelineRun[], w: TimeWindow, o: PlaceOptions): PlacedRow[] {
   return TIMELINE_ROWS.flatMap((row) => {
-    const items: Placed[] = runs
-      .filter((r) => r.row === row && inWindow(r, w))
-      .map((run) => {
-        const x0 = xOf(run.start, w);
-        const x1 = run.mark ? x0 : xOf(run.end ?? w.now, w);
-        // A mark is its label, a run still going keeps its label and elapsed time; a finished run too
-        // short for one keeps only its bar's own width.
-        const bare = !run.mark && !run.dashed && run.end !== null && x1 - x0 < o.labelMin;
-        const room = bare ? Math.max(x1 - x0, o.labelMin / 2) : Math.max(x1 - x0, o.minSpan);
-        // Its label never reaches into the future (or, narrow, past the right edge): the room is pulled left.
-        const edge = Math.max(x1, o.edge === 'now' ? xOf(w.now, w) : 1);
-        return { run, x0, x1, room, left: Math.min(x0, Math.max(0, edge - room)), clipped: run.start < w.from, lane: 0, bare };
-      });
-    if (!items.length) return [];
-    const lanes = packLanes(items.map((p) => ({ x0: p.left, x1: p.left + p.room })));
-    items.forEach((p, i) => (p.lane = lanes[i]));
-    const used = Math.max(...lanes) + 1;
+    const mine = runs.filter((r) => r.row === row && inWindow(r, w)).sort((p, q) => p.start - q.start);
+    if (!mine.length) return [];
+    const ends: number[] = [];
+    // The first lane whose last thing ends a gap before `left`; a new one while `cap` allows.
+    const laneFor = (left: number, cap: number) => {
+      const free = ends.findIndex((end, i) => i < cap && end + o.gapPx <= left);
+      return free >= 0 ? free : ends.length < cap ? ends.length : -1;
+    };
+    const items: Placed[] = mine.map((run) => {
+      const s = shapes(run, w, o);
+      // Words take at most `labelLanes` lanes of a row, a mark's only the first: a busy day would otherwise
+      // stack a staircase of names (or a column of the same pill); past them a run is its bar, a mark its dot.
+      let lane = s.full ? laneFor(s.full.left, run.mark ? 1 : Math.min(o.labelLanes, o.maxLanes)) : -1;
+      const labelled = lane >= 0;
+      if (!labelled) lane = laneFor(s.bare.left, Infinity);
+      const held = labelled ? s.full! : s.bare;
+      ends[lane] = held.right;
+      const x0 = xOf(run.start, w);
+      return {
+        run,
+        x0,
+        x1: run.mark ? x0 : xOf(run.end ?? w.now, w),
+        bar0: s.a,
+        bar1: s.bar1,
+        left: held.left,
+        right: held.right,
+        labelAt: s.labelAt,
+        leftward: s.leftward,
+        labelled,
+        clipped: run.start < w.from,
+        lane,
+      };
+    });
+    const used = ends.length;
     if (used <= o.maxLanes) return [{ row, lanes: used, items, overflow: [] }];
     // Past the cap: the last lane holds the "+N", the runs that would go there or further fold into it.
     const kept = items.filter((p) => p.lane < o.maxLanes - 1);
     const overflow = items.filter((p) => p.lane >= o.maxLanes - 1).map((p) => p.run);
     return [{ row, lanes: o.maxLanes, items: kept, overflow }];
   });
+}
+
+/**
+ * Which ticks write their time: a tick's words sit centred on it and are left out where they would
+ * reach past the chart's left edge (under the row heads) or come within `gapPx` of the now tag; ticks
+ * closer than their words and the gap write every second (third, ...) time, counted from the first tick.
+ * `xs` px, evenly spaced.
+ */
+export function tickLabels(xs: readonly number[], o: { tickPx: number; nowPx: number; nowTagPx: number; gapPx: number }): boolean[] {
+  const nowL = o.nowPx - o.nowTagPx / 2 - o.gapPx;
+  const nowR = o.nowPx + o.nowTagPx / 2 + o.gapPx;
+  const step = xs.length > 1 ? Math.max(1, Math.ceil((o.tickPx + o.gapPx) / (xs[1] - xs[0]))) : 1;
+  return xs.map((x, i) => i % step === 0 && x - o.tickPx / 2 >= 0 && (x + o.tickPx / 2 <= nowL || x - o.tickPx / 2 >= nowR));
 }

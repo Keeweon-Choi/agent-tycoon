@@ -34,8 +34,6 @@ export const DEFAULT_TAB: WorkbenchTab = 'cockpit';
 export const NO_PROJECT = '?none';
 /** The tabs the 프로젝트 없음 entry has: no Lead, no repository. */
 export const NO_PROJECT_TABS: readonly WorkbenchTab[] = ['tasks'];
-/** Finished Codex runs shown on a project's 에이전트 tab; the rest sit behind one fold. */
-export const CODEX_FINISHED_SHOWN = 3;
 
 /** What one device remembers: the project it last looked at and the tab. */
 export interface WorkbenchSaved {
@@ -201,15 +199,6 @@ export function pickerEntryOf(
   return lead && projects.includes(lead) ? lead : NO_PROJECT;
 }
 
-export interface CodexCards {
-  /** Queued, running and waiting for the limit: newest first. */
-  live: CodexTask[];
-  /** The newest finished runs, at most CODEX_FINISHED_SHOWN. */
-  shown: CodexTask[];
-  /** The older finished runs, behind one fold. */
-  more: CodexTask[];
-}
-
 const stamp = (task: CodexTask): number => {
   const at = Date.parse(task.ended ?? task.started ?? task.created ?? '');
   return Number.isFinite(at) ? at : 0;
@@ -217,18 +206,6 @@ const stamp = (task: CodexTask): number => {
 
 const isLive = (task: CodexTask) => ['queued', 'running', 'limit'].includes(codexKind(task));
 const newest = (a: CodexTask, b: CodexTask) => stamp(b) - stamp(a);
-
-/** UI-C1: the Codex runs as the 에이전트 tab lists them: live first, then the newest finished few.
- *  D5: a Codex Worker's runs are not among them (its own card shows them). */
-export function codexCards(all: readonly CodexTask[]): CodexCards {
-  const tasks = all.filter((x) => !x.agent);
-  const finished = tasks.filter((x) => !isLive(x)).sort(newest);
-  return {
-    live: tasks.filter(isLive).sort(newest),
-    shown: finished.slice(0, CODEX_FINISHED_SHOWN),
-    more: finished.slice(CODEX_FINISHED_SHOWN),
-  };
-}
 
 /** D5: what a Codex Worker's card shows: its running run (with its Task), else its last one. */
 export interface CodexWorkerView {

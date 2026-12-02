@@ -131,6 +131,7 @@ const CHIP_LOOK: Record<Chip, string> = {
   fixing: 'text-devroom-review border-devroom-review-line bg-devroom-review-bg',
   working: 'text-devroom-blue border-devroom-work-line bg-devroom-work-bg',
   idle: 'text-text-muted border-border bg-bg-dark',
+  off: 'text-text-muted border-border bg-bg-dark',
   merged: 'text-text-muted border-border bg-devroom-done-bg',
 };
 

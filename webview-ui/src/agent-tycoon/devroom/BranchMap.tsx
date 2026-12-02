@@ -73,6 +73,7 @@ const STATE_TONE: Record<Chip, string> = {
   fixing: 'text-devroom-blue',
   working: 'text-devroom-blue',
   idle: 'text-text-muted',
+  off: 'text-text-muted',
   merged: 'text-devroom-ok',
 };
 

@@ -55,6 +55,7 @@ import { jobHandleMessage, jobKeepOnly } from './jobStore.js';
 import { messengerConnectionLost, messengerHandleMessage } from './messenger/messengerStore.js';
 import { threadLoadResult } from './messenger/roomThreadLoad.js';
 import { sideConnectionLost, sideHandleMessage, sideModelsCame } from './messenger/sideQuestionStore.js';
+import { wakeHandleMessage, wakeSettled } from './messenger/wake.js';
 import { agtyNoticeEvent, agtyNoticeReplay, agtyPreviewOpen, agtyPushState } from './notify/notices.js';
 import { partiesHandleMessage } from './party/parties.js';
 import { repoHandleMessage } from './repo/repoStore.js';
@@ -391,6 +392,9 @@ export function agtyHandleMessage(msg: ServerMessage): void {
       sideModelsCame(msg.models); // T-115: the side question's picker lists what the CLI lists
       messengerHandleMessage(msg);
       return;
+    case 'chatWakeResult':
+      wakeHandleMessage(msg); // T-210: the messenger's 깨우기
+      return;
     case 'sideAnswer':
       sideHandleMessage(msg); // T-115: the side question drawer keeps its own store
       return;
@@ -535,6 +539,7 @@ let toastSeq = 0;
 export function agtyConnectionLost(): void {
   messengerConnectionLost();
   sideConnectionLost();
+  wakeSettled(); // T-210: no answer can come; the next engineState shows what happened
   // A project that emptied while the socket was down would stay: the daemon resends what exists.
   if (Object.keys(snapshot.tracked).length) {
     snapshot = { ...snapshot, tracked: {} };

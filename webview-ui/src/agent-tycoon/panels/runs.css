@@ -1,0 +1,659 @@
+/* T-207 현황판 실행 (RunsPanel.tsx, mock-up board4-runs-desktop): the list of runs on the left, the picked
+   run on the right; on a phone one column, the run on its own page. Shapes, lines and fonts through the UI
+   tokens, colours from the app's variables only. The bar itself is game/JobRun.tsx RunLane (game.css). */
+.run-root {
+  --run-line: var(--color-devroom-card-line);
+  --run-live: var(--color-status-active);
+  --run-live-t: var(--color-devroom-blue);
+  --run-bad: var(--color-devroom-bad);
+  --run-ok: var(--color-status-success);
+  --run-title: var(--color-devroom-title);
+  --run-big: calc(var(--text-base) * 1.7);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: calc(12px * var(--ui-scale));
+  min-width: 0;
+  font-size: var(--text-sm);
+  line-height: calc(1.3 * var(--ui-lh));
+}
+.run-pane {
+  border-radius: var(--ui-r-win);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: min(80vh, calc(820px * var(--ui-scale)));
+  overflow: hidden;
+  background: var(--color-devroom-rail);
+  border: var(--ui-bw) solid var(--run-line);
+  box-shadow: var(--bevel), var(--shadow-pixel);
+}
+.run-list {
+  flex: 1.4 1 calc(560px * var(--ui-scale));
+}
+.run-det {
+  flex: 1 1 calc(440px * var(--ui-scale));
+  overflow-y: auto;
+}
+/* A window: the two panes fill its height, as the mock-up's. */
+.run-root:not([data-phone]) .run-pane {
+  min-height: min(72vh, calc(760px * var(--ui-scale)));
+}
+.run-root[data-phone] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+.run-root[data-phone] .run-pane {
+  max-height: none;
+  flex: 1 1 auto;
+}
+.run-sp {
+  flex: 1 1 auto;
+}
+.run-ell {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.run-faint {
+  color: var(--color-text-muted);
+  opacity: 0.75;
+  font-size: var(--text-xs);
+}
+.run-muted {
+  color: var(--color-text-muted);
+}
+.run-empty {
+  padding: calc(10px * var(--ui-scale)) calc(16px * var(--ui-scale));
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.run-det.run-empty {
+  justify-content: center;
+  align-items: center;
+}
+.run-ok {
+  color: var(--run-ok);
+}
+.run-warn {
+  color: var(--color-status-permission);
+}
+
+/* ── The filter row: kind chips with counts, the project pick, the date ── */
+.run-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--ui-scale));
+  padding: calc(9px * var(--ui-scale)) calc(14px * var(--ui-scale));
+  border-bottom: var(--ui-bw) solid var(--run-line);
+}
+.run-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--ui-scale));
+}
+.run-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+  min-height: calc(28px * var(--ui-scale));
+  padding: 0 calc(11px * var(--ui-scale));
+  border-radius: var(--ui-r-pill);
+  border: var(--ui-bw) solid var(--run-line);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.run-chip b {
+  font-weight: inherit;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+.run-chip[aria-pressed='true'] {
+  background: var(--color-active-bg);
+  border-color: var(--color-devroom-tab-line);
+  color: var(--run-title);
+  font-weight: var(--ui-weight-strong);
+}
+.run-chip[aria-pressed='true'] b {
+  color: var(--color-accent-text);
+  opacity: 1;
+}
+.run-day {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* ── Groups and rows ── */
+.run-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: calc(8px * var(--ui-scale));
+}
+.run-grp {
+  display: flex;
+  align-items: center;
+  gap: calc(9px * var(--ui-scale));
+  min-height: calc(36px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale)) calc(16px * var(--ui-scale)) 0;
+  font-size: var(--text-base);
+  font-weight: var(--ui-weight-strong);
+  color: var(--run-title);
+}
+.run-sub-grp {
+  padding: calc(6px * var(--ui-scale)) calc(16px * var(--ui-scale)) 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.run-meta {
+  font-size: var(--text-xs);
+  font-weight: normal;
+  color: var(--color-text-muted);
+}
+.run-cnt {
+  display: inline-flex;
+  align-items: center;
+  min-height: calc(22px * var(--ui-scale));
+  padding: 0 calc(9px * var(--ui-scale));
+  border-radius: var(--ui-r-pill);
+  background: var(--color-devroom-box);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.run-cnt[data-tone='live'] {
+  color: var(--run-live-t);
+  background: var(--color-devroom-pick);
+}
+.run-dot {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 11px;
+  height: 11px;
+  border-radius: var(--ui-r-pill);
+  background: var(--run-live);
+  border: 2px solid var(--color-devroom-rail);
+}
+.run-dot-head {
+  position: static;
+  width: 8px;
+  height: 8px;
+  border: 0;
+  box-shadow: 0 0 0 3px var(--color-devroom-pick);
+  flex: none;
+}
+.run-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 calc(8px * var(--ui-scale)) 2px;
+  display: flex;
+  flex-direction: column;
+}
+.run-rows > li + li {
+  border-top: 1px solid var(--run-line);
+}
+.run-row {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) calc(128px * var(--ui-scale));
+  align-items: center;
+  column-gap: calc(13px * var(--ui-scale));
+  min-height: calc(52px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale)) calc(14px * var(--ui-scale)) calc(4px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  border-radius: var(--ui-r-card);
+  border: var(--ui-bw) solid transparent;
+  cursor: pointer;
+}
+.run-row[data-live] {
+  grid-template-columns: auto minmax(0, 1fr) minmax(calc(150px * var(--ui-scale)), calc(206px * var(--ui-scale))) calc(62px * var(--ui-scale));
+  min-height: calc(72px * var(--ui-scale));
+}
+.run-row[aria-pressed='true'] {
+  background: var(--color-active-bg);
+  border-color: var(--color-devroom-tab-line);
+  box-shadow: var(--ui-glow);
+}
+.run-row[data-state='failed'],
+.run-row[data-state='timeout'] {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-devroom-bad-bg) 40%, transparent), transparent);
+  box-shadow: inset 3px 0 0 var(--color-status-error);
+}
+@media (hover: hover) {
+  .run-row:hover:not([aria-pressed='true']) {
+    background: var(--color-devroom-box);
+  }
+}
+.run-who {
+  position: relative;
+  flex: none;
+}
+.run-tile {
+  display: grid;
+  place-items: center;
+  width: calc(44px * var(--ui-scale));
+  height: calc(44px * var(--ui-scale));
+  border-radius: var(--ui-r-card);
+  border: var(--ui-bw) solid var(--run-line);
+  background: var(--color-devroom-box);
+  color: var(--color-text-muted);
+  overflow: hidden;
+}
+.run-who[data-size='end'] .run-tile {
+  width: calc(38px * var(--ui-scale));
+  height: calc(38px * var(--ui-scale));
+}
+.run-who[data-size='xl'] .run-tile {
+  width: calc(52px * var(--ui-scale));
+  height: calc(52px * var(--ui-scale));
+}
+.run-tile[data-tone='job'] {
+  color: var(--run-live-t);
+  border-color: var(--run-live);
+  background: var(--color-devroom-pick);
+}
+.run-tile[data-tone='bad'] {
+  color: var(--run-bad);
+  border-color: var(--color-status-error);
+  background: var(--color-devroom-bad-bg);
+}
+.run-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--ui-scale));
+}
+.run-r1,
+.run-r2,
+.run-d1,
+.run-d2 {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  min-width: 0;
+  white-space: nowrap;
+}
+.run-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-base);
+  font-weight: var(--ui-weight-strong);
+  color: var(--run-title);
+}
+.run-row:not([data-live]) .run-title {
+  color: var(--color-text);
+}
+.run-r2 {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.run-r2[data-line='bar'] {
+  font-variant-numeric: tabular-nums;
+}
+.run-r2[data-line='stop'] {
+  color: var(--run-bad);
+}
+.run-role,
+.run-pj,
+.run-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 0 calc(7px * var(--ui-scale));
+  border-radius: var(--ui-r-chip);
+  border: 1px solid var(--run-line);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: normal;
+  line-height: calc(1.35 * var(--ui-lh));
+}
+.run-pj {
+  background: var(--color-devroom-panel);
+}
+.run-model {
+  border-radius: var(--ui-r-pill);
+  color: var(--color-text);
+  background: var(--color-devroom-panel);
+}
+.run-id {
+  flex: none;
+  color: var(--color-text-muted);
+  opacity: 0.75;
+  font-size: var(--text-xs);
+}
+.run-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(8px * var(--ui-scale));
+  align-self: stretch;
+  padding-bottom: calc(10px * var(--ui-scale));
+}
+.run-bar > .run-lane {
+  flex: 1 1 auto;
+}
+.run-measure {
+  flex: none;
+  min-width: calc(40px * var(--ui-scale));
+  text-align: right;
+  font-weight: var(--ui-weight-strong);
+  color: var(--run-live-t);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.run-el,
+.run-big {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+.run-el b,
+.run-big b {
+  font-size: var(--run-big);
+  font-weight: var(--ui-weight-strong);
+  color: var(--run-title);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.run-el small,
+.run-big small {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+.run-wait {
+  justify-self: end;
+  color: var(--color-status-permission);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+.run-res,
+.run-big-res {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+.run-rs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: var(--ui-weight-strong);
+  color: var(--color-text);
+  white-space: nowrap;
+}
+.run-rs[data-tone='ok'] {
+  color: var(--run-ok);
+}
+.run-rs[data-tone='bad'] {
+  padding: 0 calc(9px * var(--ui-scale)) 0 calc(7px * var(--ui-scale));
+  border-radius: var(--ui-r-pill);
+  background: var(--color-devroom-bad-bg);
+  border: 1px solid var(--color-status-error);
+  color: var(--run-bad);
+}
+.run-dur {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.run-unk {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--ui-scale));
+  padding: 0 calc(16px * var(--ui-scale)) 0 calc(74px * var(--ui-scale));
+  min-height: calc(24px * var(--ui-scale));
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.run-unk::after {
+  content: '';
+  flex: 1;
+  border-top: 1px dashed var(--run-line);
+}
+.run-unk-sw {
+  flex: none;
+  width: 34px;
+  height: 6px;
+  border-radius: var(--ui-r-pill);
+  background: repeating-linear-gradient(-45deg, var(--run-stripe-on) 0 4px, var(--run-stripe-off) 4px 8px);
+}
+.run-more {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  width: calc(100% - 16px * var(--ui-scale));
+  min-height: calc(30px * var(--ui-scale));
+  margin: 0 calc(8px * var(--ui-scale));
+  padding: 0 calc(14px * var(--ui-scale)) 0 calc(67px * var(--ui-scale));
+  border-top: 1px solid var(--run-line);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  cursor: pointer;
+  text-align: left;
+}
+.run-more b {
+  color: var(--color-text);
+  font-weight: var(--ui-weight-strong);
+}
+
+/* ── The picked run ── */
+.run-dh {
+  display: flex;
+  align-items: center;
+  gap: calc(14px * var(--ui-scale));
+  padding: calc(16px * var(--ui-scale)) calc(18px * var(--ui-scale)) calc(14px * var(--ui-scale));
+}
+.run-dm {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(7px * var(--ui-scale));
+}
+.run-d1 {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.run-d-title {
+  font-size: var(--text-lg);
+  font-weight: var(--ui-weight-strong);
+  color: var(--run-title);
+  overflow-wrap: anywhere;
+}
+.run-d2 {
+  color: var(--color-text-muted);
+  white-space: normal;
+}
+.run-big b {
+  font-size: calc(var(--text-base) * 2.2);
+  color: var(--color-text);
+}
+.run-big .run-dot-head {
+  align-self: center;
+  margin-right: 5px;
+}
+.run-sec {
+  padding: calc(12px * var(--ui-scale)) calc(18px * var(--ui-scale));
+  border-top: var(--ui-bw) solid var(--run-line);
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--ui-scale));
+}
+.run-sec-log {
+  flex: 1 1 auto;
+  min-height: calc(160px * var(--ui-scale));
+}
+.run-tq {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--ui-scale));
+}
+.run-tq-h {
+  display: flex;
+  align-items: baseline;
+  gap: calc(10px * var(--ui-scale));
+  min-width: 0;
+}
+.run-mono {
+  font-family: var(--font-data);
+  font-weight: var(--ui-weight-strong);
+  color: var(--color-text);
+}
+.run-tq[data-stale] .run-mono {
+  color: var(--color-text-muted);
+}
+.run-pct {
+  font-size: var(--run-big);
+  font-weight: var(--ui-weight-strong);
+  color: var(--run-live-t);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.run-tq[data-stale] .run-pct {
+  color: var(--color-text-muted);
+}
+.run-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(14px * var(--ui-scale));
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.run-stats b {
+  color: var(--color-text);
+  font-weight: var(--ui-weight-strong);
+}
+.run-postfix {
+  margin-left: auto;
+}
+.run-tq-small {
+  margin-top: calc(4px * var(--ui-scale));
+}
+.run-src,
+.run-issue {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.run-src {
+  opacity: 0.8;
+}
+.run-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-xs);
+}
+
+/* The log: its own last lines, bottom-aligned as a terminal; 로그 열기 shows the whole read from its start. */
+.run-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--ui-scale));
+}
+.run-log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-muted);
+}
+.run-log-head b {
+  color: var(--color-text);
+  font-weight: var(--ui-weight-strong);
+}
+.run-log-box {
+  flex: 1 1 auto;
+  min-height: calc(120px * var(--ui-scale));
+  max-height: 40vh;
+  overflow: auto;
+  margin: 0;
+  padding: calc(10px * var(--ui-scale)) calc(12px * var(--ui-scale));
+  border-radius: var(--ui-r-card);
+  border: 1px solid var(--run-line);
+  background: var(--color-devroom-term);
+  color: var(--color-text);
+  font-family: var(--font-data);
+  font-size: var(--text-xs);
+  line-height: calc(1.45 * var(--ui-lh));
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.run-log[data-full] .run-log-box {
+  max-height: 60vh;
+}
+.run-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--ui-scale));
+  padding: calc(12px * var(--ui-scale)) calc(18px * var(--ui-scale)) calc(14px * var(--ui-scale));
+  border-top: var(--ui-bw) solid var(--run-line);
+  margin-top: auto;
+}
+/* 자세히, unfolded: its own full-width block under the buttons. */
+.run-details {
+  flex-basis: 100%;
+  padding-top: calc(6px * var(--ui-scale));
+}
+
+/* ── The phone: the run's own page, ‹ back to the list ── */
+.run-back-bar {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 0 calc(4px * var(--ui-scale));
+}
+.run-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--color-accent-text);
+  font-size: var(--text-base);
+}
+.run-root[data-phone] .run-row,
+.run-root[data-phone] .run-chip,
+.run-root[data-phone] .run-more {
+  min-height: 44px;
+}
+.run-root[data-phone] .run-row[data-live] {
+  grid-template-columns: auto minmax(0, 1fr) calc(62px * var(--ui-scale));
+  grid-template-areas: 'who main el' 'bar bar bar';
+}
+.run-root[data-phone] .run-row[data-live] > .run-who {
+  grid-area: who;
+}
+.run-root[data-phone] .run-row[data-live] > .run-main {
+  grid-area: main;
+}
+.run-root[data-phone] .run-row[data-live] > .run-bar {
+  grid-area: bar;
+}
+.run-root[data-phone] .run-row[data-live] > .run-el,
+.run-root[data-phone] .run-row[data-live] > .run-wait {
+  grid-area: el;
+}
+.run-root[data-phone] .run-unk {
+  padding-left: calc(16px * var(--ui-scale));
+}
+.run-root[data-phone] .run-more {
+  padding-left: calc(14px * var(--ui-scale));
+}

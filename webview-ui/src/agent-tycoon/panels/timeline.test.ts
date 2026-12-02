@@ -6,8 +6,10 @@ import {
   clockText,
   hostMidnight,
   inWindow,
-  packLanes,
+  type Placed,
+  type PlaceOptions,
   placeRuns,
+  tickLabels,
   ticks,
   timelineLinks,
   type TimelineRun,
@@ -32,7 +34,8 @@ const task = (extra: Partial<BoardTask>): BoardTask => ({
   history: [],
   ...extra,
 });
-const O = { minSpan: 0.1, labelMin: 0, maxLanes: 99, edge: 'now' as const };
+// 700 px for the hour's 70 minutes: 10 px a minute; every label unmeasured (0) unless a test says.
+const O: PlaceOptions = { width: 700, labelPx: () => 0, endPx: () => 0, minBarPx: 6, hitPx: 14, gapPx: 6, pinInsetPx: 14, maxLanes: 99, labelLanes: 99, edge: 'now' };
 const none = { jobs: [], codex: [], subagents: [], tasks: [], leads: new Set<string>(), now: NOW };
 
 describe('the axis', () => {
@@ -56,16 +59,6 @@ describe('the axis', () => {
     ]);
     const hour = timeWindow('hour', NOW + 3 * MIN, KST);
     expect(ticks(hour, 'hour', KST).map((at) => clockText(at, KST))).toEqual(['19:10', '19:20', '19:30', '19:40', '19:50', '20:00', '20:10']);
-  });
-});
-
-describe('lane packing', () => {
-  it('puts overlapping spans on separate lanes and reuses a lane once it is free', () => {
-    expect(packLanes([])).toEqual([]);
-    // a 0-0.3, b 0.2-0.5 overlaps a, c 0.3-0.4 starts where a ends, d 0.45-0.6 overlaps b only.
-    expect(packLanes([{ x0: 0, x1: 0.3 }, { x0: 0.2, x1: 0.5 }, { x0: 0.3, x1: 0.4 }, { x0: 0.45, x1: 0.6 }])).toEqual([0, 1, 0, 0]);
-    // Input order does not matter, the lanes follow the start.
-    expect(packLanes([{ x0: 0.5, x1: 0.9 }, { x0: 0, x1: 0.6 }])).toEqual([1, 0]);
   });
 });
 
@@ -188,11 +181,9 @@ describe('the window', () => {
       ['subagent', 1],
       ['job', 2],
     ]);
-    // A short run holds the minimum room for its label; near the right edge that room is pulled left.
-    expect(rows[1].items[0].room).toBe(0.1);
-    const [edge] = placeRuns([run(NOW - 2 * MIN, null, { key: 'z', row: 'lead', mark: true })], w, { ...O, minSpan: 0.3 });
-    expect(edge.items[0].left).toBeCloseTo(60 / 70 - 0.3); // its room ends on the now line
-    expect(edge.items[0].x0).toBeCloseTo(58 / 70);
+    // Near the now line a mark's pill grows leftwards from its dot, so it ends there, not in the future.
+    const [edge] = placeRuns([run(NOW - 2 * MIN, null, { key: 'z', row: 'lead', mark: true })], w, { ...O, labelPx: () => 200 });
+    expect(edge.items[0]).toMatchObject({ labelled: true, leftward: true, bar0: 580, labelAt: 580 + 14 - 200, right: 594 });
   });
 });
 
@@ -318,7 +309,7 @@ describe('the review fixes', () => {
     expect(mk('status review → doing', 28)).toMatchObject({ kind: 'next' }); // while the earlier run still ran
   });
 
-  it('200 sub-agents in a day: the lanes stop at the cap, short runs carry no label room, the rest is one +N', () => {
+  it('200 sub-agents in a day: the lanes stop at the cap, unlabelled runs keep apart, the rest is one +N', () => {
     const w = timeWindow('today', NOW, KST);
     const many: TimelineRun[] = Array.from({ length: 200 }, (_, i) => ({
       key: `s${i}`,
@@ -332,16 +323,146 @@ describe('the review fixes', () => {
       issue: null,
       source: { kind: 'job', job: job({}) },
     }));
-    const [row] = placeRuns(many, w, { ...O, labelMin: 0.01, maxLanes: 4 });
+    // 2400 px a day: 25 px between bursts, room for a 14 px hit area and its gap.
+    const day = { ...O, width: 2400 };
+    const [row] = placeRuns(many, w, { ...day, maxLanes: 4 });
     expect(row.lanes).toBeLessThanOrEqual(4);
-    expect(row.items.every((p) => p.bare)).toBe(true);
+    expect(row.items.every((p) => !p.labelled)).toBe(true);
     expect(row.items.length + row.overflow.length).toBe(200);
     expect(row.overflow.length).toBeGreaterThan(0);
-    // Without the label room a burst of five needs five lanes, not ninety.
-    const [loose] = placeRuns(many, w, { ...O, labelMin: 0.01, maxLanes: 99 });
+    // A burst of five needs five lanes, the next burst reuses them.
+    const [loose] = placeRuns(many, w, day);
     expect(loose.lanes).toBe(5);
     // A run still going keeps its label (and its elapsed time), however short so far.
-    const [open] = placeRuns([{ ...many[0], start: NOW - MIN, end: null }], w, { ...O, labelMin: 0.01 });
-    expect(open.items[0].bare).toBe(false);
+    const [open] = placeRuns([{ ...many[0], start: NOW - MIN, end: null }], w, { ...day, labelPx: () => 60 });
+    expect(open.items[0].labelled).toBe(true);
+  });
+});
+
+describe('T-204: labels that fit, runs that stay apart', () => {
+  const w = timeWindow('hour', NOW, KST);
+  /** A finished run `ago` minutes back, `took` seconds long. */
+  const done = (key: string, ago: number, took: number, extra: Partial<TimelineRun> = {}): TimelineRun => ({
+    key,
+    row: 'job',
+    label: key,
+    start: NOW - ago * MIN,
+    end: NOW - ago * MIN + took * 1000,
+    mark: false,
+    failed: false,
+    issue: null,
+    source: { kind: 'job', job: job({}) },
+    ...extra,
+  });
+  /** Labelled things and things on one lane never overlap (with the gap between them). */
+  const apart = (items: Placed[], gap: number) =>
+    items.every((a) => items.every((b) => a === b || a.lane !== b.lane || a.right + gap <= b.left || b.right + gap <= a.left));
+
+  it('a label is drawn only where all of it fits; one that does not leaves its run without it, never cut', () => {
+    // a: 12 min of bar with an 80 px label; b starts 3 min later (30 px) with a 120 px label: not on a's lane.
+    const runs = [done('a', 50, 12 * 60), done('b', 47, 60), done('c', 30, 60)];
+    const [row] = placeRuns(runs, w, { ...O, labelPx: (r) => ({ a: 80, b: 120, c: 900 })[r.key]!, maxLanes: 2 });
+    const by = (k: string) => row.items.find((p) => p.run.key === k)!;
+    expect(by('a')).toMatchObject({ lane: 0, labelled: true, left: 100, right: 220 });
+    expect(by('b')).toMatchObject({ lane: 1, labelled: true, left: 130, right: 250 });
+    // c's 900 px label is wider than the chart: c stands alone, its hit area only.
+    expect(by('c')).toMatchObject({ labelled: false, left: 300, right: 314 });
+    expect(apart(row.items, O.gapPx)).toBe(true);
+    // Past the lanes a label may take, a run is placed without it rather than over its neighbour.
+    const [tight] = placeRuns(runs, w, { ...O, labelPx: () => 120, maxLanes: 1 });
+    expect(tight.items.find((p) => p.run.key === 'b')).toBeUndefined(); // folded into the +N past one lane
+    const [two] = placeRuns([done('a', 50, 60), done('b', 49, 60), done('d', 48.5, 60)], w, { ...O, labelPx: () => 120, maxLanes: 3 });
+    expect(two.items.map((p) => [p.run.key, p.labelled])).toEqual([
+      ['a', true],
+      ['b', true],
+      ['d', true],
+    ]);
+    expect(apart(two.items, O.gapPx)).toBe(true);
+  });
+
+  it("a labelled run's end mark is part of its place: its retry on the lane starts after the cross and its word", () => {
+    // The failed run ends at 310 px, its cross and its word take 40 px more; the retry starts 2 minutes later (330 px).
+    const runs = [done('first', 41, 12 * 60, { failed: true }), done('retry', 27, 13 * 60)];
+    const [row] = placeRuns(runs, w, { ...O, labelPx: () => 60, endPx: (r) => (r.failed ? 40 : 0) });
+    expect(row.items.map((p) => [p.run.key, p.lane, p.right])).toEqual([
+      ['first', 0, 350],
+      ['retry', 1, 460],
+    ]);
+  });
+
+  it("a run that failed just now keeps its end mark, reaching into the future stretch; never past the chart", () => {
+    // Ends 1 minute (10 px) before now (x 600); its cross and word take 60 px past its bar.
+    const [row] = placeRuns([done('late', 3, 120)], w, { ...O, labelPx: () => 50, endPx: () => 60 });
+    expect(row.items[0]).toMatchObject({ labelled: true, right: 650 });
+    const [edge] = placeRuns([done('late', 3, 120)], w, { ...O, labelPx: () => 50, endPx: () => 200 });
+    expect(edge.items[0].labelled).toBe(false);
+  });
+
+  it('two things on a lane keep the gap between them: closer than that, the next one takes another lane', () => {
+    // Bare runs, 14 px of hit area each: b starts 4 px past a's end (under the 6 px gap), c 7 px past it.
+    const [row] = placeRuns([done('a', 40, 60), done('b', 38.2, 60), done('c', 37.9, 60)], w, O);
+    expect(row.items.map((p) => [p.run.key, p.lane])).toEqual([
+      ['a', 0],
+      ['b', 1],
+      ['c', 0],
+    ]);
+  });
+
+  it('every run keeps a bar it can be seen by and a hit area of its own, however short', () => {
+    const [row] = placeRuns([done('ten-seconds', 36, 10)], w, O);
+    const p = row.items[0];
+    expect(p.bar1 - p.bar0).toBeGreaterThanOrEqual(O.minBarPx);
+    expect(p.right - p.left).toBeGreaterThanOrEqual(O.hitPx);
+    // A mark without room for its pill keeps a hit area around its dot.
+    const [marks] = placeRuns([done('m', 20, 0, { row: 'lead', mark: true, end: null })], w, O);
+    expect(marks.items[0]).toMatchObject({ labelled: false, left: 400 - 7, right: 400 + 7 });
+  });
+
+  it('runs too close to draw apart stay several: three back-to-back jobs get three places, never one', () => {
+    const burst = [done('lint', 36, 10), done('types', 36 - 0.25, 30), done('unit', 36 - 50 / 60, 50)];
+    for (const labelPx of [() => 0, () => 70]) {
+      const [row] = placeRuns(burst, w, { ...O, labelPx });
+      expect(row.items).toHaveLength(3);
+      expect(new Set(row.items.map((p) => p.lane)).size).toBe(3);
+      expect(apart(row.items, O.gapPx)).toBe(true);
+    }
+    // Spaced a little wider than a hit area and its gap, they share one lane, a gap between each.
+    const spaced = [done('x', 30, 10), done('y', 28, 10), done('z', 26, 10)];
+    const [row] = placeRuns(spaced, w, O);
+    expect(row.lanes).toBe(1);
+    expect(apart(row.items, O.gapPx)).toBe(true);
+  });
+
+  it("a mark's words only go on the row's first lane; a mark without room there is its dot", () => {
+    // Three hand-outs two minutes (20 px) apart, each pill 120 px: the first is a pill, the others dots
+    // (a 14 px hit area and the 6 px gap: the two dots share the second lane).
+    const marks = [30, 28, 26].map((ago) => done(`m${ago}`, ago, 0, { row: 'lead', mark: true, end: null }));
+    const [row] = placeRuns(marks, w, { ...O, labelPx: () => 120 });
+    expect(row.items.map((p) => [p.run.key, p.labelled, p.lane])).toEqual([
+      ['m30', true, 0],
+      ['m28', false, 1],
+      ['m26', false, 1],
+    ]);
+    expect(apart(row.items, O.gapPx)).toBe(true);
+  });
+
+  it('words take at most the label lanes; the runs past them are bars, still apart', () => {
+    // Eight runs a minute apart (10 px), each named in 100 px: a staircase without the cap.
+    const close = Array.from({ length: 8 }, (_, i) => done(`r${i}`, 40 - i, 20));
+    const [free] = placeRuns(close, w, { ...O, labelPx: () => 100 });
+    expect(free.items.filter((p) => p.labelled)).toHaveLength(8);
+    const [row] = placeRuns(close, w, { ...O, labelPx: () => 100, labelLanes: 3 });
+    expect(row.items.filter((p) => p.labelled).every((p) => p.lane < 3)).toBe(true);
+    expect(row.items.filter((p) => p.labelled).length).toBeLessThan(8);
+    expect(row.items).toHaveLength(8);
+    expect(apart(row.items, O.gapPx)).toBe(true);
+  });
+
+  it("the axis writes a tick's time only clear of the left edge, the now tag and the time before it", () => {
+    const o = { tickPx: 40, nowPx: 600, nowTagPx: 100, gapPx: 4 };
+    // 90 px apart: each may write. 0 reaches past the left edge; 540 comes within 4 px of the tag (546-654), 630 is under it.
+    expect(tickLabels([0, 90, 180, 270, 360, 450, 540, 630, 720], o)).toEqual([false, true, true, true, true, true, false, false, true]);
+    // 38 px apart with 40 px of words: every second one writes, counted from the first.
+    expect(tickLabels([20, 58, 96, 134, 172, 210], { ...o, nowPx: 2000 })).toEqual([true, false, true, false, true, false]);
   });
 });

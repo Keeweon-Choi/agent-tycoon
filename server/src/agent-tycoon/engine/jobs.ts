@@ -20,7 +20,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { type Coded, type Refused, refused } from '../../../../core/src/agent-tycoon/serverText.js';
-import type { OfficeJob, OfficeJobRun } from '../../../../core/src/messages.js';
+import type { JobProgress, OfficeJob, OfficeJobRun } from '../../../../core/src/messages.js';
 import { stateDirectory } from '../configPath.js';
 import { JOB_ID_RE } from '../controlIdentity.js';
 import { digestJobLog, maskJobLog } from '../jobDigest.js';
@@ -31,7 +31,7 @@ import { findOnPath } from '../providers/claudeProvider.js';
 import { windowsCmd } from '../spawnJson.js';
 import type { EngineEvents } from './events.js';
 import { isoLocal } from './events.js';
-import { parseTqdm, readLogTail } from './jobProgress.js';
+import { parseTqdm, parseTqdmBars, readLogTail, tqdmBarKey } from './jobProgress.js';
 import { writeAtomic } from './messenger.js';
 import { appendMissing } from './sessionPath.js';
 
@@ -51,6 +51,20 @@ const CMD_EVENT_MAX = 300;
 const STOP_LINE_MAX = 200;
 /** The one job id shape (controlIdentity.cjs, shared with the CLI). */
 export const ID_RE = JOB_ID_RE;
+
+type LogState = { size: number; mtimeMs: number };
+
+function sameTqdmBar(a: JobProgress, b: JobProgress): boolean {
+  return (
+    a.label === b.label &&
+    a.pct === b.pct &&
+    a.count === b.count &&
+    a.elapsed === b.elapsed &&
+    a.eta === b.eta &&
+    a.rate === b.rate &&
+    a.postfix === b.postfix
+  );
+}
 
 export const jobsDir = (
   home = os.homedir(),
@@ -389,6 +403,13 @@ export class Jobs {
   private poll: ReturnType<typeof setInterval> | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
   private readonly stops = new Map<string, Pick<OfficeJob, 'stopPct' | 'stopLine'>>();
+  /** Latest state of every tqdm bar this daemon has seen, in first-seen order. */
+  private readonly bars = new Map<string, Map<string, JobProgress>>();
+  /** Log state used to avoid reparsing an unchanged 64 KB tail. */
+  private readonly barLogStates = new Map<string, LogState>();
+  /** The last complete office build, and only its running records for the cheap live look. */
+  private officeRows: OfficeJob[] | null = null;
+  private readonly liveRecords = new Map<string, JobRecord>();
   private readonly now: () => number;
   private readonly startTime: (pid: number) => string | null;
   /** Pids this daemon spawned whose exit it has not seen: alive without asking the OS. */
@@ -605,8 +626,13 @@ export class Jobs {
 
   /** The office's job list: the same rows with a progress bar from each running log. */
   officeJobs(): OfficeJob[] {
-    return this.list().map((r) => {
+    const liveRecords = new Map<string, JobRecord>();
+    const rows = this.list().map((r) => {
       const gpu = gpuOf(this.dir, r);
+      const readsBars = !r.ended && gpu.gpu !== 'queued';
+      if (readsBars) liveRecords.set(r.id, r);
+      if (r.ended) this.forgetBars(r.id);
+      const bars = readsBars ? this.barsOf(r) : [];
       return {
         id: r.id,
         pid: r.pid ?? 0,
@@ -621,11 +647,45 @@ export class Jobs {
         stopped: r.stopped === true,
         // Nothing runs while it waits for the GPU: no log, no bar (F-15).
         progress: r.ended || gpu.gpu === 'queued' ? null : this.progressOf(r),
+        ...(bars.length && { bars }),
         ...(r.ended && r.exit !== 0 && r.stopped !== true && this.stopOf(r, r.ended)),
         ...(r.gpu && gpu),
         ...(r.run && { run: r.run }),
       };
     });
+    this.officeRows = rows;
+    this.liveRecords.clear();
+    for (const [id, r] of liveRecords) this.liveRecords.set(id, r);
+    return rows;
+  }
+
+  /** Update only moved running logs from the last full office build, without scanning the jobs folder. */
+  liveJobs(): OfficeJob[] | null {
+    if (!this.officeRows || !this.liveRecords.size) return null;
+    const moved = new Map<string, LogState>();
+    for (const r of this.liveRecords.values()) {
+      try {
+        const stat = fs.statSync(r.log);
+        const state = { size: stat.size, mtimeMs: stat.mtimeMs };
+        const previous = this.barLogStates.get(r.id);
+        if (previous?.size !== state.size || previous.mtimeMs !== state.mtimeMs) moved.set(r.id, state);
+      } catch {
+        // An unreadable log has not moved for the live look; the next full build reconciles it.
+      }
+    }
+    if (!moved.size) return null;
+    const rows = this.officeRows.map((row) => {
+      const r = row.id ? this.liveRecords.get(row.id) : undefined;
+      const state = r && moved.get(r.id);
+      if (!r || !state) return row;
+      const next = { ...row, progress: this.progressOf(r) };
+      const bars = this.barsOf(r, state);
+      if (bars.length) next.bars = bars;
+      else delete next.bars;
+      return next;
+    });
+    this.officeRows = rows;
+    return rows;
   }
 
   /** `agty stop <id|pid>`, the job panel's 멈추기: the job's process groups, SIGTERM. */
@@ -841,6 +901,43 @@ export class Jobs {
         this.now() - Date.parse(startedOf(this.dir, r) ?? r.started),
       )
     );
+  }
+
+  /** Merge changed log-tail bars into their job's in-memory, first-seen map. */
+  private barsOf(r: JobRecord, state?: LogState): JobProgress[] {
+    if (!state) {
+      try {
+        const stat = fs.statSync(r.log);
+        state = { size: stat.size, mtimeMs: stat.mtimeMs };
+      } catch {
+        this.forgetBars(r.id);
+        return [];
+      }
+    }
+    const previous = this.barLogStates.get(r.id);
+    const known = this.bars.get(r.id);
+    if (previous?.size === state.size && previous.mtimeMs === state.mtimeMs)
+      return known ? [...known.values()] : [];
+
+    this.barLogStates.set(r.id, state);
+    const raw = readLogTail(r.log, LOG_READ_MAX);
+    if (!raw) {
+      this.bars.delete(r.id);
+      return [];
+    }
+    const current = known ?? new Map<string, JobProgress>();
+    for (const bar of parseTqdmBars(raw)) {
+      const key = tqdmBarKey(bar.label);
+      const stored = current.get(key);
+      if (!stored || !sameTqdmBar(stored, bar)) current.set(key, { ...bar, at: isoLocal(this.now()) });
+    }
+    if (current.size) this.bars.set(r.id, current);
+    return [...current.values()];
+  }
+
+  private forgetBars(id: string): void {
+    this.bars.delete(id);
+    this.barLogStates.delete(id);
   }
 
   /** Where a failed job stopped: its bar then (a tqdm line in the log, its steps or the last

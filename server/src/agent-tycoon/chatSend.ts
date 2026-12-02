@@ -10,6 +10,7 @@ import type {
   ChatHold,
   ChatSend,
   ChatSendNow,
+  ChatWake,
 } from '../../../core/src/messages.js';
 import { replyRef } from './engine/messenger.js';
 
@@ -65,6 +66,14 @@ export function parseChatHold(msg: Record<string, unknown>): ChatHold | null {
     return null;
   if (typeof on !== 'boolean') return null;
   return { type: 'chatHold', name, id, on };
+}
+
+/** T-210: a well-formed chatWake, or null. */
+export function parseChatWake(msg: Record<string, unknown>): ChatWake | null {
+  const { requestId, name } = msg;
+  if (typeof requestId !== 'string' || !requestId || requestId.length > REQUEST_ID_MAX) return null;
+  if (typeof name !== 'string') return null;
+  return { type: 'chatWake', requestId, name };
 }
 
 /** A chat message's own rules, or null when it may go. */

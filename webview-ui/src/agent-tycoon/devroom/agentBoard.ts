@@ -4,6 +4,7 @@
  * which status group an agent is in (needs-you first, Orca's Agent Dashboard).
  */
 import type { EngineProject, MessengerContact } from '../../../../core/src/messages.js';
+import type { TranslationKey } from '../../i18n/index.js';
 import type { LeadState } from '../messenger/messengerStore.js';
 
 /** The status groups, in the strip's order. */
@@ -33,6 +34,19 @@ export function bucketOf(state: LeadState, quietMs: number, doneMs: number): Buc
   return state !== 'off' && quietMs < doneMs ? 'done' : 'idle';
 }
 
+/** The word an agent's own card wears: off is off (the word its rows use), not the group it is filed under. */
+export const stateWordKey = (state: LeadState, bucket: Bucket): TranslationKey =>
+  state === 'off' ? 'messenger.state.off' : (`devroom.board.bucket.${bucket}` as TranslationKey);
+
+/**
+ * Since when an agent is in its state, for the time shown beside it. A recorded time wins: a resting agent
+ * since its last transcript item (`lastAt`). Else a state this page watched begin (the agent was seen in
+ * another state first) counts from that moment (`watchedAt`); a state already so at the page's first sight
+ * has no time (null): a page load says nothing about how long it has lasted.
+ */
+export const stateSince = (state: LeadState, lastAt: number | undefined, watchedAt: number | null): number | null =>
+  state === 'resting' && lastAt !== undefined ? lastAt : watchedAt;
+
 /** The project's agents in the engine: its Lead, then its Workers and Reviewers. */
 export const projectAgents = (project: string, engine: readonly EngineProject[]): EngineProject[] => [
   ...engine.filter((p) => !p.role && p.name === project),
@@ -41,11 +55,18 @@ export const projectAgents = (project: string, engine: readonly EngineProject[])
 
 // ── How long an agent has been in its group ─────────────────
 
-const since = new Map<number, { key: string; at: number }>();
-/** Since when agent `id` is in `key` (a new key starts the clock again). */
-export function inStateSince(id: number, key: string, now: number): number {
+const since = new Map<number, { key: string; at: number; watched: boolean }>();
+/**
+ * Since when agent `id` is in `key` (a new key starts the clock again), and whether this page watched it
+ * begin: false for the first sight of the agent, true once a change from another key was seen.
+ */
+export function inStateSince(id: number, key: string, now: number): { at: number; watched: boolean } {
   const prev = since.get(id);
-  if (prev?.key === key) return prev.at;
-  since.set(id, { key, at: now });
-  return now;
+  if (prev?.key === key) return prev;
+  const next = { key, at: now, watched: prev !== undefined };
+  since.set(id, next);
+  return next;
 }
+
+/** Forget what this page has seen (a reload does it by starting a new module; tests call it). */
+export const resetStateSeen = (): void => since.clear();

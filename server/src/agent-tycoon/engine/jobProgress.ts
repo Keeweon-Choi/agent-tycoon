@@ -6,6 +6,12 @@ import * as fs from 'fs';
 import type { JobProgress } from '../../../../core/src/messages.js';
 
 const LOG_TAIL_BYTES = 8 * 1024;
+const ANSI_ESCAPE_PATTERN = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const TQDM_MARKER = '%|';
+export const TQDM_SEGMENT_MAX = 2_000;
+// `[^|]*` can backtrack quadratically on long pipe-free text (64 KB measured at 423 ms); tqdm lines are a few hundred characters.
+const TQDM_PATTERN =
+  /(?:^|\s)(?:([^|]*?):\s*)?(\d{1,3})%\|[^|]*\|\s*(\d+(?:\.\d+)?[kMG]?\/\d+(?:\.\d+)?[kMG]?)\s*\[([^<\]]*)<([^,\]]*)(?:,\s*([^,\]]*))?(?:,\s*([^\]]*))?\]/;
 
 /**
  * Last 8 KB of a log file, or '' when unreadable. A read that did not begin at offset 0 starts inside a
@@ -36,19 +42,39 @@ export function readLogTail(file: string, bytes = LOG_TAIL_BYTES): string {
  */
 export function parseTqdm(logTail: string): JobProgress | null {
   const seg = logTail
+    .replace(ANSI_ESCAPE_PATTERN, '')
     .split(/[\r\n]/)
     .reverse()
     .find((s) => s.trim());
-  if (!seg) return null;
-  const m =
-    /(?:^|\s)(?:([^|]*?):\s*)?(\d{1,3})%\|[^|]*\|\s*\d+(?:\.\d+)?[kMG]?\/\d+(?:\.\d+)?[kMG]?\s*\[[^<\]]*<([^,\]]*)(?:,\s*([^\]]*))?\]/.exec(
-      seg,
-    );
+  return seg ? parseTqdmSegment(seg) : null;
+}
+
+/** Every tqdm bar seen in a log tail, retaining first-seen bar order. */
+export function parseTqdmBars(logTail: string): JobProgress[] {
+  const bars = new Map<string, JobProgress>();
+  for (const segment of logTail.replace(ANSI_ESCAPE_PATTERN, '').split(/[\r\n]/)) {
+    const progress = parseTqdmSegment(segment);
+    if (progress) bars.set(tqdmBarKey(progress.label), progress);
+  }
+  return [...bars.values()];
+}
+
+function parseTqdmSegment(segment: string): JobProgress | null {
+  if (!segment.includes(TQDM_MARKER) || segment.length > TQDM_SEGMENT_MAX) return null;
+  const m = TQDM_PATTERN.exec(segment);
   if (!m) return null;
   return {
     label: m[1]?.trim() || null,
     pct: Number(m[2]),
-    rate: m[4]?.trim() || null,
-    eta: m[3]?.trim() || null,
+    count: m[3] || null,
+    elapsed: m[4]?.trim() || null,
+    eta: m[5]?.trim() || null,
+    rate: m[6]?.trim() || null,
+    postfix: m[7]?.trim() || null,
   };
+}
+
+/** The stable identity of a bar whose generated label may include a counter. */
+export function tqdmBarKey(label: string | null | undefined): string {
+  return (label ?? '').replace(/\d+/g, '#').trim();
 }

@@ -135,6 +135,10 @@ const runStatus = (r: ObservedRun): BoardTaskStatus =>
         ? 'todo'
         : 'done';
 
+/** An unlinked run that failed: its card sits in the finished column, but it is not done. */
+export const isFailedRun = (item: Pick<BoardItem, 'source' | 'runs'>): boolean =>
+  item.source === 'observed' && item.runs[0]?.state === 'failed';
+
 /** The latest record that made the task `doing`, else when it was written (it came in as `doing`). */
 export function doingSince(task: BoardTask): string | null {
   for (let i = task.history.length - 1; i >= 0; i--)
@@ -435,6 +439,9 @@ export function goalProgress(items: BoardItem[], filter: BoardFilter = NO_FILTER
       ),
   };
 }
+
+/** Whether any issue in view is filed under a goal: with none, the goal block says nothing true (0/0 over empty bars). */
+export const usesGoals = (progress: GoalProgress): boolean => progress.overall.total > 0;
 
 /** Select a summary row, or clear that goal when its selected row is clicked again. */
 export function toggleGoalFilter(filter: BoardFilter, goal: Goal): BoardFilter {

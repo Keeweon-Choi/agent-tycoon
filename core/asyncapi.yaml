@@ -192,6 +192,7 @@ components:
         - $ref: '#/components/schemas/WorkContent'
         - $ref: '#/components/schemas/ChatSendResult'
         - $ref: '#/components/schemas/ChatPendingResult'
+        - $ref: '#/components/schemas/ChatWakeResult'
         - $ref: '#/components/schemas/PermissionAnswerResult'
         - $ref: '#/components/schemas/SlashCommandsList'
         - $ref: '#/components/schemas/SideAnswer'
@@ -309,6 +310,7 @@ components:
         - $ref: '#/components/schemas/ChatCancel'
         - $ref: '#/components/schemas/ChatEdit'
         - $ref: '#/components/schemas/ChatHold'
+        - $ref: '#/components/schemas/ChatWake'
         - $ref: '#/components/schemas/PermissionAnswer'
         - $ref: '#/components/schemas/GroupView'
         - $ref: '#/components/schemas/GroupThread'
@@ -4120,6 +4122,14 @@ components:
           oneOf:
             - $ref: '#/components/schemas/JobProgress'
             - type: 'null'
+        bars:
+          description: |
+            A running engine job's tqdm bars: every bar its log has shown since the daemon began to read it, in
+            the order they first appeared, each at its last state with the time it last changed (`at`). Absent
+            when the log has shown none, and on a job that ended or still waits for the GPU.
+          type: array
+          items:
+            $ref: '#/components/schemas/JobProgress'
         gpu:
           description: A GPU job's reservation (T-0021, HIF §3); absent or null for others.
           oneOf:
@@ -4176,10 +4186,22 @@ components:
           type: [string, 'null']
         pct:
           type: number
+        count:
+          description: A tqdm bar's count exactly as it printed it (`1480/4000`, `1.20k/5.00k`).
+          type: [string, 'null']
+        elapsed:
+          description: A tqdm bar's elapsed time as printed (`12:31`).
+          type: [string, 'null']
         rate:
           type: [string, 'null']
         eta:
           type: [string, 'null']
+        postfix:
+          description: What a tqdm bar printed after its rate (`loss=0.412, v_num=3`).
+          type: [string, 'null']
+        at:
+          description: When the daemon last saw this bar change (ISO 8601). Only on the entries of a job's `bars`.
+          type: string
         indeterminate:
           type: boolean
 
@@ -5906,6 +5928,27 @@ components:
         on:
           type: boolean
 
+    ChatWake:
+      description: |
+        T-210 깨우기: resume engine project `name`'s conversation that Claude retired
+        for idleness (`EngineProject.idleRetired`), exactly as a message to it would
+        (the engine's wake), and type nothing into it. Refused, without starting
+        anything, unless a `chatSend` to `name` would be taken (--allow-chat, a
+        privileged client, an engine project that takes direct messages), and
+        unless it is resting: one that is awake or that a person turned off is
+        left as it is. Needs no step-up, as a message does not. Answered with
+        `chatWakeResult` to the sender only.
+      type: object
+      additionalProperties: false
+      required: [type, requestId, name]
+      properties:
+        type:
+          const: chatWake
+        requestId:
+          type: string
+        name:
+          type: string
+
     SlashCommands:
       description: Request the safe slash-command catalogue for an open engine conversation.
       type: object
@@ -6133,6 +6176,30 @@ components:
             MSG-HOLD2 - refused because the message no longer waits (it went
             in, or is going in now): an edit becomes a follow-up correction.
           type: boolean
+
+    ChatWakeResult:
+      description: |
+        Answer to one `chatWake`, sent only to its requester. `ok`: the conversation
+        was resumed. `error` is the daemon's refusal or failure (Korean, `errorCode`
+        `wake_awake`, `wake_off`, `wake_failed`, or one a `chatSend` would get).
+      type: object
+      additionalProperties: false
+      required: [type, requestId, name, ok]
+      properties:
+        type:
+          const: chatWakeResult
+        requestId:
+          type: string
+        name:
+          type: string
+        ok:
+          type: boolean
+        error:
+          type: string
+        errorCode:
+          type: string
+        errorParams:
+          $ref: '#/components/schemas/ErrorParams'
 
     ErrorParams:
       description: Values for the {holes} of an `errorCode` text (core/src/agent-tycoon/serverText.ts).
@@ -6666,6 +6733,11 @@ components:
           type: boolean
         downNote:
           type: string
+        idleRetired:
+          description: |
+            T-210: Claude retired its session for idleness and it rests until a message
+            (or `chatWake`) resumes it; absent otherwise (on, turned off, or left down).
+          type: boolean
         provider:
           description: D5 — the agent's provider when it is not Claude (`codex`, or an id this build lacks).
           type: string

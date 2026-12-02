@@ -5,12 +5,8 @@ import { setLanguage } from '../../i18n/index.js';
 import {
   codexKind,
   codexStatus,
-  foldText,
   gpuBadge,
   jobStatus,
-  MAX_JOB_CARDS,
-  planJobs,
-  progressText,
   spanText,
   timesText,
   workCounts,
@@ -33,25 +29,9 @@ const job = (over: Partial<OfficeJob>): OfficeJob => ({
 });
 
 describe('progress for every running job', () => {
-  it('a tqdm log: percent, speed, remaining time', () => {
-    const j = job({ progress: { pct: 45, rate: '5.4it/s', eta: '01:41' } });
-    expect(progressText(j)).toBe('45% · 5.4it/s · \ub0a8\uc740 \uc2dc\uac04 01:41');
-  });
-  it('the first run has an indeterminate bar with elapsed time', () => {
+  it('the first run (an indeterminate bar) still reads as running', () => {
     const j = job({ progress: { label: '\uccab \uc2e4\ud589', pct: 0, indeterminate: true } });
-    expect(progressText(j, NOW)).toBe('\uccab \uc2e4\ud589 · 12\ubd84\uc9f8');
     expect(jobStatus(j, NOW)).toEqual({ kind: 'running', text: '\uc2e4\ud589 \uc911 · 12\ubd84\uc9f8' });
-  });
-  it('prior-run and known-step bars use explanatory labels', () => {
-    expect(
-      progressText(job({ progress: { label: '\uc9c0\ub09c\ubc88 4\ubd84 · \uc57d 2\ubd84 \ub0a8\uc74c', pct: 50 } }), NOW),
-    ).toBe('\uc9c0\ub09c\ubc88 4\ubd84 · \uc57d 2\ubd84 \ub0a8\uc74c');
-    expect(progressText(job({ progress: { label: '2/6\ub2e8\uacc4', pct: 33 } }), NOW)).toBe(
-      '2/6\ub2e8\uacc4 · 33%',
-    );
-  });
-  it('an ended job shows no progress even if one was left on it', () => {
-    expect(progressText(job({ ended: ago(1), exit: 0, progress: { pct: 99 } }))).toBeNull();
   });
 });
 
@@ -84,48 +64,6 @@ describe('tense', () => {
   });
 });
 
-describe('order, folding and the cap', () => {
-  const ended = (pid: number, minAgo: number, exit: number, project = 'pearl') =>
-    job({ pid, project, started: ago(minAgo + 5), ended: ago(minAgo), exit });
-
-  it('running first, newest first; recent ended after, newest first', () => {
-    const plan = planJobs(
-      [
-        ended(1, 10, 0),
-        job({ pid: 2, started: ago(30) }),
-        ended(3, 5, 0),
-        job({ pid: 4, started: ago(2) }),
-      ],
-      NOW,
-    );
-    expect(plan.cards.map((j) => j.pid)).toEqual([4, 2, 3, 1]);
-  });
-
-  it('ended jobs older than an hour fold per project, counting failures', () => {
-    const jobs = [
-      ...Array.from({ length: 21 }, (_, i) => ended(100 + i, 120 + i, 0)),
-      ended(200, 200, 1),
-      ended(201, 300, 2),
-      ended(300, 90, 0, 'atlas'),
-      ended(400, 30, 0),
-    ];
-    const plan = planJobs(jobs, NOW);
-    expect(plan.cards.map((j) => j.pid)).toEqual([400]);
-    expect(plan.folds.map(foldText)).toEqual([
-      'atlas \ub05d\ub09c \uc791\uc5c5 1\uac1c',
-      'pearl \ub05d\ub09c \uc791\uc5c5 23\uac1c · \uc2e4\ud328 2',
-    ]);
-  });
-
-  it('caps the cards at 20 and says \uc678 N', () => {
-    const jobs = Array.from({ length: 25 }, (_, i) => job({ pid: i + 1, started: ago(i + 1) }));
-    const plan = planJobs(jobs, NOW);
-    expect(plan.cards).toHaveLength(MAX_JOB_CARDS);
-    expect(plan.more).toBe(5);
-    expect(plan.cards[0].pid).toBe(1);
-  });
-});
-
 describe('GPU jobs (T-0021)', () => {
   it('say leased while running, nothing once ended or without --gpu; a queued one is a status, not a badge', () => {
     expect(gpuBadge(job({ gpu: 'queued', gpuId: null }))).toBeNull();
@@ -140,8 +78,6 @@ describe('waiting is not running (U-03)', () => {
   it('a job waiting in the GPU queue reads GPU \ub300\uae30 since it was created, never \uc9c4\ud589 \uc911 or \uc2e4\ud589 \uc911', () => {
     const j = job({ gpu: 'queued', created: ago(10), started: null, progress: { pct: 40 } });
     expect(jobStatus(j, NOW)).toEqual({ kind: 'gpuWait', text: 'GPU \ub300\uae30 · 10\ubd84\uc9f8' });
-    // Nothing runs, so no bar or percent even if a stale one is attached.
-    expect(progressText(j, NOW)).toBeNull();
   });
   it('once leased it runs, counted from its real start and not from its creation', () => {
     const j = job({ gpu: 'leased', gpuId: 'gpu0', created: ago(10), started: ago(2) });

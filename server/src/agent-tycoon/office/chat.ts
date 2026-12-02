@@ -11,6 +11,8 @@ import type {
   ChatSend,
   ChatSendNow,
   ChatSendResult,
+  ChatWake,
+  ChatWakeResult,
   OfficeSnapshot,
   SideAnswer,
   SideAsk,
@@ -24,6 +26,7 @@ import {
   parseChatHold,
   parseChatSend,
   parseChatSendNow,
+  parseChatWake,
   sendTextRefusal,
 } from '../chatSend.js';
 import type { Conversations, Lead } from '../conversations.js';
@@ -59,6 +62,9 @@ export class OfficeChat {
   /** T-115: the side question in flight (one per daemon) and who asked it, to stop it when its drawer or socket closes. */
   private side: { send: WsSend; requestId: string; stop: AbortController } | null = null;
 
+  /** T-210: the wake running per project name (a second tap meanwhile shares it). */
+  private readonly waking = new Map<string, Promise<boolean>>();
+
   constructor(private readonly deps: ChatDeps) {}
 
   onClientMessage(msg: Record<string, unknown>, ctx: ClientMessageContext): boolean {
@@ -80,6 +86,16 @@ export class OfficeChat {
         void this.chatPending(req, privileged, deviceLabel(userAgent)).then(
           (result) => send({ ...result }),
           (err: unknown) => console.warn(`[agty] pending message: ${String(err)}`),
+        );
+      return true;
+    }
+    if (msg.type === 'chatWake') {
+      const req = parseChatWake(msg);
+      if (!req) console.warn('[agty] malformed chatWake dropped');
+      else
+        void this.chatWake(req, privileged, deviceLabel(userAgent)).then(
+          (result) => send({ ...result }),
+          (err: unknown) => console.warn(`[agty] wake: ${String(err)}`),
         );
       return true;
     }
@@ -386,6 +402,50 @@ export class OfficeChat {
           ...(r.screen && { screen: r.screen }),
         })
       : reply({ ok: false, ...pickRefusal(r) });
+  }
+
+  /**
+   * T-210 깨우기: what a message to a conversation Claude retired for idleness does before it is
+   * typed (Messenger.send -> Engine.wake), without the message. Whoever may send to `name` may
+   * wake it (chatSend's rules and the engine's own refusal), nobody else; one that is awake or
+   * that a person turned off is left alone. No step-up, as a message needs none. Never rejects.
+   * A tap while that name's wake is still running (another device) shares its result: Engine.wake
+   * itself answers false for a name it is already starting.
+   */
+  private async chatWake(req: ChatWake, privileged: boolean, device: string): Promise<ChatWakeResult> {
+    const engine = this.deps.messenger ? this.deps.engine : null;
+    const agent = engine?.roster().find((a) => a.name === req.name);
+    const source = `messenger:${device}`;
+    const access = !this.deps.opts.chat
+      ? refused('chat_off')
+      : !privileged
+        ? refused('no_permission')
+        : !engine || !agent
+          ? refused('not_engine_project')
+          : engine.refuses(req.name, { from: null, source });
+    const running = access ? undefined : this.waking.get(req.name);
+    const refusal =
+      access ??
+      (running || !agent ? null : agent.live ? refused('wake_awake') : !agent.wantRunning ? refused('wake_off') : null);
+    const what = `wake ${JSON.stringify(req.name).slice(0, 66)} gui:${device}`;
+    if (refusal || !engine) {
+      console.log(`[agty engine] ${what}: refused (${refusal?.error})`);
+      return { type: 'chatWakeResult', requestId: req.requestId, name: req.name, ok: false, ...pickRefusal(refusal ?? { error: '' }) };
+    }
+    let wake = running;
+    if (!wake) {
+      wake = engine.wake(req.name).finally(() => this.waking.delete(req.name));
+      this.waking.set(req.name, wake);
+    }
+    const ok = await wake;
+    console.log(`[agty engine] ${what}: ${ok ? 'woke' : 'failed'}`);
+    return {
+      type: 'chatWakeResult',
+      requestId: req.requestId,
+      name: req.name,
+      ok,
+      ...(!ok && refused('wake_failed')),
+    };
   }
 
   /** Change or remove a boss message that has not reached the Typist yet. */

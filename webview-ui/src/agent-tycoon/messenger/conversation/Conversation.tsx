@@ -68,6 +68,7 @@ import {
   sessionClock,
   StateDot,
   useRow,
+  WakeButton,
 } from '../parts.js';
 import { Pending } from '../Pending.js';
 import { PermissionCard, QuestionCard, QuestRecordLine } from '../PermissionCard.js';
@@ -566,6 +567,7 @@ export function Conversation({
             </span>
             <span className="msg-head-state flex items-center gap-8 min-w-0 overflow-hidden text-2xs text-text-muted">
               <StateDot agentId={agentId} statusFor={statusFor} withLabel />
+              {canSend && !store.officeReadOnly && !noDirectChat && <WakeButton name={name} />}
               {orch && (
                 <span className="truncate" title={orch.dir}>
                   <span aria-hidden="true" className="text-devroom-card-line">

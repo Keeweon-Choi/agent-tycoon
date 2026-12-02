@@ -70,6 +70,11 @@ export interface SeededAgent {
   room?: string;
   /** Started with the daemon (default true); false is a stopped project. */
   running?: boolean;
+  /** The Claude session it resumes (its transcript can be seeded under `<home>/.claude/projects/`). */
+  sessionId?: string;
+  /** T-210: Claude retired its session for idleness (the engine's own mark, as a daemon that stopped it
+   *  leaves it): with `running` it rests until a message or 깨우기 resumes `sessionId`. */
+  idleRetired?: boolean;
 }
 
 export interface LaunchStandaloneOptions {
@@ -85,6 +90,8 @@ export interface LaunchStandaloneOptions {
   cliArgs?: string[];
   /** Extra daemon environment (AGTY_TEST_REMOTE, AGTY_TEST_RESTART, ...). */
   env?: Record<string, string>;
+  /** Writes the daemon's own stored files into the temp HOME before it starts (a history to show). */
+  seed?: (home: string) => void;
 }
 
 /** The phone shell: `test.use({ ...PHONE, standaloneOptions: { ... } })`. */
@@ -184,11 +191,14 @@ export async function launchStandalone(
           room: a.room ?? '개발실',
           wantRunning: a.running ?? true,
           provider: CLAUDE_PTY_PROVIDER,
+          ...(a.sessionId && { sessionId: a.sessionId }),
+          ...(a.idleRetired && { idleRetired: true }),
         };
       }),
     );
   }
   for (const scenario of options.scenarios ?? []) await arrangeNextClaudeInvocation(home, scenario);
+  options.seed?.(home);
 
   const args = ['--engine', 'on', '--allow-actions', '--allow-chat', ...(options.cliArgs ?? [])];
   /** Every start of the daemon (a restart test reads both logs). */

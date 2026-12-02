@@ -154,6 +154,10 @@ export const BOOT_STEPS = [
   { id: 'warm', weight: 4 },
   { id: 'frame', weight: 1 },
 ] as const;
+/** T-210: a 깨우기 tap keeps its button on 깨우는 중… at most this long when the engine's state never
+ *  says the conversation came up (the engine waits up to 30 s for the session to appear, after the
+ *  ones queued before it); then the button is back. */
+export const WAKE_WAIT_MAX_MS = 90_000;
 /** BOOT-LOAD: a step still waiting this long after the start is skipped (it carries on behind the
  *  lobby, as before); the daemon's steps are never skipped. */
 export const BOOT_GIVE_UP_MS = 15_000;
@@ -1910,8 +1914,6 @@ export const GAME_MINI_SEGMENTS = 8;
 /** The job runner: world px x this, and its walk (8 fps), only while the card is on screen. */
 export const GAME_RUN_FIGURE_ZOOM = 2;
 export const GAME_RUN_WALK_MS = 125;
-/** The job track's cells. */
-export const GAME_RUN_SEGMENTS = 30;
 /** A usage window with this much left or less is amber, 0 left is dimmed (07). */
 export const GAME_USAGE_WARN_LEFT = 10;
 /** FEAT-HUD-CONTROL-CENTER: a usage window's bar (HP cells in 픽셀 감성, one smooth bar in 모던). */
@@ -1979,10 +1981,18 @@ export const TIMELINE_FUTURE_MS = 10 * 60_000;
 /** The axis' ticks on 1시간 and on 오늘. */
 export const TIMELINE_HOUR_TICK_MS = 10 * 60_000;
 export const TIMELINE_DAY_TICK_MS = 2 * 60 * 60_000;
-/** The share of the chart a run holds on its lane at least (room for its label). */
-export const TIMELINE_MIN_SPAN = 0.2;
-/** A run shorter than this share of the chart carries no label at that zoom (and reserves no room for one). */
-export const TIMELINE_LABEL_MIN_SPAN = 0.01;
+/** T-204: a row's words go on at most this many of its lanes (a mark's on the first only); past them, bars and dots. */
+export const TIMELINE_LABEL_LANES = 3;
+/** T-204: a run's least drawn bar, however short (px). */
+export const TIMELINE_MIN_BAR_PX = 6;
+/** T-204: the least clickable width of a run drawn without its label (px). */
+export const TIMELINE_HIT_PX = 14;
+/** T-204: kept free between two things on one lane, so a burst reads as several runs (px). */
+export const TIMELINE_LANE_GAP_PX = 6;
+/** T-204: a mark's pill begins this far before its time, its dot on the time (the pill's left padding and half its dot). */
+export const TIMELINE_PIN_INSET_PX = 14;
+/** T-204: kept free between two of the axis' times, and around the now tag (px). */
+export const TIMELINE_TICK_GAP_PX = 8;
 /** At most this many lanes a row; the runs past it fold into one "+N" that opens the 실행 tab. */
 export const TIMELINE_MAX_LANES = 6;
 /** A chart wider than its panel opens with the now line this far across the view. */
@@ -2002,8 +2012,27 @@ export const TIMELINE_LABEL_PX = 26;
 export const TIMELINE_BAR_PX = 12;
 export const TIMELINE_ROW_PAD_PX = 12;
 export const TIMELINE_ROW_MIN_PX = 84;
+/** T-204: the picked run's card takes this share of the chart (at least its CSS least width), its pointer this far across it. */
+export const TIMELINE_CARD_SHARE = 0.55;
+export const TIMELINE_CARD_POINT_AT = 0.45;
+/** T-204: a return's words sit this far under its arrow (clear of the end marks of the bars on that lane). */
+export const TIMELINE_LINK_TEXT_DY = TIMELINE_BAR_PX + 8;
 /** Room kept under the rows for the picked run's card. */
 export const TIMELINE_CARD_ROOM_PX = 190;
+
+// ── T-207: the 현황판's 실행 tab, second version (panels/RunsPanel.tsx) ──
+/** A tqdm bar that has not changed for this long is drawn quiet (a tqdm refresh is well under a second). */
+export const RUNS_BAR_STALE_MS = 15_000;
+/** 오늘 끝남 shows this many rows; the rest is behind 더 보기. */
+export const RUNS_ENDED_SHOWN = 3;
+/** The detail's clock (elapsed time, a bar going quiet) between two job lists. */
+export const RUNS_TICK_MS = 1_000;
+/** The list's clock (its rows show whole minutes). */
+export const RUNS_LIST_TICK_MS = 30_000;
+/** The log box shows this many of the log's last lines (the rest scrolls). */
+export const RUNS_LOG_LINES = 400;
+/** A job created this long before it started waited (a GPU queue): only then the detail shows 생성 · 시작. */
+export const RUNS_WAITED_MS = 60_000;
 
 // ── Messenger overall search (ChatSearchAll) ───────────────
 /** The list's find field searches the conversations' text from this many characters on, */

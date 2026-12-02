@@ -3,6 +3,10 @@
    colours from the app's variables only. The chart's vertical metrics are px from constants.ts
    (TIMELINE_*), shared with the connectors drawn over it. */
 .tl-root {
+  /* One text rendering for the whole tab: its labels sit in buttons, which the browser renders with
+     text-rendering: auto (the page's is geometricPrecision), and the layout measures words outside them;
+     measured with the other one, a label comes out a few px short and gets cut. */
+  text-rendering: auto;
   --tl-head-w: calc(190px * var(--ui-scale));
   --tl-chart-min: calc(640px * var(--ui-scale));
   --tl-owner: var(--color-status-permission);
@@ -257,14 +261,6 @@
 .tl-row > * {
   pointer-events: auto;
 }
-.tl-empty {
-  position: relative;
-  z-index: 3;
-  padding: calc(28px * var(--ui-scale)) calc(12px * var(--ui-scale));
-  text-align: center;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-}
 
 /* ── Connectors: thin, few; a return from 검토 dashed red ── */
 .tl-links {
@@ -297,7 +293,8 @@
   font-size: var(--text-xs);
 }
 
-/* ── A run: its label over its bar; it holds at least TIMELINE_MIN_SPAN of the chart, the bar fills its share ── */
+/* ── A run: its label over its bar. timeline.ts places it in px: the button holds its bar, end mark and
+   label (--tl-off: where the bar starts, --tl-bar: its width, --tl-lab: where the label starts) ── */
 .tl-run {
   position: absolute;
   display: flex;
@@ -312,6 +309,7 @@
   display: flex;
   align-items: center;
   gap: calc(6px * var(--ui-scale));
+  margin-left: var(--tl-lab, 0px);
   min-width: 0;
   height: calc(20px * var(--ui-scale));
   font-size: var(--text-sm);
@@ -326,6 +324,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+  /* Only a very long stored label is cut, well past a stub; the layout measures it at this width. */
+  max-width: calc(280px * var(--ui-scale));
 }
 .tl-chip {
   flex: 0 0 auto;
@@ -337,7 +337,7 @@
   font-weight: var(--ui-weight-strong);
 }
 .tl-track {
-  padding-left: calc(100% * var(--tl-off));
+  padding-left: var(--tl-off, 0px);
   display: flex;
   align-items: center;
   gap: calc(4px * var(--ui-scale));
@@ -347,9 +347,7 @@
   display: block;
   flex: none;
   height: 100%;
-  /* Its share of the run's room (the track's padding is not part of the percentage base). */
-  width: calc(100% * var(--tl-fill) / (1 - var(--tl-off)));
-  min-width: calc(6px * var(--ui-scale));
+  width: var(--tl-bar, 0px);
   border-radius: var(--ui-r-pill);
   background: var(--tl-done);
   box-shadow: inset 0 0 0 1px var(--tl-line);
@@ -370,6 +368,10 @@
 }
 .tl-run[data-state='failed'] .tl-bar {
   box-shadow: inset 0 0 0 1px var(--tl-bad);
+}
+/* A failed run too close to its neighbours for its cross and word: its bar says it. */
+.tl-run[data-bare][data-state='failed'] .tl-bar {
+  background: var(--tl-bad);
 }
 .tl-cap {
   flex: none;
@@ -430,7 +432,7 @@
 /* A mark (the boss's messages, a Lead's spawns or hand-outs): a pill whose dot sits on its time. */
 .tl-pin {
   position: absolute;
-  transform: translate(calc(-14px * var(--ui-scale)), -50%);
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--ui-scale));
@@ -450,11 +452,15 @@
 }
 .tl-pin[data-leftward] {
   flex-direction: row-reverse;
-  transform: translate(calc(14px * var(--ui-scale)), -50%);
   padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)) calc(3px * var(--ui-scale)) calc(12px * var(--ui-scale));
 }
-.tl-run[data-leftward] .tl-label {
-  justify-content: flex-end;
+/* Without room for its words: the dot alone, on its time. */
+.tl-pin[data-bare] {
+  justify-content: center;
+  padding: 0;
+  height: calc(18px * var(--ui-scale));
+  border-color: transparent;
+  background: none;
 }
 .tl-pin-dot {
   flex: none;
@@ -472,11 +478,12 @@
   position: absolute;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: calc(6px * var(--ui-scale));
   cursor: pointer;
 }
 .tl-wait-label {
+  margin-left: var(--tl-lab, 0px);
   color: var(--color-devroom-conf);
   font-size: var(--text-sm);
   white-space: nowrap;
@@ -484,7 +491,8 @@
 }
 .tl-wait-line {
   position: relative;
-  align-self: stretch;
+  margin-left: var(--tl-off, 0px);
+  width: var(--tl-bar, 0px);
   height: calc(12px * var(--ui-scale));
   background: linear-gradient(var(--tl-owner), var(--tl-owner)) center / 100% calc(2px * var(--ui-scale)) no-repeat;
   -webkit-mask: repeating-linear-gradient(90deg, var(--color-bg) 0 calc(7px * var(--ui-scale)), transparent calc(7px * var(--ui-scale)) calc(12px * var(--ui-scale)));
@@ -495,7 +503,6 @@
 .tl-card {
   position: absolute;
   z-index: 6;
-  width: 55%;
   min-width: calc(340px * var(--ui-scale));
   padding: calc(12px * var(--ui-scale)) calc(16px * var(--ui-scale));
   display: flex;
@@ -703,8 +710,36 @@
   .tl-hint {
     margin-left: 0;
   }
-  /* The wait's words start at its line and run right, over the future: its left is under the row heads. */
-  .tl-wait {
-    align-items: flex-start;
+}
+
+/* T-204: the hidden copies the layout measures (TimelinePanel's Measure): the same classes, laid out flat. */
+.tl-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  visibility: hidden;
+  pointer-events: none;
+}
+.tl-measure > * {
+  position: static;
+  transform: none;
+  width: max-content;
+}
+.tl-card-min {
+  display: block;
+  width: calc(340px * var(--ui-scale));
+}
+
+/* A narrow desktop window: the to-do column narrows before the chart would fall under its least width
+   (and scroll sideways under the row heads); narrower still, it goes under the chart. */
+@container (min-width: 1001px) and (max-width: 1240px) {
+  .tl-cols {
+    --tl-chart-min: calc(440px * var(--ui-scale));
+  }
+  .tl-todo {
+    flex-basis: calc(300px * var(--ui-scale));
   }
 }

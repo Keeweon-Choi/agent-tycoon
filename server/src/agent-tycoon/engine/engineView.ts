@@ -147,7 +147,7 @@ export function engineState(ctx: StateCtx): EngineState {
         ...(cannot
           ? { downNote: cannot }
           : !h && wantRunning && idleRetired
-            ? { downNote: koText('down_idle') }
+            ? { downNote: koText('down_idle'), idleRetired: true }
             : gave !== undefined && { downNote: koText('down_gave_up', { why: gave }) }),
       };
     }),

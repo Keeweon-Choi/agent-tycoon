@@ -1033,6 +1033,51 @@ describe('office with the built-in engine', () => {
     );
   });
 
+  it('publishes an unchanged running job list only once across three live ticks', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const { home, office, messages } = await engineOffice();
+    messages.length = 0;
+    const started = office.jobs!.run({
+      cmd: 'sleep 60',
+      cwd: home,
+      project: 'alpha',
+      tty: false,
+      source: 'test',
+    });
+    if (!started.ok) throw new Error(started.error);
+    const viewer = vi.fn();
+    office.onClientOpened(viewer);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(messages.filter((message) => message.type === 'officeJobs')).toHaveLength(1);
+    office.onClientClosed(viewer);
+    office.jobs!.stop(started.id, 'test');
+    vi.useRealTimers();
+  });
+
+  it('publishes moved tqdm bars on the live tick', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const { home, office, messages } = await engineOffice();
+    messages.length = 0;
+    const started = office.jobs!.run({
+      cmd: 'sleep 60',
+      cwd: home,
+      project: 'alpha',
+      tty: false,
+      source: 'test',
+    });
+    if (!started.ok) throw new Error(started.error);
+    office.onClientOpened(vi.fn());
+    await vi.advanceTimersByTimeAsync(1_000);
+    fs.appendFileSync(started.log, 'train:  24%|██▍       | 24/100 [00:02<00:06, 12.00it/s]\n');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const jobMessages = messages.filter((message) => message.type === 'officeJobs');
+    expect(jobMessages).toHaveLength(2);
+    expect(jobMessages[1]).toMatchObject({ jobs: [{ bars: [{ label: 'train', pct: 24 }] }] });
+    office.onClientClosed(vi.fn());
+    office.jobs!.stop(started.id, 'test');
+    vi.useRealTimers();
+  });
+
   it('T-109: agty job --notify through the office socket tells the calling agent once, as a waking notice; the owner terminal is refused', async () => {
     const { home, office } = await engineOffice();
     const work = path.join(home, 'w', 'alpha');

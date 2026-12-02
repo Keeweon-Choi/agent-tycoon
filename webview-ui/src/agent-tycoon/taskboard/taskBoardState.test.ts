@@ -13,6 +13,7 @@ import {
   filterItems,
   goalProgress,
   groupItems,
+  isFailedRun,
   nestItems,
   newlyDone,
   NO_FILTER,
@@ -24,6 +25,7 @@ import {
   toggleGoalFilter,
   trackedColumn,
   trackedCount,
+  usesGoals,
   withMoves,
 } from './taskBoardState.js';
 
@@ -89,6 +91,16 @@ describe('task board (DEV-BOARD)', () => {
     ]);
     // Nothing invents progress: no item has a percentage or an ETA field.
     expect(JSON.stringify(items)).not.toMatch(/pct|eta|percent/i);
+  });
+
+  it('T-208: a failed run sits with the finished but is not done; a finished one and a Task are', () => {
+    const items = boardItems([task({ id: 'T1', status: 'done' })], codex, jobs);
+    const failed = (id: string) => isFailedRun(items.find((i) => i.id === id)!);
+    expect(items.find((i) => i.id === 'j-2')!.status).toBe('done');
+    expect(failed('j-2')).toBe(true);
+    expect([failed('j-1'), failed('c-free'), failed('T1')]).toEqual([false, false, false]);
+    const ok = boardItems([], [], [{ id: 'j-3', pid: 5, project: 'alpha', cmd: 'x', started: at(1), ended: at(2), exit: 0 }]);
+    expect([ok[0].status, isFailedRun(ok[0])]).toEqual(['done', false]);
   });
 
   it('since: the latest change to doing, else when it came in as doing', () => {
@@ -185,6 +197,17 @@ describe('task board (DEV-BOARD)', () => {
       ],
       overall: { goal: 'overall', total: 4, done: 1, active: 2 },
     });
+  });
+
+  it('T-208: the goal block is drawn only where an issue is filed under a goal', () => {
+    const none = boardItems([task({ id: 'A', status: 'doing' }), task({ id: 'B', status: 'done' })], codex, jobs);
+    expect(usesGoals(goalProgress(none))).toBe(false); // no goal on any issue, runs are not issues
+    expect(usesGoals(goalProgress([]))).toBe(false);
+    const some = boardItems([task({ id: 'A', status: 'doing' }), task({ id: 'B', goal: 'Security', status: 'todo' })]);
+    expect(usesGoals(goalProgress(some))).toBe(true);
+    // The project filter decides it per project: beta has issues, none under a goal.
+    const two = boardItems([task({ id: 'A', project: 'alpha', goal: 'Security' }), task({ id: 'B', project: 'beta' })]);
+    expect([usesGoals(goalProgress(two, { ...NO_FILTER, project: 'alpha' })), usesGoals(goalProgress(two, { ...NO_FILTER, project: 'beta' }))]).toEqual([true, false]);
   });
 
   it('keeps only the project filter in the MVP overview and handles no tasks', () => {

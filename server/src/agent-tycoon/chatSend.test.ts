@@ -6,6 +6,7 @@ import {
   parseChatHold,
   parseChatSend,
   parseChatSendNow,
+  parseChatWake,
   SEND_TEXT_MAX,
   sendTextRefusal,
 } from './chatSend.js';
@@ -60,6 +61,15 @@ describe('chatSend requests', () => {
     });
     expect(parseChatHold({ name: 'alpha', id: 'a.json', on: 'true' })).toBeNull();
     expect(parseChatHold({ name: 'alpha', id: 1, on: false })).toBeNull();
+  });
+  it('T-210: parses a chatWake with its request id and name, drops a malformed one', () => {
+    expect(parseChatWake({ requestId: 'w', name: 'alpha' })).toEqual({ type: 'chatWake', requestId: 'w', name: 'alpha' });
+    expect(parseChatWake({ requestId: 'w', name: 'alpha', text: 'hi' })).toEqual({ type: 'chatWake', requestId: 'w', name: 'alpha' });
+    expect(parseChatWake({ requestId: '', name: 'alpha' })).toBeNull();
+    expect(parseChatWake({ requestId: 'x'.repeat(129), name: 'alpha' })).toBeNull();
+    expect(parseChatWake({ requestId: 7, name: 'alpha' })).toBeNull();
+    expect(parseChatWake({ requestId: 'w', name: 1 })).toBeNull();
+    expect(parseChatWake({ requestId: 'w' })).toBeNull();
   });
   it('drops malformed ones', () => {
     expect(parseChatSend({ requestId: '', name: 'a', text: 'hi' })).toBeNull();

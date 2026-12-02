@@ -77,6 +77,20 @@ export function doneToday(tasks: readonly Pick<BoardTask, 'status' | 'history'>[
 export const blockedCount = (tasks: readonly Pick<BoardTask, 'status'>[]): number =>
   tasks.filter((x) => x.status === 'blocked').length;
 
+/**
+ * Where a blocked / done-today card leads: the project of its latest-changed issue (the issue board is one
+ * project's), null when there is none. ponytail: the count is the office's, so with issues in several
+ * projects the board shows the latest one's; a list across projects would be a new view.
+ */
+export function kpiProject(
+  id: 'blocked' | 'doneToday',
+  tasks: readonly Pick<BoardTask, 'status' | 'history' | 'project' | 'updatedAt'>[],
+  now: number,
+): string | null {
+  const hits = tasks.filter((x) => (id === 'blocked' ? x.status === 'blocked' : doneToday([x], now) === 1));
+  return hits.sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0]?.project ?? null;
+}
+
 export type KpiId = 'working' | 'waiting' | 'blocked' | 'doneToday' | 'jobs';
 export interface Kpi {
   id: KpiId;

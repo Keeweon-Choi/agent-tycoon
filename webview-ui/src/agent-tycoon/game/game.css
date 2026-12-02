@@ -462,36 +462,99 @@ button.game-pin:hover {
   clip-path: polygon(0 0, 100% 50%, 0 100%);
 }
 
-/* 06 job run: the lane at the bottom of the track, the runner over it, the flag at the end. */
+/* 06 job run, T-207: one bar per run, its worker standing at its fill and a flag at its end. The fill slides
+   to a new value by a width transition (--ui-fill-ms); nothing measured is a moving stripe (below the motion
+   line). Shapes through the UI tokens: a round bar in 모던, a square one in 픽셀 감성. */
+.run-lane {
+  --run-bar-h: calc(6px * var(--ui-scale));
+  --run-rider-w: calc(32px * var(--ui-scale));
+  position: relative;
+  height: calc(64px * var(--ui-scale));
+  min-width: 0;
+}
+.run-lane[data-size='big'] {
+  --run-bar-h: calc(10px * var(--ui-scale));
+  height: calc(72px * var(--ui-scale));
+}
+.run-lane[data-size='small'] {
+  height: auto;
+}
+.run-lane-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--run-bar-h);
+  border-radius: var(--ui-r-pill);
+  background: var(--run-track);
+  overflow: hidden;
+}
+.run-lane[data-size='small'] .run-lane-bar {
+  position: relative;
+  display: block;
+}
+.run-lane-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: calc(var(--p) * 100%);
+  border-radius: var(--ui-r-pill);
+  background: var(--color-status-active);
+}
+.run-lane[data-tone='ok'] .run-lane-fill {
+  background: var(--color-status-success);
+}
+.run-lane[data-tone='bad'] .run-lane-fill {
+  background: var(--run-fail);
+}
+.run-lane[data-tone='quiet'] .run-lane-fill {
+  background: var(--color-text-muted);
+}
+.run-lane[data-tone='quiet'] .run-lane-bar {
+  background: none;
+  border: 1px dashed var(--color-border);
+}
+.run-lane-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--p) * 100% - var(--run-bar-h));
+  width: var(--run-bar-h);
+  background: var(--color-status-error);
+}
+.run-lane[data-stripe] .run-lane-bar {
+  background: repeating-linear-gradient(-45deg, var(--run-stripe-on) 0 5px, var(--run-stripe-off) 5px 10px);
+  background-size: 14.14px 100%;
+}
+.run-lane-goal {
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--run-bar-h) + 2px);
+  color: var(--color-text-muted);
+  line-height: 0;
+}
+.run-lane-rider {
+  position: absolute;
+  bottom: calc(var(--run-bar-h) - 2px);
+  left: calc((100% - var(--run-rider-w) - 14px) * var(--p));
+  line-height: 0;
+}
+.run-lane-cart {
+  display: grid;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  margin-bottom: 4px;
+  border-radius: var(--ui-r-chip);
+  border: var(--ui-bw) solid var(--color-devroom-card-line);
+  background: var(--color-devroom-box);
+  color: var(--color-text);
+}
 .game-run {
   display: grid;
   gap: 6px;
   margin-top: 8px;
-}
-.game-run-track {
-  position: relative;
-  height: 88px;
-}
-.game-run-lane {
-  position: absolute !important;
-  left: 0;
-  right: 0;
-  bottom: 0;
-}
-.game-run .game-segbar > i[data-mark] {
-  background: var(--run-fail);
-}
-.game-run-goal {
-  position: absolute;
-  right: 0;
-  bottom: 22px;
-  color: var(--color-text-muted);
-}
-.game-run-runner {
-  position: absolute;
-  bottom: 20px;
-  left: calc((100% - 32px) * var(--lit));
-  line-height: 0;
 }
 .game-run-coins {
   position: absolute;
@@ -503,11 +566,8 @@ button.game-pin:hover {
   position: absolute;
   opacity: 0;
 }
-.game-run-src {
-  color: var(--color-text-muted);
-  font-size: max(calc(14px * var(--ui-scale)), var(--ui-text-floor));
-}
 .game-run-plate {
+  position: relative;
   border-radius: var(--ui-r-card);
   display: flex;
   align-items: center;
@@ -611,6 +671,23 @@ button.game-pin:hover {
   0%,
   100% {
     transform: translateY(-2px);
+  }
+}
+
+/* T-207: a new measured value slides in; the stripe of a run with nothing measured moves. */
+:root[data-game-motion='on'] .run-lane-fill,
+:root[data-game-motion='on'] .run-lane-rider,
+:root[data-game-motion='on'] .run-lane-mark {
+  transition-property: width, left;
+  transition-duration: var(--ui-fill-ms);
+  transition-timing-function: var(--ui-ease);
+}
+:root[data-game-motion='on'] .run-lane[data-stripe] .run-lane-bar {
+  animation: run-stripe 1s linear infinite;
+}
+@keyframes run-stripe {
+  to {
+    background-position: 14.14px 0;
   }
 }
 

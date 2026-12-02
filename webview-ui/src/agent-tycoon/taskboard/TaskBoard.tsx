@@ -60,6 +60,7 @@ import {
   goalProgress,
   GOALS,
   groupItems,
+  isFailedRun,
   nestItems,
   newlyDone,
   NO_FILTER,
@@ -72,6 +73,7 @@ import {
   statusesOf,
   toggleGoalFilter,
   trackedCount,
+  usesGoals,
   withMoves,
 } from './taskBoardState.js';
 
@@ -95,11 +97,12 @@ const PRIORITY_PILL: Record<string, string> = { P0: 'bad', P1: 'warn', P2: 'mute
 /** The status groups in the order the columns run. */
 const COLUMN_ORDER: BoardTaskStatus[] = ['todo', 'proposed', 'doing', 'review', 'blocked', 'done'];
 
-function StatusPill({ status }: { status: BoardTaskStatus }) {
+function StatusPill({ status, failed }: { status: BoardTaskStatus; failed?: boolean }) {
+  // A failed run sits with the finished but is not done: the failure's own word and tone, no check.
   return (
-    <span className="quest-pill text-xs" data-tone={STATUS_PILL[status]} data-testid="quest-status">
-      {status === 'done' && <PixelIcon name="check" size={12} />}
-      {t(`tasks.status.${status}`)}
+    <span className="quest-pill text-xs" data-tone={failed ? 'bad' : STATUS_PILL[status]} data-testid="quest-status">
+      {status === 'done' && !failed && <PixelIcon name="check" size={12} />}
+      {failed ? t('jobs.outcome.failed') : t(`tasks.status.${status}`)}
     </span>
   );
 }
@@ -809,7 +812,7 @@ function TaskCard({
         {item.source === 'observed' && item.runs[0] && <span className="block text-xs">{runText(item.runs[0], now)}</span>}
         <span className="quest-card-foot">
           {!item.tracked && <Who item={item} now={now} quest={quest} removed={removed} />}
-          {!stamped && <StatusPill status={item.status} />}
+          {!stamped && <StatusPill status={item.status} failed={isFailedRun(item)} />}
         </span>
       </button>
       {stamped && (
@@ -1132,14 +1135,16 @@ export function TaskBoardView({ now }: { now: number }) {
             </span>
           </div>
         ))}
-        <MvpProgress
-          progress={progress}
-          filter={filter}
-          setFilter={setFilter}
-          open={mvpProgressOpen}
-          setOpen={setMvpProgressOpen}
-          apart={trackedCount(Object.values(tracked), filter.project)}
-        />
+        {usesGoals(progress) && (
+          <MvpProgress
+            progress={progress}
+            filter={filter}
+            setFilter={setFilter}
+            open={mvpProgressOpen}
+            setOpen={setMvpProgressOpen}
+            apart={trackedCount(Object.values(tracked), filter.project)}
+          />
+        )}
       </div>
       <NowStrip items={shown} now={now} />
       <div className="quest-filters">
@@ -1302,7 +1307,7 @@ export function TaskBoardView({ now }: { now: number }) {
               <strong className="quest-title break-words">{openItem.title}</strong>
               <span className="quest-card-foot">
                 {!openItem.tracked && <Who item={openItem} now={now} quest={quest} removed={removed} />}
-                <StatusPill status={openItem.status} />
+                <StatusPill status={openItem.status} failed={isFailedRun(openItem)} />
               </span>
               <DevroomOpen item={openItem} quest={quest} />
               <TaskDetail item={openItem} now={now} readOnly={officeReadOnly} />

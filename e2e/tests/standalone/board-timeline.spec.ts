@@ -142,9 +142,13 @@ test('the timeline shows the runs by kind, the failed one as failed, a card per 
   await timeline.getByRole('button', { name: '오늘', exact: true }).click();
   await expect(timeline).toHaveAttribute('data-span', 'today');
   await expect(timeline.getByRole('heading', { name: '오늘' })).toBeVisible();
-  // Every 2 hours of the host day (00:00 sits on the left edge, under the row heads: its line only).
-  await expect(ticks).toHaveCount(12);
-  await expect(ticks.first()).toHaveText('02:00');
+  // Every 2 hours of the host day (00:00 sits on the left edge, under the row heads: its line only; T-204:
+  // so does the one the now tag would touch).
+  await expect(ticks.first()).toHaveText(/^\d[02468]:00$/);
+  const times = await ticks.allTextContents();
+  expect(times.length).toBeGreaterThanOrEqual(10);
+  expect(times.length).toBeLessThanOrEqual(12);
+  expect(times.every((x) => /^\d[02468]:00$/.test(x))).toBe(true);
   await expect(bar('job', BAD)).toHaveAttribute('data-state', 'failed');
   await page.screenshot({ path: shot('timeline-today.png') });
 
@@ -152,7 +156,9 @@ test('the timeline shows the runs by kind, the failed one as failed, a card per 
   await expect(card.getByTestId('timeline-card-title')).toHaveText(BAD);
   await timeline.getByTestId('timeline-open-runs').click();
   await expect(win.getByTestId('runs-panel')).toBeVisible();
-  await expect(win.getByTestId('job-card').filter({ hasText: BAD })).toHaveAttribute('data-focused', 'true');
+  // T-207: the 실행 tab picks that run: its row marked, its detail shown.
+  await expect(win.locator('[data-testid="run-row"][data-focused="true"]').getByTestId('run-title')).toHaveText(BAD);
+  await expect(win.getByTestId('run-detail').getByTestId('run-detail-title')).toHaveText(BAD);
 
   // A phone-wide window: the same chart, scrolled sideways inside its panel (a picture, not a check).
   await win.getByRole('button', { name: '타임라인', exact: true }).click();

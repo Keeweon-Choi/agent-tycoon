@@ -28,32 +28,37 @@ test('a job an agent started shows its progress and log, and stops when asked @a
   await win.getByRole('button', { name: '실행', exact: true }).click();
   await win.getByRole('combobox', { name: '실행을 볼 프로젝트' }).selectOption('alpha');
 
-  const card = win.getByTestId('job-card').filter({ hasText: DESC });
-  await expect(card.getByTestId('job-what')).toHaveText(DESC);
-  await expect(card).toContainText('alpha · 엔진');
-  await expect(card).not.toContainText('seq 1 300'); // named by -d, not by its command
-  await expect(card).not.toContainText(String((long.json as { pid?: number }).pid));
-  // The progress refresh (10 s) reads the percentage and the rate from the log.
-  await expect(card).toContainText(/[1-9]\d*% · 9\.5it\/s/, { timeout: 25_000 });
+  // T-207: one row per run; the picked run's detail has its log and 멈추기.
+  const row = win.getByTestId('run-row').filter({ hasText: DESC });
+  await expect(row.getByTestId('run-title')).toHaveText(DESC);
+  await expect(row).toContainText('alpha');
+  await row.click();
+  const detail = win.getByTestId('run-detail');
+  await expect(detail.getByTestId('run-detail-title')).toHaveText(DESC);
+  await expect(detail).not.toContainText('seq 1 300'); // named by -d, not by its command
+  await expect(detail).not.toContainText(String((long.json as { pid?: number }).pid));
+  // The live look reads the bar from the log: its count and its rate, as tqdm printed them.
+  await expect(row.getByTestId('run-line')).toContainText(/train \d+\/300 · .* · 9\.5it\/s/, { timeout: 25_000 });
+  await expect(detail.getByTestId('run-main-pct')).toHaveText(/^[1-9]\d* %$/);
 
-  await card.getByRole('button', { name: /로그/ }).click();
-  await expect(card.getByTestId('job-digest')).toBeVisible();
-  await card.getByRole('button', { name: '원본 로그' }).click();
-  const raw = card.locator('pre');
+  const raw = detail.getByTestId('job-raw');
   await expect(raw).toContainText('train:');
   const trainLines = async () =>
     ((await raw.textContent()) ?? '').split('\n').filter((l) => l.includes('train:')).length;
   expect(await trainLines()).toBe(1); // each \r-redrawn line once
+  await detail.getByRole('button', { name: '읽기 쉬운 로그' }).click();
+  await expect(detail.getByTestId('job-digest')).toBeVisible();
+  await detail.getByRole('button', { name: '원본 로그' }).click();
 
-  await card.getByRole('button', { name: '멈추기', exact: true }).click();
-  const ask = card.getByRole('alertdialog');
+  await detail.getByRole('button', { name: '멈추기', exact: true }).click();
+  const ask = detail.getByRole('alertdialog');
   await expect(ask).toContainText('작업을 멈출까요?');
   await ask.getByRole('button', { name: '멈추기', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: '작업을 멈췄어요' })).toBeVisible();
-  await expect(card).toContainText('멈춤(사용자가 멈춤)');
+  await expect(row).toContainText('멈춤(사용자가 멈춤)');
 
-  const failed = win.getByTestId('job-card').filter({ hasText: 'echo 작업' });
-  // Its state in words (실패), not as a code; the GAME OVER banner (GAME-UI-1) may still name the exit code.
+  const failed = win.getByTestId('run-row').filter({ hasText: 'echo 작업' });
+  // Its state in words (실패) with its exit code; never the old "종료 코드" wording.
   await expect(failed).toContainText(/실패 · /);
   await expect(failed).not.toContainText('종료 코드');
 

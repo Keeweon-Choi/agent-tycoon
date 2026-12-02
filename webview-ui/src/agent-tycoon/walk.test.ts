@@ -310,6 +310,22 @@ describe('walking the selected character', () => {
     expect(ch.path).toEqual([]);
   });
 
+  it('T-203: a key takes over a walk it did not start (a wander): the tile being entered, then the key', () => {
+    const { office, ch } = room();
+    // A wander across the room and back: 8 tiles queued (WALK_QUEUE_MAX), none of them a key's.
+    ch.state = CharacterState.WALK;
+    ch.path = [2, 3, 4, 5, 6].map((col) => ({ col, row: 1 }));
+    ch.path.push(...[6, 5, 4].map((col) => ({ col, row: 0 })));
+    expect(office.walkSelectedStep('down')).toBe('walked');
+    expect(ch.path).toEqual([
+      { col: 2, row: 1 },
+      { col: 2, row: 2 },
+    ]);
+    expect(ch.keyboardWalk).toBe(true);
+    tick(office, 1);
+    expect([ch.tileCol, ch.tileRow]).toEqual([2, 2]);
+  });
+
   it('work starting while it walks sends it back to its seat', () => {
     const { office, ch } = room();
     office.seats.set('seat', { uid: 'seat', seatCol: 6, seatRow: 1, facingDir: 0, assigned: true });

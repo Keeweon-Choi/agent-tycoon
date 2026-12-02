@@ -10,8 +10,6 @@ import type {
 import { t } from '../../i18n/index.js';
 import type { AgtySnapshot } from '../officeStore.js';
 import {
-  CODEX_FINISHED_SHOWN,
-  codexCards,
   codexWorkerView,
   DEFAULT_TAB,
   emptyWorkerForm,
@@ -177,36 +175,6 @@ describe('D3b: the + Worker form', () => {
   });
 });
 
-describe('UI-C1: Codex runs on the agents tab', () => {
-  const run = (id: string, over: Partial<CodexTask> = {}): CodexTask => ({
-    id,
-    project: 'alpha',
-    state: 'done',
-    created: '2026-10-24T01:00:00.000Z',
-    started: '2026-10-24T01:00:00.000Z',
-    ...over,
-  });
-
-  it('live runs first (queued, running, limit), the newest 3 finished next, the rest behind a fold', () => {
-    const tasks = [
-      run('old1', { ended: '2026-10-24T02:00:00.000Z' }),
-      run('new1', { ended: '2026-10-24T06:00:00.000Z', state: 'failed' }),
-      run('run1', { state: 'running', started: '2026-10-24T03:00:00.000Z' }),
-      run('old2', { ended: '2026-10-24T03:00:00.000Z', state: 'stopped' }),
-      run('lim', { state: 'limit' }),
-      run('new2', { ended: '2026-10-24T05:00:00.000Z' }),
-      run('que', { state: 'running', started: null }),
-      run('new3', { ended: '2026-10-24T04:00:00.000Z' }),
-    ];
-    const cards = codexCards(tasks);
-    expect(CODEX_FINISHED_SHOWN).toBe(3);
-    expect(cards.live.map((x) => x.id).sort()).toEqual(['lim', 'que', 'run1']);
-    expect(cards.shown.map((x) => x.id)).toEqual(['new1', 'new2', 'new3']);
-    expect(cards.more.map((x) => x.id)).toEqual(['old2', 'old1']);
-    expect(codexCards([])).toEqual({ live: [], shown: [], more: [] });
-  });
-});
-
 describe('D5: a Codex Worker on the agents tab and in the + Worker form', () => {
   const run = (id: string, over: Partial<CodexTask> = {}): CodexTask => ({
     id,
@@ -226,7 +194,6 @@ describe('D5: a Codex Worker on the agents tab and in the + Worker form', () => 
       run('w-old', { agent: 'alpha-c', task: 'T-1', ended: '2026-10-24T02:00:00.000Z', exit: 0, commits: 1 }),
       run('plain', { ended: '2026-10-24T03:00:00.000Z' }),
     ];
-    expect(codexCards(tasks).shown.map((x) => x.id)).toEqual(['plain']);
     const board = [
       {
         id: 'T-1',

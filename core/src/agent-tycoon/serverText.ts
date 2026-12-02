@@ -121,6 +121,16 @@ export const SERVER_TEXT = {
   chat_off: { ko: '대화 기능이 꺼져 있어요', en: 'Chat is turned off.' },
   bad_request: { ko: '요청이 올바르지 않아요', en: 'That request is not valid.' },
   conversation_not_found: { ko: '이 대화를 찾지 못했어요', en: 'That conversation was not found.' },
+  // -- T-210 깨우기 (office/chat.ts) --
+  wake_awake: { ko: '이미 깨어 있어요', en: 'It is already awake.' },
+  wake_off: {
+    ko: '꺼 둔 대화라 깨우지 않아요 · 켜기로 켜 주세요',
+    en: 'This conversation was turned off, so it is not woken. Turn it on instead.',
+  },
+  wake_failed: {
+    ko: '깨우지 못했어요 · 데몬 기록에 이유가 있어요',
+    en: 'It could not be woken. The daemon log says why.',
+  },
   // -- jobs (office.ts, jobs.ts) --
   job_unknown: { ko: '모르는 작업이에요', en: 'That job is not known.' },
   // -- DV2: the dev room's 실행 row (devroomRuns.ts) --

@@ -6,6 +6,7 @@ import { CharacterMugShot } from '../../components/CharacterMugShot.js';
 import { Button } from '../../components/ui/Button.js';
 import { t } from '../../i18n/index.js';
 import { transport } from '../../transport/index.js';
+import { useEngineProject } from '../engineStore.js';
 import { presenceOf } from '../officeHours.js';
 import { useAgtyStore, virtualAgentId } from '../officeStore.js';
 import { serverLine } from '../serverText.js';
@@ -13,6 +14,7 @@ import { useStaff } from '../staff.js';
 import type { AttachmentChip } from './attachments.js';
 import type { LeadState } from './messengerStore.js';
 import { leadPresence, leadState, messengerPin, useMessenger } from './messengerStore.js';
+import { useWaking, wakeButton, wakeSend } from './wake.js';
 
 export const MUG_PX = 32;
 export const NO_CHIPS: AttachmentChip[] = [];
@@ -186,6 +188,28 @@ export function StateDot({
         <span className="sr-only">{word}</span>
       )}
     </span>
+  );
+}
+
+/** T-210 깨우기: beside the state of a conversation Claude retired for idleness (the head only). One
+ *  tap resumes it and types nothing; it is gone once the agent is up. */
+export function WakeButton({ name }: { name: string }) {
+  const project = useEngineProject(name);
+  const waking = useWaking(name);
+  const shown = wakeButton(project, waking);
+  if (!shown) return null;
+  return (
+    <Button
+      size="sm"
+      className="shrink-0"
+      disabled={shown === 'waking'}
+      aria-label={shown === 'wake' ? t('messenger.wake.hint') : undefined}
+      title={t('messenger.wake.hint')}
+      data-testid="messenger-wake"
+      onClick={() => wakeSend((msg) => transport.send(msg), transport.state === 'connected', name)}
+    >
+      {t(shown === 'wake' ? 'messenger.wake.label' : 'messenger.wake.waking')}
+    </Button>
   );
 }
 

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { BoardTask, OfficeSnapshot } from '../../../../core/src/messages.js';
 import { setLanguage } from '../../i18n/index.js';
 import { agtyGetSnapshot, agtyHandleMessage, agtyResetForTests } from '../officeStore.js';
-import { activityIcon, approvals, doneAt, doneToday, kpis, taskRows } from './dashboardModel.js';
+import { activityIcon, approvals, doneAt, doneToday, kpiProject, kpis, taskRows } from './dashboardModel.js';
 import { workCounts } from './jobs.js';
 import { leadRings } from './statusTree.js';
 
@@ -96,6 +96,23 @@ describe('the count cards', () => {
       ['doneToday', 1, undefined],
       ['jobs', 1, 1],
     ]);
+  });
+
+  it('T-208: a blocked / done-today card leads to the project of its latest such issue, none when there is none', () => {
+    const doneNow = (id: string, project: string, msAgo: number): BoardTask => ({
+      ...task(id, 'done', msAgo),
+      project,
+      history: [{ at: iso(msAgo), by: 'cli', change: 'status doing → done' }],
+    });
+    const tasks = [
+      { ...task('A', 'blocked', 9000), project: 'old' },
+      { ...task('B', 'blocked', 1000), project: 'new' },
+      doneNow('C', 'x', 5000),
+      doneNow('D', 'y', 2000),
+      task('E', 'doing', 0),
+    ];
+    expect([kpiProject('blocked', tasks, NOW), kpiProject('doneToday', tasks, NOW)]).toEqual(['new', 'y']);
+    expect([kpiProject('blocked', [task('E', 'doing', 0)], NOW), kpiProject('doneToday', [], NOW)]).toEqual([null, null]);
   });
 
   it("each Lead's ring, Workers left out; who waits, permissions first, with the open call", () => {

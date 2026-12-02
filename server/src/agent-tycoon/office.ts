@@ -187,6 +187,7 @@ export const CLAUDE_POLL_MS = 30_000;
 export const SESSIONS_DEBOUNCE_MS = 1_000;
 export const HW_MS = 2_000;
 const JOB_PROGRESS_MS = 10_000;
+const JOB_LIVE_MS = 1_000;
 const REPORT_MS = 10_000;
 /** While anyone watches, the messenger's transcript tails (T-0043) look for appended lines this often. */
 export const CHAT_VIEW_POLL_MS = 1_500;
@@ -2293,12 +2294,20 @@ export class Office {
       this.sweepGpu();
       this.timers.push(setInterval(() => this.sweepGpu(), GPU_SWEEP_MS));
     }
-    // The engine's running jobs: progress bars from their logs.
+    // Rebuild the whole list every ten seconds: estimates move with time and jobs may have started or ended.
     if (this.jobs)
       this.timers.push(
         setInterval(() => {
           if (this.jobs?.list().some((r) => !r.ended)) this.publishJobs();
         }, JOB_PROGRESS_MS),
+      );
+    // Check running logs every second for moved tqdm bars, without scanning the jobs folder.
+    if (this.jobs)
+      this.timers.push(
+        setInterval(() => {
+          const jobs = this.jobs?.liveJobs();
+          if (jobs) this.publish({ type: 'officeJobs', jobs });
+        }, JOB_LIVE_MS),
       );
     if (!this.opts.claude) return;
     this.timers.push(setInterval(() => void this.refreshClaude(), CLAUDE_POLL_MS));

@@ -386,6 +386,73 @@ const bare = (home: string, o: Partial<ConstructorParameters<typeof Jobs>[0]> = 
   cleanup.push(() => jobs.dispose());
   return { jobs, events, logs };
 };
+
+function officeBarsRig() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-job-bars-'));
+  cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+  const work = path.join(home, 'work');
+  const dir = jobsDir(home);
+  const id = '1023-100000-alpha';
+  const log = path.join(dir, `${id}.log`);
+  let clock = Date.parse('2026-12-02T12:00:00.000Z');
+  fs.mkdirSync(work);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, `${id}.json`),
+    JSON.stringify({
+      id,
+      pid: process.pid,
+      pstart: procStart(process.pid),
+      boot: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim(),
+      project: 'alpha',
+      cmd: 'python train.py',
+      dir: work,
+      tab: null,
+      tty: false,
+      log,
+      started: isoLocal(clock),
+      ended: null,
+      exit: null,
+      source: 'cli',
+    }),
+  );
+  const rig = bare(home, { now: () => clock });
+  return {
+    ...rig,
+    dir,
+    id,
+    log,
+    now: () => clock,
+    advance: () => (clock += 1_000),
+    addRunning: (nextId = '1023-100001-alpha') => {
+      const nextLog = path.join(dir, `${nextId}.log`);
+      fs.writeFileSync(
+        path.join(dir, `${nextId}.json`),
+        JSON.stringify({
+          id: nextId,
+          pid: process.pid,
+          pstart: procStart(process.pid),
+          boot: fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim(),
+          project: 'alpha',
+          cmd: 'python train.py',
+          dir: work,
+          tab: null,
+          tty: false,
+          log: nextLog,
+          started: isoLocal(clock),
+          ended: null,
+          exit: null,
+          source: 'cli',
+        }),
+      );
+      return { id: nextId, log: nextLog };
+    },
+    end: () => {
+      const record = JSON.parse(fs.readFileSync(path.join(dir, `${id}.json`), 'utf-8'));
+      fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ ...record, ended: isoLocal(clock), exit: 0 }));
+    },
+  };
+}
 const jobEnds = (home: string) =>
   fs.readFileSync(eventsPath(home), 'utf-8').split('\n').filter((l) => l.includes('"job_end"')).map((l) => JSON.parse(l) as { id: string; exit: number | null });
 
@@ -574,6 +641,95 @@ describe.runIf(linux)('T-109 review: notices that must not be lost, doubled or m
 });
 
 describe.runIf(linux)('jobs on Linux', () => {
+  it('updates only moved logs from the last full office build', () => {
+    const r = officeBarsRig();
+    expect(r.jobs.liveJobs()).toBeNull();
+    fs.writeFileSync(r.log, 'train:  12%|█▏        | 12/100 [00:01<00:08, 12.00it/s]');
+    const first = r.jobs.officeJobs();
+    expect(r.jobs.liveJobs()).toBeNull();
+
+    r.advance();
+    fs.appendFileSync(r.log, '\rtrain:  24%|██▍       | 24/100 [00:02<00:06, 12.00it/s]');
+    const live = r.jobs.liveJobs();
+    expect(live).not.toBeNull();
+    expect(live![0]).toMatchObject({
+      bars: [{ label: 'train', pct: 24, at: isoLocal(r.now()) }],
+      progress: { pct: 24, count: '24/100' },
+    });
+    expect(live![0].bars![0].at).not.toBe(first[0].bars![0].at);
+    expect(r.jobs.liveJobs()).toBeNull();
+  });
+
+  it('keeps an unmoved running row by identity', () => {
+    const r = officeBarsRig();
+    const other = r.addRunning();
+    fs.writeFileSync(r.log, 'train:  12%|█▏        | 12/100 [00:01<00:08, 12.00it/s]');
+    fs.writeFileSync(other.log, 'val:  12%|█▏        | 12/100 [00:01<00:08, 12.00it/s]');
+    const built = r.jobs.officeJobs();
+    r.advance();
+    fs.appendFileSync(r.log, '\rtrain:  24%|██▍       | 24/100 [00:02<00:06, 12.00it/s]');
+    expect(r.jobs.liveJobs()![1]).toBe(built[1]);
+  });
+
+  it('does not scan for a record that appeared after the full build', () => {
+    const r = officeBarsRig();
+    fs.writeFileSync(r.log, 'train:  12%|█▏        | 12/100 [00:01<00:08, 12.00it/s]');
+    expect(r.jobs.officeJobs()).toHaveLength(1);
+    const other = r.addRunning();
+    fs.writeFileSync(other.log, 'val:  12%|█▏        | 12/100 [00:01<00:08, 12.00it/s]');
+    r.advance();
+    fs.appendFileSync(r.log, '\rtrain:  24%|██▍       | 24/100 [00:02<00:06, 12.00it/s]');
+    expect(r.jobs.liveJobs()).toHaveLength(1);
+    expect(r.jobs.officeJobs()).toHaveLength(2);
+  });
+
+  it('sends all running tqdm bars, retaining their last change times', () => {
+    const r = officeBarsRig();
+    fs.writeFileSync(
+      r.log,
+      'Epoch 3:  37%|███▋      | 37/100 [00:20<00:34, 1.85it/s]\nValidation DataLoader 0:  12%|█▏        | 12/100 [00:02<00:15, 6.00it/s]',
+    );
+    const first = r.jobs.officeJobs()[0].bars!;
+    expect(first).toMatchObject([
+      { label: 'Epoch 3', pct: 37, at: isoLocal(r.now()) },
+      { label: 'Validation DataLoader 0', pct: 12, at: isoLocal(r.now()) },
+    ]);
+    const same = r.jobs.officeJobs()[0].bars!;
+    expect(same.map((bar) => bar.at)).toEqual(first.map((bar) => bar.at));
+
+    r.advance();
+    fs.appendFileSync(r.log, '\rValidation DataLoader 0:  24%|██▍       | 24/100 [00:04<00:12, 6.00it/s]');
+    const refreshed = r.jobs.officeJobs()[0].bars!;
+    expect(refreshed).toMatchObject([
+      { label: 'Epoch 3', pct: 37, at: first[0].at },
+      { label: 'Validation DataLoader 0', pct: 24, at: isoLocal(r.now()) },
+    ]);
+  });
+
+  it('retains an outer tqdm bar after it leaves the 64 KB log tail', () => {
+    const r = officeBarsRig();
+    fs.writeFileSync(r.log, 'Epoch 3:  37%|███▋      | 37/100 [00:20<00:34, 1.85it/s]\n');
+    expect(r.jobs.officeJobs()[0].bars).toMatchObject([{ label: 'Epoch 3', pct: 37 }]);
+    const inner = 'train:  24%|██▍       | 24/100 [00:02<00:06, 12.00it/s]\r';
+    fs.appendFileSync(r.log, inner.repeat(2_000));
+    expect(r.jobs.officeJobs()[0].bars).toMatchObject([
+      { label: 'Epoch 3', pct: 37 },
+      { label: 'train', pct: 24 },
+    ]);
+  });
+
+  it('omits bars for ended jobs and logs without tqdm output', () => {
+    const ended = officeBarsRig();
+    fs.writeFileSync(ended.log, 'train:  24%|██▍       | 24/100 [00:02<00:06, 12.00it/s]');
+    expect(ended.jobs.officeJobs()[0]).toHaveProperty('bars');
+    ended.end();
+    expect(ended.jobs.officeJobs()[0]).not.toHaveProperty('bars');
+
+    const plain = officeBarsRig();
+    fs.writeFileSync(plain.log, 'starting training\n');
+    expect(plain.jobs.officeJobs()[0]).not.toHaveProperty('bars');
+  });
+
   it('carries the CLI description as the office label and masks raw login links', async () => {
     const r = rig();
     const started = r.jobs.run({

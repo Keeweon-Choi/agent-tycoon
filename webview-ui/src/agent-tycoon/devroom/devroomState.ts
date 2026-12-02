@@ -14,7 +14,7 @@ import type { WaitReason } from '../waiting.js';
 import { projectAgents, stateGroup } from './agentBoard.js';
 
 /** The rail's chips, strongest first (plan 1.1). */
-export type Chip = 'conflict' | 'approve' | 'question' | 'review' | 'fixing' | 'working' | 'idle' | 'merged';
+export type Chip = 'conflict' | 'approve' | 'question' | 'review' | 'fixing' | 'working' | 'idle' | 'off' | 'merged';
 
 export interface ChipInput {
   wt: RepoWorktree;
@@ -46,7 +46,8 @@ export function chipOf({ wt, task, wait, state, notesSent }: ChipInput): Chip {
   if (task?.status === 'review') return 'review';
   if (task?.status === 'doing' && notesSent) return 'fixing';
   if (group === 'working') return 'working';
-  return 'idle';
+  // Its assignee is switched off: say so, as the agent's row under the card does (nobody on it is idle).
+  return state === 'off' && wt.assignee ? 'off' : 'idle';
 }
 
 /** The card's title: its Task's, else the worktree's folder name. */
@@ -166,7 +167,7 @@ export function subColumns(
 const DAY_MS = 86_400_000;
 
 /** The phone's order: what needs the owner (a conflict, an approval, a review), then work under way, then resting; merged last. */
-const PHONE_RANK: Record<Chip, number> = { conflict: 0, approve: 0, question: 0, review: 0, fixing: 1, working: 1, idle: 2, merged: 3 };
+const PHONE_RANK: Record<Chip, number> = { conflict: 0, approve: 0, question: 0, review: 0, fixing: 1, working: 1, idle: 2, off: 2, merged: 3 };
 
 /** A worktree's last sign of life: its branch's last commit or its making, whichever is later (NaN: unknown). */
 export const lastActivity = (wt: Pick<RepoWorktree, 'created' | 'lastChange'>): number =>

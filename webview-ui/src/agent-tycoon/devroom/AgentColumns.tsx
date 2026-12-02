@@ -39,7 +39,7 @@ import { useRepoStore } from '../repo/repoStore.js';
 import { ensureAgentTerminalProof } from '../shell/shellApi.js';
 import { terminalMessages } from '../terminal/workspace.js';
 import { WaitMark } from '../WaitMark.js';
-import { type Bucket, bucketOf, BUCKETS, inStateSince, waitsOnPerson } from './agentBoard.js';
+import { type Bucket, bucketOf, BUCKETS, inStateSince, stateSince, stateWordKey, waitsOnPerson } from './agentBoard.js';
 import { takeBoardLayout } from './boardLayout.js';
 import { BODY, DevroomLooks, DevroomTools, SMALL, useSubs, useTerminalColumns } from './devroomData.js';
 import type { AgentColumn, SubColumn } from './devroomState.js';
@@ -85,7 +85,8 @@ interface BoardAgent {
   action: string | null;
   branch: string | null;
   subs: SubRow[];
-  since: number;
+  /** Since when (agentBoard.stateSince): the daemon's time or a change this page watched; null: none is shown. */
+  since: number | null;
 }
 
 /** A clock for the elapsed times: ticks only while the board is on screen. */
@@ -116,8 +117,9 @@ function useBoard(project: string, cols: readonly AgentColumn[], live: readonly 
     const state: LeadState =
       col.kind === 'off' ? 'off' : leadState(row, id === null ? null : (looks?.statusFor(id) ?? null), waitsOnPerson(contact));
     const unread = contact ? unreadCount(contact.replies, m.read[contact.name]) : 0;
-    // Since when it is in this state; after a turn, since its last news (the transcript's newest item).
-    const settled = inStateSince(id ?? -1, state, now);
+    // Its group: after a turn, 끝남 while its last news (the transcript's newest item) is recent. The time shown is stateSince.
+    const seen = inStateSince(id ?? -1, state, now);
+    const settled = seen.at;
     const news = state === 'resting' || state === 'off' ? (contact?.lastAt ?? settled) : settled;
     const bucket = bucketOf(state, now - news, DEVROOM_DONE_MS);
     const doing = id === null ? undefined : agentTools[id]?.filter((x) => !x.done).at(-1);
@@ -131,7 +133,8 @@ function useBoard(project: string, cols: readonly AgentColumn[], live: readonly 
       action: doing ? lineText(doing) : null,
       branch: wt?.branch ?? (repo?.ok ? (repo.branch ?? null) : null),
       subs: id === null ? [] : subs.filter((s) => s.agentId === id),
-      since: news,
+      // No id: such columns share one slot, so a change there is not one agent's change.
+      since: stateSince(state, contact?.lastAt, id !== null && seen.watched ? seen.at : null),
     };
   });
   return BUCKETS.flatMap((b) => agents.filter((a) => a.bucket === b));
@@ -173,7 +176,7 @@ function Face({ agent }: { agent: BoardAgent }) {
   return <Mug agentId={id ?? -1} getAppearance={(x) => (x >= 0 && looks ? looks.getAppearance(x) : NO_LOOK)} />;
 }
 
-const stateWord = (a: BoardAgent): string => t(`devroom.board.bucket.${a.bucket}`);
+const stateWord = (a: BoardAgent): string => t(stateWordKey(a.state, a.bucket));
 
 function StateMark({ agent, now }: { agent: BoardAgent; now: number }) {
   return (
@@ -181,7 +184,9 @@ function StateMark({ agent, now }: { agent: BoardAgent; now: number }) {
       <span className={`inline-block size-8 ${DOT[agent.state]}`} />
       <span className={agent.bucket === 'needs' ? 'text-status-permission' : 'text-text'}>{stateWord(agent)}</span>
       <WaitMark agentId={agent.col.agentId} />
-      <span className="text-text-muted">· {(agent.bucket === 'done' || agent.bucket === 'idle') && now - agent.since < DEVROOM_JUST_NOW_MS ? t('devroom.board.justNow') : elapsedDuration(now - agent.since)}</span>
+      {agent.since !== null && (
+        <span className="text-text-muted">· {(agent.bucket === 'done' || agent.bucket === 'idle') && now - agent.since < DEVROOM_JUST_NOW_MS ? t('devroom.board.justNow') : elapsedDuration(now - agent.since)}</span>
+      )}
     </span>
   );
 }

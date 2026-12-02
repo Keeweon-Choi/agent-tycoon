@@ -957,6 +957,10 @@ export class OfficeState {
     const decision = walkDecision(ch);
     if (decision !== 'walked') return decision;
     if (!queue) return 'walked';
+    // T-203: a key takes over a walk it did not start (a wander, the way back to the desk, a
+    // right-click walk): the tile being entered stays, the rest of that way is dropped. Else the
+    // step queued behind it, or not at all past WALK_QUEUE_MAX, and the keys looked dead.
+    if (!ch.keyboardWalk && ch.path.length > 1) ch.path.length = 1;
     if (!canQueueWalkStep(ch.path)) return 'walked';
     const seat = ch.seatId ? this.seats.get(ch.seatId) : undefined;
     // 8 directions: the held keys together (W+D a diagonal); a press with none held, its own.

@@ -1,16 +1,11 @@
 /**
- * The 작업 panel's rules (T-0047), pure: how a job reads (tense, elapsed time),
- * and which jobs show as cards, which fold, and which are cut.
+ * The 작업 panel's rules (T-0047), pure: how a job reads (tense, elapsed time) and how much work is live.
  */
-import { matchKorean } from '../../../../core/src/agent-tycoon/serverText.js';
 import { jobOutcome } from '../../../../core/src/agent-tycoon/work.js';
 import type { CodexTask, OfficeJob } from '../../../../core/src/messages.js';
 import { t } from '../../i18n/index.js';
 import { resetCountdown, timeAgo } from '../format.js';
-import { serverLine } from '../serverText.js';
 
-/** Ended jobs older than this fold into one line per project. */
-export const FOLD_AFTER_MS = 60 * 60_000;
 /** At most this many cards per panel (and per expanded fold); the rest is "외 N". */
 export const MAX_JOB_CARDS = 20;
 
@@ -89,21 +84,6 @@ export function gpuBadge(job: OfficeJob): string | null {
   return job.ended || job.gpu !== 'leased' ? null : t('jobs.gpuReserved');
 }
 
-/** A progress line only for what the log really said: no tqdm, no bar, no zeros. */
-export function progressText(job: OfficeJob, now = Date.now()): string | null {
-  // Nothing runs while the job waits for the GPU: a bar would be made up (F-15).
-  const p = job.ended || waitsForGpu(job) ? null : job.progress;
-  if (!p) return null;
-  if (p.indeterminate)
-    return t('jobs.progressFor', { label: p.label ? serverLine(p.label) : t('jobs.firstRun'), duration: spanText(now - (time(job.started) ?? now)) });
-  const said = p.label ? matchKorean(p.label)?.code : undefined;
-  if (said === 'progress_last' && p.label) return serverLine(p.label);
-  if (said === 'progress_steps' && p.label) return `${serverLine(p.label)} · ${Math.round(p.pct)}%`;
-  return [`${Math.round(p.pct)}%`, p.rate, p.eta ? t('jobs.eta', { eta: p.eta }) : null]
-    .filter(Boolean)
-    .join(' · ');
-}
-
 // ── Codex tasks and the count of work (U-03, U-04) ───────────
 
 export type CodexKind = 'queued' | 'limit' | 'running' | 'done' | 'failed' | 'stopped';
@@ -165,49 +145,4 @@ export function workLines(n: WorkCounts): string[] {
       .filter((k) => n[k] > 0)
       .map((k) => t(`jobs.summary.${k}`, { count: n[k] })),
   ];
-}
-
-export interface JobFold {
-  project: string;
-  jobs: OfficeJob[];
-  failed: number;
-}
-
-export const foldText = ({ project, jobs, failed }: JobFold): string =>
-  `${t('jobs.fold', { project, count: jobs.length })}${failed ? t('jobs.failedCount', { count: failed }) : ''}`;
-
-export interface JobPlan {
-  cards: OfficeJob[];
-  /** "외 N": cards cut by the cap. */
-  more: number;
-  folds: JobFold[];
-}
-
-const stamp = (j: OfficeJob) => time(j.ended) ?? time(j.started) ?? time(j.created) ?? 0;
-
-/** Running first, newest first; ended within the hour as cards; older ended folded per project. */
-export function planJobs(jobs: OfficeJob[], now: number): JobPlan {
-  const running = jobs
-    .filter((j) => !j.ended)
-    .sort((a, b) => (time(b.started) ?? time(b.created) ?? 0) - (time(a.started) ?? time(a.created) ?? 0));
-  const ended = jobs.filter((j) => j.ended).sort((a, b) => stamp(b) - stamp(a));
-  const old = (j: OfficeJob) => {
-    const end = time(j.ended);
-    return end !== null && now - end > FOLD_AFTER_MS;
-  };
-  const cards = [...running, ...ended.filter((j) => !old(j))];
-  const folds = new Map<string, OfficeJob[]>();
-  for (const j of ended.filter(old)) {
-    const key = j.project || t('jobs.outsideProject');
-    folds.set(key, [...(folds.get(key) ?? []), j]);
-  }
-  return {
-    cards: cards.slice(0, MAX_JOB_CARDS),
-    more: Math.max(0, cards.length - MAX_JOB_CARDS),
-    folds: [...folds].map(([project, list]) => ({
-      project,
-      jobs: list,
-      failed: list.filter((j) => j.exit != null && j.exit > 0).length,
-    })),
-  };
 }

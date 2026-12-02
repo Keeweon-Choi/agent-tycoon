@@ -10,21 +10,28 @@
  */
 import './timeline.css';
 
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button.js';
 import {
   TIMELINE_AXIS_PX,
   TIMELINE_BAR_PX,
+  TIMELINE_CARD_POINT_AT,
   TIMELINE_CARD_ROOM_PX,
-  TIMELINE_LABEL_MIN_SPAN,
+  TIMELINE_CARD_SHARE,
+  TIMELINE_HIT_PX,
+  TIMELINE_LABEL_LANES,
   TIMELINE_LABEL_PX,
+  TIMELINE_LANE_GAP_PX,
   TIMELINE_LANE_PX,
+  TIMELINE_LINK_TEXT_DY,
   TIMELINE_MAX_LANES,
-  TIMELINE_MIN_SPAN,
+  TIMELINE_MIN_BAR_PX,
   TIMELINE_NOW_VIEW_AT,
+  TIMELINE_PIN_INSET_PX,
   TIMELINE_ROW_MIN_PX,
   TIMELINE_ROW_PAD_PX,
+  TIMELINE_TICK_GAP_PX,
   TIMELINE_TICK_MS,
 } from '../../constants.js';
 import { t } from '../../i18n/index.js';
@@ -43,14 +50,16 @@ import { openWorkbench, setWorkbenchTab } from '../workbench/workbenchStore.js';
 import { Face } from './Dashboard.js';
 import { type Approval, approvals } from './dashboardModel.js';
 import { codexKind, codexStatus, jobStatus, spanText } from './jobs.js';
-import { useRunsScope } from './runsFilter.js';
+import { useNarrow, useRunsScope } from './runsFilter.js';
 import { RunsProjectSelect } from './RunsPanel.js';
 import {
   type Ask,
   clockText,
+  inWindow,
   type Placed,
   type PlacedRow,
   placeRuns,
+  tickLabels,
   ticks,
   type TimelineLink,
   timelineLinks,
@@ -74,20 +83,6 @@ function useTicking(): number {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
-
-const NARROW = '(max-width: 640px)';
-/** A phone-wide screen: the row heads cover the chart's left, so labels may run to its right edge. */
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(NARROW).matches === true);
-  useEffect(() => {
-    const m = window.matchMedia?.(NARROW);
-    if (!m) return;
-    const on = () => setNarrow(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, []);
-  return narrow;
-}
 
 type BarState = 'mark' | 'wait' | 'failed' | 'running' | 'done';
 const stateOf = (run: TimelineRun): BarState =>
@@ -113,6 +108,119 @@ function labelOf(run: TimelineRun): string {
   if (s.kind === 'owner') return t('timeline.owner.sent', { count: s.times.length });
   if (s.kind === 'spawn') return t('timeline.lead.spawned', { count: s.runs.length });
   return run.label ?? t(`timeline.row.${run.row}`);
+}
+
+/** The end mark a labelled finished run carries, as a key of its measured width (none: nothing past its bar). */
+function endKey(run: TimelineRun, now: number): 'end:ok' | 'end:failed' | 'end:timeout' | null {
+  if (run.mark || run.dashed || run.end === null) return null;
+  if (run.failed) return run.source.kind === 'job' && jobStatus(run.source.job, now).kind === 'timeout' ? 'end:timeout' : 'end:failed';
+  return passed(run) ? 'end:ok' : null;
+}
+
+/** What a bar's end shows: the tick, or the cross and the word. */
+function EndMark({ run, now }: { run: TimelineRun; now: number }) {
+  const key = endKey(run, now);
+  if (key === 'end:ok') return <Cap kind="ok" />;
+  if (!key) return null;
+  return (
+    <>
+      <Cap kind="bad" />
+      <b className="tl-failed">{failedWord(run, now)}</b>
+    </>
+  );
+}
+
+/** The boss's wait in words: how many questions, since when. */
+const waitWords = (run: TimelineRun, now: number) =>
+  t('timeline.wait.label', { count: run.source.kind === 'wait' ? run.source.asks.length : 0, duration: spanText(now - run.start) });
+
+/** A run's words over its bar (a mark's inside its pill): its face, issue, stored label, elapsed time. */
+function LabelBody({ run, now }: { run: TimelineRun; now: number }) {
+  const s = run.source;
+  if (run.dashed) return <>{waitWords(run, now)}</>;
+  return (
+    <>
+      {run.mark && <i className="tl-pin-dot" />}
+      {s.kind === 'subagent' && s.run.employeeId && <Face name={`emp:${s.run.employeeId}`} />}
+      {run.issue && <span className="ui-chip tl-chip">{run.issue.id}</span>}
+      <span className="tl-text">{labelOf(run)}</span>
+      {!run.mark && run.end === null && <b className="tl-elapsed">{t('timeline.elapsed', { duration: spanText(now - run.start) })}</b>}
+    </>
+  );
+}
+
+/**
+ * T-204: a hidden copy of every label, end mark, the axis' words and the card's least width, read after
+ * each render: the layout places labels by what they really take in this screen style and font.
+ */
+function Measure({ runs, now, nowText, box }: { runs: TimelineRun[]; now: number; nowText: string; box: RefObject<HTMLDivElement | null> }) {
+  const zero = { '--tl-off': '0px', '--tl-bar': '0px' } as CSSProperties;
+  return (
+    <div className="tl-measure" ref={box} aria-hidden="true">
+      {runs.map((run) =>
+        run.dashed ? (
+          <span key={run.key} data-k={run.key} className="tl-wait-label">
+            <LabelBody run={run} now={now} />
+          </span>
+        ) : (
+          <span key={run.key} data-k={run.key} className={run.mark ? 'tl-pin' : 'tl-label'}>
+            <LabelBody run={run} now={now} />
+          </span>
+        ),
+      )}
+      <span data-k="end:ok" className="tl-track" style={zero}>
+        <span className="tl-bar" />
+        <Cap kind="ok" />
+      </span>
+      {(['failed', 'timeout'] as const).map((k) => (
+        <span key={k} data-k={`end:${k}`} className="tl-track" style={zero}>
+          <span className="tl-bar" />
+          <Cap kind="bad" />
+          <b className="tl-failed">{t(`jobs.outcome.${k}`)}</b>
+        </span>
+      ))}
+      <span data-k="tick" className="tl-tick">
+        {clockText(0, 0)}
+      </span>
+      <span data-k="now" className="tl-now-tag">
+        {nowText}
+      </span>
+      <span data-k="card" className="tl-card-min" />
+    </div>
+  );
+}
+
+/** The widths `Measure` holds (px, by key) and the chart's own width, read again after each render and on a resize. */
+function useWidths(): { box: RefObject<HTMLDivElement | null>; chart: RefObject<HTMLDivElement | null>; widths: Record<string, number>; chartW: number } {
+  const box = useRef<HTMLDivElement>(null);
+  const chart = useRef<HTMLDivElement>(null);
+  const [widths, setWidths] = useState<Record<string, number>>({});
+  const [chartW, setChartW] = useState(0);
+  const read = useRef(() => {});
+  read.current = () => {
+    const next: Record<string, number> = {};
+    for (const el of Array.from(box.current?.children ?? [])) {
+      const k = (el as HTMLElement).dataset.k;
+      if (k) next[k] = Math.ceil(el.getBoundingClientRect().width);
+    }
+    setWidths((prev) => (Object.keys(next).length === Object.keys(prev).length && Object.entries(next).every(([k, v]) => prev[k] === v) ? prev : next));
+    const w = chart.current?.clientWidth ?? 0;
+    setChartW((prev) => (prev === w ? prev : w));
+  };
+  const ro = useRef<ResizeObserver | null>(null);
+  useLayoutEffect(() => {
+    read.current();
+    // Each copy is watched: a font that loads late or a switched screen style changes its width, not the chart's.
+    for (const el of Array.from(box.current?.children ?? [])) ro.current?.observe(el);
+  });
+  useEffect(() => {
+    const watch = new ResizeObserver(() => read.current());
+    ro.current = watch;
+    if (chart.current) watch.observe(chart.current);
+    for (const el of Array.from(box.current?.children ?? [])) watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  return { box, chart, widths, chartW };
 }
 
 /** The small marks at a bar's end. */
@@ -199,8 +307,24 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   const links = useMemo(() => timelineLinks(runs), [runs]);
   const w = timeWindow(span, now, offset);
   const narrow = useNarrow();
+  const { box, chart, widths, chartW } = useWidths();
+  const inView = runs.filter((r) => inWindow(r, w));
   const lay = layout(
-    placeRuns(runs, w, { minSpan: TIMELINE_MIN_SPAN, labelMin: TIMELINE_LABEL_MIN_SPAN, maxLanes: TIMELINE_MAX_LANES, edge: narrow ? 'end' : 'now' }),
+    placeRuns(inView, w, {
+      width: chartW,
+      labelPx: (r) => widths[r.key] ?? 0,
+      endPx: (r) => {
+        const k = endKey(r, now);
+        return k ? (widths[k] ?? 0) : 0;
+      },
+      minBarPx: TIMELINE_MIN_BAR_PX,
+      hitPx: TIMELINE_HIT_PX,
+      gapPx: TIMELINE_LANE_GAP_PX,
+      pinInsetPx: TIMELINE_PIN_INSET_PX,
+      maxLanes: TIMELINE_MAX_LANES,
+      labelLanes: TIMELINE_LABEL_LANES,
+      edge: narrow ? 'end' : 'now',
+    }),
   );
   const pruned = full.subagentRunsPrunedBefore ? Date.parse(full.subagentRunsPrunedBefore) : NaN;
   const pickedAt = picked ? lay.at.get(picked) : undefined;
@@ -208,6 +332,12 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   const pickedRow = pickedAt && lay.rows.find((r) => r.items.includes(pickedAt.p));
   const cardTop = pickedRow ? pickedRow.top + pickedRow.height + TIMELINE_ROW_PAD_PX : 0;
   const nowX = xOf(now, w);
+  const nowText = t('timeline.now', { time: clockText(now, offset) });
+  const tickAts = ticks(w, span, offset);
+  const tickShown = tickLabels(
+    tickAts.map((at) => xOf(at, w) * chartW),
+    { tickPx: widths.tick ?? 0, nowPx: nowX * chartW, nowTagPx: widths.now ?? 0, gapPx: TIMELINE_TICK_GAP_PX },
+  );
   // Opened (or switched), a chart wider than its panel (a phone) brings the now line into view, past its middle.
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -219,7 +349,7 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   }, [span]);
 
   // The sentence under the head: counts of the window's runs (marks and the wait are not runs).
-  const shownRuns = [...lay.at.values()].map((v) => v.p.run).filter((r) => !r.mark && !r.dashed);
+  const shownRuns = inView.filter((r) => !r.mark && !r.dashed);
   const ended = shownRuns.filter((r) => r.end !== null).length;
   const failed = shownRuns.filter((r) => r.failed).length;
   const running = shownRuns.length - ended;
@@ -247,23 +377,32 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
             </span>
           </header>
           <p className="tl-say" data-testid="timeline-say">
-            {t('timeline.say.ran', { span: t(`timeline.title.${span}`), total: shownRuns.length, ended })}
-            {failed > 0 && t('timeline.say.failed', { failed })}{' '}
-            <span className="tl-say-now">{running > 0 ? t('timeline.say.running', { running }) : t('timeline.say.idle')}</span>
+            {shownRuns.length === 0 ? (
+              // Nothing yet: the one sentence that says so (not "0 runs, 0 ended" over a second one).
+              <span data-testid="timeline-empty">{t(`timeline.empty.${span}`)}</span>
+            ) : (
+              <>
+                {t('timeline.say.ran', { span: t(`timeline.title.${span}`), total: shownRuns.length, ended })}
+                {failed > 0 && t('timeline.say.failed', { failed })}{' '}
+                <span className="tl-say-now">{running > 0 ? t('timeline.say.running', { running }) : t('timeline.say.idle')}</span>
+              </>
+            )}
           </p>
           <div className="tl-scroll" ref={scroller}>
             <div className="tl-canvas">
               <div className="tl-axisrow" style={{ height: TIMELINE_AXIS_PX }}>
                 <div className="tl-corner" />
                 <div className="tl-axis" aria-hidden="true">
-                  {/* A tick on the left edge would be cut by the row heads: its line stays, its time goes. */}
-                  {ticks(w, span, offset).filter((at) => xOf(at, w) > 0.03).map((at) => (
-                    <span key={at} className="tl-tick" data-testid="timeline-tick" style={{ left: pct(xOf(at, w)) }}>
-                      {clockText(at, offset)}
-                    </span>
-                  ))}
+                  {/* A tick whose time would reach under the row heads or touch the now tag: its line stays, its time goes. */}
+                  {tickAts.map((at, i) =>
+                    tickShown[i] ? (
+                      <span key={at} className="tl-tick" data-testid="timeline-tick" style={{ left: pct(xOf(at, w)) }}>
+                        {clockText(at, offset)}
+                      </span>
+                    ) : null,
+                  )}
                   <span className="tl-now-tag" style={{ left: pct(nowX) }} data-testid="timeline-now">
-                    {t('timeline.now', { time: clockText(now, offset) })}
+                    {nowText}
                   </span>
                 </div>
               </div>
@@ -273,9 +412,10 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
                     <RowHead key={r.row} row={r.row} items={r.items} height={r.height} names={names} />
                   ))}
                 </div>
-                <div className="tl-chart">
+                <div className="tl-chart" ref={chart}>
+                  <Measure runs={inView} now={now} nowText={nowText} box={box} />
                   <div className="tl-under" style={{ height: chartH }} aria-hidden="true">
-                    {ticks(w, span, offset).map((at) => (
+                    {tickAts.map((at) => (
                       <i key={at} className="tl-gridline" style={{ left: pct(xOf(at, w)) }} />
                     ))}
                     {lay.rows.map((r) => (
@@ -284,11 +424,6 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
                     <i className="tl-future" style={{ left: pct(nowX) }} />
                     <i className="tl-now" style={{ left: pct(nowX) }} />
                   </div>
-                  {lay.rows.length === 0 && (
-                    <p className="tl-empty" data-testid="timeline-empty">
-                      {t(`timeline.empty.${span}`)}
-                    </p>
-                  )}
                   <Links links={links} lay={lay} height={chartH} />
                   {lay.rows.map((r) => (
                     <div key={r.row} data-testid="timeline-row" data-row={r.row} className="tl-row" style={{ top: r.top, height: r.height }}>
@@ -298,8 +433,6 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
                           p={p}
                           y={lay.at.get(p.run.key)!.y - r.top}
                           now={now}
-                          nowX={nowX}
-                          narrow={narrow}
                           picked={picked === p.run.key}
                           onPick={() => setPicked(picked === p.run.key ? null : p.run.key)}
                         />
@@ -319,7 +452,17 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
                     </div>
                   ))}
                   {pickedAt && (
-                    <RunCard p={pickedAt.p} top={cardTop} links={links} runs={runs} now={now} offset={offset} onClose={() => setPicked(null)} />
+                    <RunCard
+                      p={pickedAt.p}
+                      top={cardTop}
+                      width={Math.max(chartW * TIMELINE_CARD_SHARE, widths.card ?? 0)}
+                      chartW={chartW}
+                      links={links}
+                      runs={runs}
+                      now={now}
+                      offset={offset}
+                      onClose={() => setPicked(null)}
+                    />
                   )}
                 </div>
               </div>
@@ -408,18 +551,20 @@ function Links({ links, lay, height }: { links: TimelineLink[]; lay: Layout; hei
       {links.map((l) => {
         const a = lay.at.get(l.from);
         const b = lay.at.get(l.to);
-        if (!a || !b) return null;
-        const x0 = l.kind === 'spawn' || a.p.run.mark ? a.p.x0 : a.p.x1;
-        const x1 = b.p.x0;
+        // Only between two things drawn with their names: a line from or to an unnamed dot or bar is
+        // clutter, not a story (the dot sits right over what it started anyway).
+        if (!a || !b || !a.p.labelled || !b.p.labelled) return null;
+        const x0 = l.kind === 'spawn' || a.p.run.mark ? a.p.bar0 : a.p.bar1;
+        const x1 = b.p.bar0;
         const cls = `tl-link tl-link-${l.kind}`;
         const marker = `url(#${l.kind === 'back' ? 'tl-arrow-back' : 'tl-arrow'})`;
-        const across = Math.abs(x1 - x0) > 0.002;
+        const across = Math.abs(x1 - x0) > 1;
         return (
           <g key={`${l.from}>${l.to}`} data-testid="timeline-link" data-kind={l.kind}>
-            <line className={cls} x1={pct(x0)} y1={a.y} x2={pct(x0)} y2={b.y} markerEnd={across ? undefined : marker} />
-            {across && <line className={cls} x1={pct(x0)} y1={b.y} x2={pct(x1)} y2={b.y} markerEnd={marker} />}
+            <line className={cls} x1={x0} y1={a.y} x2={x0} y2={b.y} markerEnd={across ? undefined : marker} />
+            {across && <line className={cls} x1={x0} y1={b.y} x2={x1} y2={b.y} markerEnd={marker} />}
             {l.kind === 'back' && l.status && (
-              <text className="tl-link-text" x={pct((x0 + x1) / 2)} y={b.y + TIMELINE_BAR_PX + 6} textAnchor="middle">
+              <text className="tl-link-text" x={(x0 + x1) / 2} y={b.y + TIMELINE_LINK_TEXT_DY} textAnchor="middle">
                 {t('timeline.back', { status: t(`tasks.status.${l.status}`) })}
               </text>
             )}
@@ -430,108 +575,58 @@ function Links({ links, lay, height }: { links: TimelineLink[]; lay: Layout; hei
   );
 }
 
-function Bar({
-  p,
-  y,
-  now,
-  nowX,
-  narrow,
-  picked,
-  onPick,
-}: {
-  p: Placed;
-  y: number;
-  now: number;
-  nowX: number;
-  /** A phone-wide chart: its left is under the row heads, so a mark grows rightwards from its time. */
-  narrow: boolean;
-  picked: boolean;
-  onPick: () => void;
-}) {
+function Bar({ p, y, now, picked, onPick }: { p: Placed; y: number; now: number; picked: boolean; onPick: () => void }) {
   const { run } = p;
   const state = stateOf(run);
   const label = labelOf(run);
-  const s = run.source;
   const top = y - TIMELINE_LABEL_PX - TIMELINE_BAR_PX / 2;
+  // Its place on its lane (px): the button holds its bar, end mark and label; the bar and the label sit inside it.
+  const place = {
+    left: p.left,
+    width: p.right - p.left,
+    '--tl-off': `${p.bar0 - p.left}px`,
+    '--tl-bar': `${p.bar1 - p.bar0}px`,
+    '--tl-lab': `${p.labelAt - p.left}px`,
+  } as CSSProperties;
+  const common = {
+    type: 'button' as const,
+    'data-testid': 'timeline-bar',
+    'data-state': state,
+    'data-key': run.key,
+    'data-bare': !p.labelled || undefined,
+    'aria-pressed': picked,
+    title: run.dashed ? waitWords(run, now) : label,
+    onClick: onPick,
+  };
   if (state === 'mark') {
-    // Its dot on its time: a pill near the right edge grows leftwards from it.
-    // ponytail: on a narrow chart the pill grows right though its lane was packed leftwards; two pills of one row may touch.
-    const leftward = !narrow && p.left < p.x0;
+    // Its dot on its time: with its words a pill (grown left near the edge), without them the dot alone.
+    const s = run.source;
     return (
       <button
-        type="button"
+        {...common}
         className="tl-pin"
-        data-testid="timeline-bar"
-        data-state={state}
         data-tone={s.kind === 'owner' ? 'owner' : 'lead'}
-        data-key={run.key}
-        data-leftward={leftward || undefined}
-        aria-pressed={picked}
-        title={label}
-        style={leftward ? { right: pct(1 - p.x0), top: y, maxWidth: pct(p.room) } : { left: pct(p.x0), top: y, maxWidth: pct(p.room) }}
-        onClick={onPick}
+        data-leftward={(p.labelled && p.leftward) || undefined}
+        style={p.labelled ? { left: p.labelAt, top: y } : { left: p.left, width: p.right - p.left, top: y }}
       >
-        <i className="tl-pin-dot" />
-        {run.issue && <span className="ui-chip tl-chip">{run.issue.id}</span>}
-        <span className="tl-text">{label}</span>
+        {p.labelled ? <LabelBody run={run} now={now} /> : <i className="tl-pin-dot" />}
       </button>
     );
   }
-  if (state === 'wait') {
-    const asks = s.kind === 'wait' ? s.asks : [];
+  if (state === 'wait')
     return (
-      <button
-        type="button"
-        className="tl-wait"
-        data-testid="timeline-bar"
-        data-state={state}
-        data-key={run.key}
-        aria-pressed={picked}
-        style={{ left: pct(p.x0), width: pct(Math.max(nowX - p.x0, 0)), top }}
-        onClick={onPick}
-      >
-        <span className="tl-wait-label">{t('timeline.wait.label', { count: asks.length, duration: spanText(now - run.start) })}</span>
+      <button {...common} className="tl-wait" style={{ ...place, top }}>
+        <span className="tl-wait-label">{p.labelled && <LabelBody run={run} now={now} />}</span>
         <span className="tl-wait-line" />
       </button>
     );
-  }
-  const face = s.kind === 'subagent' && s.run.employeeId ? <Face name={`emp:${s.run.employeeId}`} /> : null;
   return (
-    <button
-      type="button"
-      className="tl-run"
-      data-testid="timeline-bar"
-      data-state={state}
-      data-key={run.key}
-      data-clipped={p.clipped || undefined}
-      data-leftward={p.left < p.x0 || undefined}
-      data-bare={p.bare || undefined}
-      data-start-unseen={run.startUnseen || undefined}
-      aria-pressed={picked}
-      title={label}
-      style={{ left: pct(p.left), width: pct(p.room), top, '--tl-off': (p.x0 - p.left) / p.room, '--tl-fill': (p.x1 - p.x0) / p.room } as CSSProperties}
-      onClick={onPick}
-    >
-      {/* Too short at this zoom for a label: its bar, its hover title and its card. */}
-      <span className="tl-label">
-        {!p.bare && (
-          <>
-            {face}
-            {run.issue && <span className="ui-chip tl-chip">{run.issue.id}</span>}
-            <span className="tl-text">{label}</span>
-            {state === 'running' && <b className="tl-elapsed">{t('timeline.elapsed', { duration: spanText(now - run.start) })}</b>}
-          </>
-        )}
-      </span>
+    <button {...common} className="tl-run" data-clipped={p.clipped || undefined} data-start-unseen={run.startUnseen || undefined} style={{ ...place, top }}>
+      {/* Without room for all of its words: its bar alone, its name on hover and in its card. */}
+      <span className="tl-label">{p.labelled && <LabelBody run={run} now={now} />}</span>
       <span className="tl-track">
         <span className="tl-bar" />
-        {state === 'done' && passed(run) && <Cap kind="ok" />}
-        {state === 'failed' && (
-          <>
-            <Cap kind="bad" />
-            <b className="tl-failed">{failedWord(run, now)}</b>
-          </>
-        )}
+        {p.labelled && <EndMark run={run} now={now} />}
         {state === 'running' && <i className="tl-run-dot" />}
       </span>
     </button>
@@ -542,6 +637,8 @@ function Bar({
 function RunCard({
   p,
   top,
+  width,
+  chartW,
   links,
   runs,
   now,
@@ -550,6 +647,9 @@ function RunCard({
 }: {
   p: Placed;
   top: number;
+  /** Its width and the chart's (px): it stays inside the chart. */
+  width: number;
+  chartW: number;
   links: TimelineLink[];
   runs: TimelineRun[];
   now: number;
@@ -558,6 +658,12 @@ function RunCard({
 }) {
   const { taskBoard } = useAgtyStore();
   const run = p.run;
+  const self = useRef<HTMLElement>(null);
+  // Opened under a low row, it is scrolled into view.
+  // (A block body: Chromium's scrollIntoView returns a promise, which React would take for a cleanup.)
+  useEffect(() => {
+    self.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [run.key]);
   const s = run.source;
   const at = (ms: number) => clockText(ms, offset);
   const range = run.mark
@@ -610,9 +716,9 @@ function RunCard({
           : t('timeline.card.next', { time: at(nextRun.start) }),
     });
   const parent = run.issue?.parentId ? taskBoard?.tasks.find((x) => x.id === run.issue!.parentId) : undefined;
-  // Under the bar, kept inside the chart; the pointer at the bar's middle.
-  const mid = (p.x0 + (run.mark ? p.x0 : p.x1)) / 2;
-  const left = Math.min(Math.max(mid - 0.25, 0), 0.45);
+  // Under the bar, kept inside the chart (px); the pointer at the bar's middle.
+  const mid = (p.bar0 + p.bar1) / 2;
+  const left = Math.max(0, Math.min(mid - width * TIMELINE_CARD_POINT_AT, chartW - width));
   return (
     <section
       className="tl-card"
@@ -620,7 +726,8 @@ function RunCard({
       data-key={run.key}
       data-state={stateOf(run)}
       aria-label={t('timeline.card.label')}
-      style={{ left: pct(left), top, '--tl-point': pct((mid - left) / 0.55) } as CSSProperties}
+      ref={self}
+      style={{ left, top, width, '--tl-point': `${mid - left}px` } as CSSProperties}
     >
       <header className="tl-card-head">
         <strong className="tl-card-title" data-testid="timeline-card-title">

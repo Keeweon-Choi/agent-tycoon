@@ -26,8 +26,8 @@ import { openMessenger } from '../messenger/messengerStore.js';
 import { isFeedNoise } from '../notify/newsList.js';
 import { useAgtyStore } from '../officeStore.js';
 import { serverLine } from '../serverText.js';
-import { openWorkbench, setWorkbenchTab } from '../workbench/workbenchStore.js';
-import { activityIcon, type Approval, type Kpi, kpis, type Pill, type TaskRow } from './dashboardModel.js';
+import { openIssue, openTab, openWorkbench, setWorkbenchTab } from '../workbench/workbenchStore.js';
+import { activityIcon, type Approval, type Kpi, kpiProject, kpis, type Pill, type TaskRow } from './dashboardModel.js';
 import { workCounts } from './jobs.js';
 import { type BoardFilter, type Room, rowState, setRoomFilter } from './statusTree.js';
 
@@ -149,7 +149,20 @@ export function KpiRow({ rings, waiting, now }: { rings: RingState[]; waiting: A
     work: workCounts(officeJobs?.jobs ?? [], codexTasks?.tasks ?? []),
     now,
   });
-  const press: Partial<Record<Kpi['id'], () => void>> = { waiting: () => openMessenger(waiting[0]?.agentId), jobs: openJobs };
+  const tasks = taskBoard?.tasks ?? [];
+  // 막힌 이슈 and 오늘 끝난 이슈 open the issue board on that status's column (the 개요's own way in).
+  const status = (id: 'blocked' | 'doneToday', column: string) => () => {
+    const project = kpiProject(id, tasks, now);
+    if (!project) return;
+    openWorkbench(project);
+    openTab('tasks', `status:${column}`);
+  };
+  const press: Partial<Record<Kpi['id'], () => void>> = {
+    waiting: () => openMessenger(waiting[0]?.agentId),
+    jobs: openJobs,
+    blocked: status('blocked', 'blocked'),
+    doneToday: status('doneToday', 'done'),
+  };
   return (
     <div className="sb-kpis">
       {cards.map((k) => (
@@ -245,7 +258,7 @@ function TaskLine({ row, now }: { row: TaskRow; now: number }) {
         data-task={task.id}
         data-pill={row.pill}
         title={t('boardLook.openTask', { project: task.project })}
-        onClick={() => openWorkbench(task.project)}
+        onClick={() => openIssue(task.project, task.id)}
       >
         <span className="sb-task">
           <span className="ui-chip ui-notch sb-id">{task.id}</span>
