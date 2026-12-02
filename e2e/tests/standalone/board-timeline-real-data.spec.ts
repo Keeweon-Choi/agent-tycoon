@@ -137,7 +137,7 @@ test.describe('an hour', () => {
   test('an hour of work reads apart, every run opens its card @area:jobs', async ({ page, standalone }) => {
     expect(standalone.port).not.toBe(18240);
     const timeline = await openTimeline(page);
-    await expect(timeline.getByTestId('timeline-todo-card')).toContainText(QUESTION, { timeout: 30_000 });
+    await expect(timeline.getByTestId('todo-card')).toContainText(QUESTION, { timeout: 30_000 });
     await expect(timeline.locator('[data-testid="timeline-bar"][data-state="running"]')).toHaveCount(2, { timeout: 15_000 });
     // Twelve runs, two still going, on five rows.
     await expect(timeline.getByTestId('timeline-say')).toContainText('12');

@@ -3,28 +3,6 @@
    board puts the queue beside the card; a phone or a narrow window under it, the answers in a bar above
    the bottom navigation (container query on .cf). */
 
-/* ── The 요약's row beside 나를 기다림 ── */
-.cf-entry {
-  display: flex;
-  align-items: center;
-  gap: calc(10px * var(--ui-scale));
-  padding: calc(8px * var(--ui-scale)) calc(12px * var(--ui-scale));
-  border-color: var(--color-devroom-review-line);
-}
-.cf-entry-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: calc(2px * var(--ui-scale));
-}
-.cf-entry-text b {
-  font-weight: var(--ui-weight-strong);
-}
-.cf-entry-text small {
-  font-size: var(--text-xs);
-}
-
 .cf {
   container-type: inline-size;
   display: flex;

@@ -88,6 +88,7 @@ test('a new PC asks how to connect and, once, how new agents ask for permission 
   fs.mkdirSync(folder, { recursive: true });
   await openOfficeWindow(page);
   const drawer = page.getByRole('complementary', { name: '현황판', exact: true });
+  await drawer.getByRole('button', { name: '+ 프로젝트 추가', exact: true }).click(); // T-212: the summary's one way in
   await drawer.getByRole('button', { name: ADD, exact: true }).click();
   const form = page.getByRole('form', { name: ADD });
   await form.getByLabel('폴더').fill(folder);

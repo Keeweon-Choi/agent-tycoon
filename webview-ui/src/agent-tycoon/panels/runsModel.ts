@@ -5,12 +5,12 @@
  * a row and the detail say is a fixed template filled with stored facts; a bar fills only from a measured
  * count (a tqdm bar from the job's `bars`, or `runFill`'s median rule), otherwise nothing fills.
  */
-import type { BoardTask, CodexTask, JobProgress, OfficeJob } from '../../../../core/src/messages.js';
+import type { BoardTask, CodexTask, JobProgress, OfficeJob, SubagentRun } from '../../../../core/src/messages.js';
 import { RUNS_BAR_STALE_MS, RUNS_WAITED_MS } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { runFill } from '../game/gameState.js';
 import { codexKind, jobStatus, spanText } from './jobs.js';
-import { attachedBy, type RunSource, type TimelineRun } from './timeline.js';
+import { attachedBy, type RunSource, type TimelineRun, timelineRuns } from './timeline.js';
 
 export type RunKind = 'job' | 'codex' | 'subagent';
 export type RunChip = 'all' | RunKind;
@@ -114,6 +114,16 @@ export function runItems(runs: readonly TimelineRun[], waits: { jobs: readonly O
     if (codexKind(task) === 'queued')
       out.push({ key: `codex:${task.id}`, kind: 'codex', state: 'wait', label: task.title ?? task.spec ?? null, project: task.project, issue: null, start: null, since: time(task.created), end: null, source: { kind: 'codex', task }, bar: null, bars: [], fill: null });
   return out;
+}
+
+/** 실행 중, as the 실행 tab's head counts it for every project: jobs and Codex tasks running, sub-agents
+ *  started and not ended (T-212). The top bar, the phone's control centre, the billboard and the 요약 say
+ *  this one number; their waits stay `workCounts`'. Issues are left out: an execution recorded on one is
+ *  never running. No clock: whether a run runs is read from its record alone (start, end, GPU lease), so
+ *  the counters need no tick of their own. */
+export function runningCount(src: { jobs: readonly OfficeJob[]; codex: readonly CodexTask[]; subagents: readonly SubagentRun[] }): number {
+  const runs = timelineRuns({ ...src, tasks: [], leads: new Set(), now: 0 });
+  return runItems(runs, src, 0).filter((i) => i.state === 'running').length;
 }
 
 export const isLive = (i: RunItem) => i.state === 'running' || i.state === 'wait';

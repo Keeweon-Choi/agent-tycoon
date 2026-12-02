@@ -1,0 +1,220 @@
+/* T-212: one project in a row (ProjectRow.tsx), on the 실행 tab's row metrics: its tile (.run-who, .run-tile,
+   .run-dot), its chips (.run-role) and colours (--run-* on the tab's root) come from runs.css. The whole row is
+   one button under the rest; the issue and the run chips are buttons of their own above it. */
+.pr {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: calc(13px * var(--ui-scale));
+  min-height: calc(72px * var(--ui-scale));
+  padding: calc(6px * var(--ui-scale)) calc(14px * var(--ui-scale)) calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  border-radius: var(--ui-r-card);
+  border: var(--ui-bw) solid transparent;
+}
+.pr[data-compact] {
+  min-height: calc(52px * var(--ui-scale));
+}
+/* The owner is the one waited for: the to-do card's warm tone, quietly. */
+.pr[data-state='question'],
+.pr[data-state='permission'] {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-devroom-conf-bg) 55%, transparent), transparent 70%);
+  box-shadow: inset 3px 0 0 var(--color-devroom-conf);
+}
+.pr-open {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.pr-open:focus-visible {
+  outline: var(--ui-bw) solid var(--color-accent);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .pr:has(.pr-open:hover) {
+    background: var(--color-devroom-box);
+  }
+}
+/* Everything drawn over the row's own button lets the press through, but its buttons. */
+.pr > :not(.pr-open) {
+  position: relative;
+  pointer-events: none;
+}
+.pr button:not(.pr-open) {
+  pointer-events: auto;
+}
+.pr-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--ui-scale));
+}
+.pr-r1,
+.pr-r2 {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  min-width: 0;
+  white-space: nowrap;
+}
+.pr-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-base);
+  font-weight: var(--ui-weight-strong);
+  color: var(--run-title);
+}
+.pr[data-compact] .pr-name {
+  color: var(--color-text);
+}
+.pr-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--ui-scale));
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+.pr-dot {
+  width: calc(7px * var(--ui-scale));
+  height: calc(7px * var(--ui-scale));
+  border-radius: var(--ui-r-pill);
+  background: currentColor;
+}
+.pr-state[data-state='working'] {
+  color: var(--run-live-t);
+}
+.pr-state[data-state='question'],
+.pr-state[data-state='permission'] {
+  color: var(--color-devroom-conf);
+  font-weight: var(--ui-weight-strong);
+}
+.pr-state[data-state='off'] .pr-dot {
+  background: transparent;
+  border: 1px solid currentColor;
+}
+.pr-issue-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  min-width: 0;
+}
+.pr-issue {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  color: var(--color-text);
+  cursor: pointer;
+}
+.pr-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+}
+@media (hover: hover) {
+  .pr-issue:hover .pr-title {
+    text-decoration: underline;
+  }
+  .pr-issue:hover .pr-id {
+    border-color: var(--color-devroom-tab-line);
+    color: var(--color-accent-text);
+  }
+}
+.pr[data-compact] .pr-title {
+  color: var(--color-text-muted);
+}
+.pr-more,
+.pr-none,
+.pr-last {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.pr-none {
+  opacity: 0.75;
+}
+.pr-last {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.pr-side {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(6px * var(--ui-scale));
+}
+.pr-moving {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: calc(6px * var(--ui-scale));
+  cursor: pointer;
+}
+.pr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--ui-scale));
+  min-height: calc(26px * var(--ui-scale));
+  padding: 0 calc(10px * var(--ui-scale));
+  border-radius: var(--ui-r-pill);
+  border: var(--ui-bw) solid var(--run-line);
+  background: var(--color-devroom-box);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.pr-chip b {
+  color: var(--run-title);
+  font-weight: var(--ui-weight-strong);
+  font-variant-numeric: tabular-nums;
+}
+.pr-chip[data-kind] {
+  color: var(--run-live-t);
+  background: var(--color-devroom-pick);
+  border-color: color-mix(in srgb, var(--run-live) 45%, transparent);
+}
+.pr-blocked {
+  cursor: pointer;
+  color: var(--run-bad);
+  background: var(--color-devroom-bad-bg);
+  border-color: color-mix(in srgb, var(--color-status-error) 55%, transparent);
+  font-weight: var(--ui-weight-strong);
+}
+@media (hover: hover) {
+  .pr-moving:hover .pr-chip,
+  .pr-blocked:hover {
+    border-color: currentColor;
+  }
+}
+.pr-go {
+  color: var(--color-text-muted);
+  opacity: 0.6;
+}
+.pr[data-state='off'] .run-tile {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+/* A phone: the run chips go under the name, the row keeps one column of words. */
+@container (max-width: 640px) {
+  .pr {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: calc(8px * var(--ui-scale));
+  }
+  .pr-side {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+  /* The chevron is hidden here: a side with no chip left is no line of its own. */
+  .pr-side:not(:has(button)) {
+    display: none;
+  }
+  .pr-go {
+    display: none;
+  }
+}

@@ -1,7 +1,7 @@
 /**
  * hw-every-os: one short line per missing reading, saying what to install or turn on, with the
  * fix beside it (owner 11-06 18:37: a guide only, no measurement sources). Used by the board's
- * H/W screen and the status board's system summary; the installer's consent text and the install's
+ * H/W screen; the installer's consent text and the install's
  * progress show under the lines.
  */
 import type { HwSample, HwSensorNote } from '../../../core/src/messages.js';
@@ -21,17 +21,17 @@ const FIX: Partial<Record<HwSensorNote, { label: TranslationKey; run: () => void
   nvidiaOff: { label: 'hwFix.nvidiaOn', run: () => setNvidiaSmi(true) },
 };
 
-export function HwSensorNotes({ hw, look }: { hw: HwSample; look: 'board' | 'summary' }) {
+export function HwSensorNotes({ hw }: { hw: HwSample }) {
   const tool = useSensorTool();
   // A read-only office (or connection) would refuse the fix: the guide line alone.
   const canFix = !bypassReadOnly(useAgtyStore());
-  const line = look === 'board' ? 'led-muted hw-fix-line' : 'sb-note hw-fix-line';
-  const button = look === 'board' ? 'led-fix' : 'sb-link';
+  const line = 'led-muted hw-fix-line';
+  const button = 'led-fix';
   const notes = hw.sensorNotes ?? [];
   if (
     !notes.length &&
     tool.phase === 'idle' &&
-    !(canFix && look === 'board' && hw.nvidiaSmi === 'on')
+    !(canFix && hw.nvidiaSmi === 'on')
   )
     return null;
   const close = (
@@ -59,7 +59,7 @@ export function HwSensorNotes({ hw, look }: { hw: HwSample; look: 'board' | 'sum
           </p>
         );
       })}
-      {canFix && look === 'board' && hw.nvidiaSmi === 'on' && (
+      {canFix && hw.nvidiaSmi === 'on' && (
         <p className={line}>
           <button
             type="button"

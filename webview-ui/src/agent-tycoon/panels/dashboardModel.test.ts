@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { BoardTask, OfficeSnapshot } from '../../../../core/src/messages.js';
 import { setLanguage } from '../../i18n/index.js';
 import { agtyGetSnapshot, agtyHandleMessage, agtyResetForTests } from '../officeStore.js';
-import { activityIcon, approvals, doneAt, doneToday, kpiProject, kpis, taskRows } from './dashboardModel.js';
+import { activityIcon, approvals, doneAt, doneToday, kpiProject, kpis } from './dashboardModel.js';
 import { workCounts } from './jobs.js';
 import { leadRings } from './statusTree.js';
 
@@ -48,21 +48,7 @@ const office = (n: number): OfficeSnapshot => ({
 });
 const permission = [{ toolId: 't', status: 'Bash: git push', toolName: 'Bash', done: false, permissionWait: true }];
 
-describe('the Tasks in progress', () => {
-  it('in progress only (no to-do), a waiting assignee shows its wait, a blocked one stays blocked; the most urgent first', () => {
-    const rows = taskRows(
-      [task('A', 'doing', 1000, 'ann'), task('B', 'todo', 500), task('C', 'blocked', 9000, 'ann'), task('D', 'done', 10), task('E', 'review', 100, 'bo')],
-      (name) => (name === 'ann' ? 'permission' : null),
-      () => true,
-    );
-    expect(rows.map((r) => [r.task.id, r.pill, r.who])).toEqual([
-      ['A', 'permission', 'ann'],
-      ['C', 'blocked', 'ann'],
-      ['E', 'review', 'bo'],
-    ]);
-    expect(taskRows([task('A', 'doing', 0)], () => null, () => false)).toEqual([]);
-  });
-
+describe('the Tasks done today', () => {
   it("done today counts the viewer's calendar day by when the history says it turned done, not by the last change", () => {
     const midnight = new Date(NOW);
     midnight.setHours(0, 0, 0, 0);

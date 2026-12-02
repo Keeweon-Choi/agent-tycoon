@@ -1,24 +1,14 @@
 /**
- * The office's rooms and a row's look: grouping by room, a row's ring and words; A5: the 현황판's
- * filter, per device (also with storage blocked).
+ * The office's rooms and a row's look: grouping by room, a row's ring and words.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { OfficeOrchestrator, OfficeSnapshot } from '../../../../core/src/messages.js';
 import { setLanguage } from '../../i18n/index.js';
 import type { ToolActivity } from '../../office/types.js';
 import { PLAIN_CONTEXT } from '../ez/activity.js';
 import type { RingState } from '../ez/visuals.js';
-import {
-  BOARD_FILTER_KEY,
-  boardFilter,
-  groupRooms,
-  parseFilter,
-  reloadBoardFilter,
-  rowLook,
-  rowState,
-  setRoomFilter,
-} from './statusTree.js';
+import { groupRooms, rowLook, rowState } from './statusTree.js';
 
 beforeEach(() => setLanguage('ko'));
 
@@ -138,54 +128,5 @@ describe('rowState', () => {
   it('a permission and a question both wait; an unnamed activity is still work', () => {
     const rings: RingState[] = ['working', 'neutral', 'waiting', 'permission', 'idle', 'off'];
     expect(rings.map(rowState)).toEqual(['working', 'working', 'waiting', 'waiting', 'idle', 'off']);
-  });
-});
-
-describe('A5: the board filter, per device', () => {
-  const memory = () => {
-    const data = new Map<string, string>();
-    return {
-      data,
-      getItem: (k: string) => data.get(k) ?? null,
-      setItem: (k: string, v: string) => void data.set(k, v),
-    };
-  };
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    reloadBoardFilter();
-  });
-
-  it('starts on every room; remembers the picked room across a reload; the all row clears it', () => {
-    const store = memory();
-    vi.stubGlobal('localStorage', store);
-    reloadBoardFilter();
-    expect(boardFilter()).toEqual({ room: null });
-    setRoomFilter('orch-beta');
-    reloadBoardFilter(); // the page loads again
-    expect(boardFilter()).toEqual({ room: 'orch-beta' });
-    expect(JSON.parse(store.data.get(BOARD_FILTER_KEY)!)).toEqual({ room: 'orch-beta' });
-    setRoomFilter(null);
-    reloadBoardFilter();
-    expect(boardFilter()).toEqual({ room: null });
-  });
-
-  it('junk in storage reads as the defaults; an old stored state box list is ignored', () => {
-    for (const raw of ['{', '[]', '"x"', '{"hidden":"todo","room":3}']) expect(parseFilter(raw)).toEqual({ room: null });
-    expect(parseFilter('{"hidden":["doing"],"room":"a"}')).toEqual({ room: 'a' });
-  });
-
-  it('blocked storage: the filter still changes, nothing throws', () => {
-    const blocked = {
-      getItem: () => {
-        throw new Error('SecurityError');
-      },
-      setItem: () => {
-        throw new Error('SecurityError');
-      },
-    };
-    vi.stubGlobal('localStorage', blocked);
-    expect(() => reloadBoardFilter()).not.toThrow();
-    expect(() => setRoomFilter('a')).not.toThrow();
-    expect(boardFilter().room).toBe('a');
   });
 });

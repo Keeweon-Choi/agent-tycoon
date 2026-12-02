@@ -50,6 +50,7 @@ import {
 import type { AgtySnapshot } from '../officeStore.js';
 import { kpis } from '../panels/dashboardModel.js';
 import { workCounts } from '../panels/jobs.js';
+import { runningCount } from '../panels/runsModel.js';
 import { leadRings, rowState } from '../panels/statusTree.js';
 import { serverLine } from '../serverText.js';
 import { capRows } from '../temps.js';
@@ -205,11 +206,14 @@ function SummaryPage({
   const engineProjects = useEngineStore().state?.projects;
   const workers = new Set((engineProjects ?? []).filter((p) => p.role).map((p) => p.name));
   const reasons = useWaitReasons();
+  const jobs = snap.officeJobs?.jobs ?? [];
+  const codex = snap.codexTasks?.tasks ?? [];
   const cards = kpis({
     working: leadRings(snap, agentTools, reasons, workers).filter((r) => rowState(r) === 'working').length,
     waiting,
     tasks: snap.taskBoard?.tasks ?? [],
-    work: workCounts(snap.officeJobs?.jobs ?? [], snap.codexTasks?.tasks ?? []),
+    // 실행 중 is the 실행 tab's count (runsModel.runningCount); the waits stay the jobs' and Codex's.
+    work: { ...workCounts(jobs, codex), running: runningCount({ jobs, codex, subagents: snap.subagentRuns }) },
     now,
   });
   const feed = tickerItems(snap.events, now, BOARD_SUMMARY_FEED_ROWS);
@@ -291,7 +295,7 @@ function HwPage({ snap }: { snap: AgtySnapshot }) {
       </div>
       <div className="led-side">
         {/* What to install or turn on comes first: below the disks it would be out of sight. */}
-        {mode !== 'mini' && <HwSensorNotes hw={hw} look="board" />}
+        {mode !== 'mini' && <HwSensorNotes hw={hw} />}
         {toggle && (
           <button
             type="button"

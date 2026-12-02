@@ -1,0 +1,146 @@
+/* 사장님이 할 일 (OwnerToDo.tsx), the 요약's and the 타임라인's: the warm card of what waits on the boss. Its
+   width is the tab's (summary.css, timeline.css); its look is here. Shapes, lines and fonts through the UI
+   tokens, colours from the app's variables only. */
+.td {
+  --td-line: var(--color-devroom-card-line);
+  container: td / inline-size;
+  min-width: 0;
+  padding: calc(14px * var(--ui-scale));
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--ui-scale));
+}
+/* Warm only while a question or a permission waits for an answer. */
+.td[data-warm] {
+  border-color: var(--color-devroom-conf-line);
+}
+.td-head {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+}
+.td-head h3 {
+  flex: 1 1 auto;
+  font-size: calc(var(--text-base) * var(--ui-title-scale));
+  font-weight: var(--ui-weight-strong);
+  color: var(--color-devroom-title);
+}
+.td-count {
+  min-width: calc(26px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  border-radius: var(--ui-r-pill);
+  background: var(--color-devroom-conf-bg);
+  color: var(--color-devroom-conf);
+  text-align: center;
+  font-weight: var(--ui-weight-strong);
+}
+.td-empty {
+  padding: calc(4px * var(--ui-scale)) 0;
+}
+/* A question or a permission: a row, not a box; face, the words, 답하기 centred on the right. */
+.td-ask {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'face body go';
+  align-items: center;
+  column-gap: calc(12px * var(--ui-scale));
+  row-gap: calc(8px * var(--ui-scale));
+  padding: calc(12px * var(--ui-scale)) calc(4px * var(--ui-scale));
+  border-top: 1px solid var(--td-line);
+}
+.td-ask > .sb-face {
+  grid-area: face;
+  align-self: start;
+  width: calc(36px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
+}
+.td-ask-body {
+  grid-area: body;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--ui-scale));
+}
+.td-ask-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  font-size: var(--text-base);
+  font-weight: var(--ui-weight-strong);
+  color: var(--color-devroom-title);
+  overflow-wrap: break-word;
+}
+.td-ask-who {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.td-ask > button {
+  grid-area: go;
+}
+/* A card too narrow for the words and the button side by side: the button goes under the words. */
+@container td (max-width: 340px) {
+  .td-ask {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'face body'
+      '. go';
+  }
+  .td-ask > button {
+    justify-self: start;
+  }
+}
+/* The issues waiting in 검토: one row that starts 차례대로 확인하기. */
+.td-review {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'tile title go'
+    'tile hint hint';
+  align-items: center;
+  column-gap: calc(10px * var(--ui-scale));
+  row-gap: calc(2px * var(--ui-scale));
+  padding: calc(12px * var(--ui-scale)) calc(4px * var(--ui-scale)) calc(4px * var(--ui-scale));
+  border-top: 1px solid var(--td-line);
+  text-align: left;
+  cursor: pointer;
+}
+.td-tile {
+  grid-area: tile;
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: calc(36px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
+  border-radius: var(--ui-r-card);
+  border: var(--ui-bw) solid var(--color-devroom-conf-line);
+  background: var(--color-devroom-conf-bg);
+  color: var(--color-devroom-conf);
+}
+.td-rv-title {
+  grid-area: title;
+  font-weight: var(--ui-weight-strong);
+  color: var(--color-devroom-title);
+  font-size: var(--text-base);
+}
+.td-rv-hint {
+  grid-area: hint;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.td-go {
+  grid-area: go;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--ui-scale));
+  color: var(--color-accent-text);
+  font-size: var(--text-sm);
+  font-weight: var(--ui-weight-strong);
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .td-review:hover .td-go {
+    text-decoration: underline;
+  }
+}

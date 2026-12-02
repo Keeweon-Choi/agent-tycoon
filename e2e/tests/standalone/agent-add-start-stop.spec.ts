@@ -28,10 +28,10 @@ test('an agent added from the office starts, stops, starts again and is removed 
   const dialog = page.getByRole('alertdialog');
 
   await openOfficeWindow(page);
-  await page
-    .getByRole('complementary', { name: '현황판', exact: true })
-    .getByRole('button', { name: '오케스트레이터 추가', exact: true })
-    .click();
+  // T-212: the summary ends its project list with one quiet "+ 프로젝트 추가" that opens the three ways to add.
+  const board = page.getByRole('complementary', { name: '현황판', exact: true });
+  await board.getByRole('button', { name: '+ 프로젝트 추가', exact: true }).click();
+  await board.getByRole('button', { name: '오케스트레이터 추가', exact: true }).click();
   const form = page.getByRole('form', { name: '오케스트레이터 추가' });
   const add = form.getByRole('button', { name: '추가', exact: true });
 

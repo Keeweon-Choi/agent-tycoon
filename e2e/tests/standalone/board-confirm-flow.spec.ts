@@ -21,6 +21,7 @@ const FIRST = '설정의 모델 목록';
 const SECOND = '긴 답이 4000자에서 잘림';
 const THIRD = '공지를 누가 받았는지';
 const BLOCKED = '배포 열쇠를 기다려요';
+const ONGOING = '설정 저장 버튼';
 const LINE = '아직도 3999자에서 끊겨요';
 const shot = (name: string) => test.info().outputPath(name);
 /** A press on a card in its first moment is ignored on purpose (CONFIRM_PRESS_GUARD_MS, 600): wait past it. */
@@ -89,6 +90,7 @@ test.describe('desktop', () => {
       await worktreeWithCommit('T-3', 'notice.ts', 'dev');
       await agty(standalone, ['task', 'update', 'T-3', '--status', 'review']);
       await agty(standalone, ['task', 'add', BLOCKED, '--project', 'shop', '--status', 'blocked']);
+      await agty(standalone, ['task', 'add', ONGOING, '--project', 'shop', '--status', 'doing']);
 
       // The 자동 복구 turn first: a message sent before idle only queues.
       await expect(await ringOf(page, 'shop')).toHaveAttribute('data-ring', 'idle', { timeout: 45_000 });
@@ -100,11 +102,12 @@ test.describe('desktop', () => {
       const entry = win.getByTestId('confirm-entry');
       await expect(entry).toHaveAttribute('data-count', '3', { timeout: 15_000 });
 
-      // T-208: a row of 진행 중 이슈 opens that issue's card, and 막힌 이슈 the board at its blocked column.
+      // T-208 (T-212: the project row's issue chip): an issue in progress opens that issue's card, and 막힌 이슈
+      // the board at its blocked column.
       const body = win.getByTestId('workbench-body');
-      await win.getByTestId('board-task-row').and(win.locator('[data-task="T-2"]')).click();
+      await win.locator('[data-testid="summary-issue"][data-task="T-5"]').click();
       await expect(body).toHaveAttribute('data-tab', 'tasks');
-      await expect(body.locator('[data-testid="task-card"][data-task-id="T-2"] button[aria-expanded="true"]')).toBeVisible();
+      await expect(body.locator('[data-testid="task-card"][data-task-id="T-5"] button[aria-expanded="true"]')).toBeVisible();
       // T-208: these issues are filed under no goal, so no MVP block of 0/0 and empty bars is drawn.
       await expect(body.getByTestId('mvp-progress')).toHaveCount(0);
       await win.getByRole('button', { name: '요약', exact: true }).click();

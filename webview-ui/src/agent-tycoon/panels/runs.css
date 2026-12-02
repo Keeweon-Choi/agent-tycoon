@@ -1,7 +1,9 @@
 /* T-207 현황판 실행 (RunsPanel.tsx, mock-up board4-runs-desktop): the list of runs on the left, the picked
    run on the right; on a phone one column, the run on its own page. Shapes, lines and fonts through the UI
    tokens, colours from the app's variables only. The bar itself is game/JobRun.tsx RunLane (game.css). */
-.run-root {
+/* The tab's colours, shared with the 요약 (T-212: summary.css draws its panes, chips and tiles with these rules). */
+.run-root,
+.sm-root {
   --run-line: var(--color-devroom-card-line);
   --run-live: var(--color-status-active);
   --run-live-t: var(--color-devroom-blue);
@@ -9,6 +11,8 @@
   --run-ok: var(--color-status-success);
   --run-title: var(--color-devroom-title);
   --run-big: calc(var(--text-base) * 1.7);
+}
+.run-root {
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;

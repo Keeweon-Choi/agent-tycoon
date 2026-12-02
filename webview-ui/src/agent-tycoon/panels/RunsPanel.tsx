@@ -87,7 +87,7 @@ const KIND_ICON: Record<'job' | 'codex' | 'subagent', { pixel: IconName; lucide:
   subagent: { pixel: 'person', lucide: 'users' },
 };
 
-function KindIcon({ kind, size = 16 }: { kind: 'job' | 'codex' | 'subagent'; size?: number }) {
+export function KindIcon({ kind, size = 16 }: { kind: 'job' | 'codex' | 'subagent'; size?: number }) {
   return <Icon name={KIND_ICON[kind].lucide} size={size} pixel={<PixelIcon name={KIND_ICON[kind].pixel} />} />;
 }
 

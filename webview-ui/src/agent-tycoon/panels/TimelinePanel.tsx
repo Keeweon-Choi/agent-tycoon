@@ -12,7 +12,6 @@ import './timeline.css';
 
 import { type CSSProperties, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { Button } from '../../components/ui/Button.js';
 import {
   TIMELINE_AXIS_PX,
   TIMELINE_BAR_PX,
@@ -43,17 +42,15 @@ import { showOffice } from '../hud/hudStore.js';
 import { openMessenger, useMessenger } from '../messenger/messengerStore.js';
 import { reveal } from '../notify/openTarget.js';
 import { useAgtyStore } from '../officeStore.js';
-import { serverLine } from '../serverText.js';
 import { useWaitReasons } from '../waiting.js';
 import { workbenchProjects } from '../workbench/workbenchState.js';
-import { openWorkbench, setWorkbenchTab } from '../workbench/workbenchStore.js';
 import { Face } from './Dashboard.js';
-import { type Approval, approvals } from './dashboardModel.js';
+import { approvals, questionAsks } from './dashboardModel.js';
 import { codexKind, codexStatus, jobStatus, spanText } from './jobs.js';
+import { OwnerToDo } from './OwnerToDo.js';
 import { useNarrow, useRunsScope } from './runsFilter.js';
 import { RunsProjectSelect } from './RunsPanel.js';
 import {
-  type Ask,
   clockText,
   inWindow,
   type Placed,
@@ -278,13 +275,7 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
 
   const inScope = (name: string, project?: string) => !names || names.includes(name) || (!!project && names.includes(project));
   const waits = approvals(reasons, full.officeSnapshot?.orchestrators ?? [], agentTools, (name) => inScope(name));
-  // A question waits since the Lead's message that asked it (its last message, when that is the Lead's).
-  const asks: Ask[] = waits.flatMap((a) => {
-    const c = contacts.find((x) => x.agentId === a.agentId);
-    return a.reason === 'question' && c?.lastKind === 'assistant' && c.lastAt !== undefined
-      ? [{ name: a.name, agentId: a.agentId, since: c.lastAt, text: c.preview ?? null }]
-      : [];
-  });
+  const asks = questionAsks(waits, contacts);
   const asksKey = asks.map((a) => `${a.agentId}:${a.since}`).join();
   const scopedContacts = contacts.filter((c) => inScope(c.name, c.project));
   const contactsKey = scopedContacts.map((c) => `${c.name}:${(c.ownerAt ?? []).join('.')}`).join();
@@ -353,7 +344,6 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
   const ended = shownRuns.filter((r) => r.end !== null).length;
   const failed = shownRuns.filter((r) => r.failed).length;
   const running = shownRuns.length - ended;
-  const reviewCount = (scope ? scope(full) : full).taskBoard?.tasks.filter((x) => x.status === 'review').length ?? 0;
   const permissions = waits.filter((a) => a.reason === 'permission').length;
   const chartH = Math.max(lay.height, TIMELINE_ROW_MIN_PX);
 
@@ -488,7 +478,7 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
             </p>
           )}
         </section>
-        <ToDo waits={waits} asks={asks} reviewCount={reviewCount} now={now} />
+        <OwnerToDo className="tl-todo" waits={waits} asks={asks} project={shown} now={now} />
       </div>
     </div>
   );
@@ -770,57 +760,3 @@ function openRun(panel: 'job' | 'codex', id: string): void {
 }
 
 const exitText = (exit: number | null | undefined) => (typeof exit === 'number' ? ` · ${t('tasks.exec.exit', { code: exit })}` : '');
-
-/** 사장님이 할 일: the questions and permissions waiting on the boss, each answered in its conversation. */
-function ToDo({ waits, asks, reviewCount, now }: { waits: Approval[]; asks: Ask[]; reviewCount: number; now: number }) {
-  return (
-    <section className="sb-panel tl-todo" aria-label={t('timeline.todo.title')} data-testid="timeline-todo">
-      <header className="tl-todo-head">
-        <PixelIcon name="person" className="sb-head-icon" />
-        <h3>{t('timeline.todo.title')}</h3>
-        <span className="tl-count">{waits.length}</span>
-      </header>
-      <p className="tl-todo-sub">{t('timeline.todo.sub')}</p>
-      {waits.length === 0 && <p className="sb-empty">{t('timeline.todo.empty')}</p>}
-      {waits.map((a, i) => {
-        const ask = asks.find((x) => x.agentId === a.agentId);
-        return (
-          <article key={a.agentId} className="tl-ask" data-testid="timeline-todo-card" data-reason={a.reason}>
-            <p className="tl-ask-who">
-              <Face name={a.name} />
-              {t(a.reason === 'question' ? 'timeline.todo.asked' : 'timeline.todo.permission', { name: a.name })}
-              {ask && <span> · {timeAgo(iso(ask.since), now)}</span>}
-            </p>
-            <b className="tl-ask-text">
-              {a.reason === 'question'
-                ? (ask?.text ?? t('boardLook.approval.questionWhat'))
-                : a.what
-                  ? serverLine(a.what)
-                  : t('boardLook.approval.permissionWhat')}
-            </b>
-            <small className="tl-ask-where">{t('timeline.todo.where', { name: a.name })}</small>
-            <Button size="sm" variant={i === 0 ? 'accent' : 'default'} title={t('boardLook.approval.answerTitle')} onClick={() => openMessenger(a.agentId)}>
-              {t('boardLook.approval.answer')}
-            </Button>
-          </article>
-        );
-      })}
-      <button
-        type="button"
-        className="tl-review"
-        data-testid="timeline-todo-review"
-        onClick={() => {
-          setWorkbenchTab('tasks');
-          openWorkbench();
-        }}
-      >
-        <Tile icon="check" tone="warn" />
-        <span className="tl-rowhead-text">
-          <b>{t('timeline.todo.review', { count: reviewCount })}</b>
-          <small>{t('timeline.todo.reviewSub')}</small>
-        </span>
-        <PixelIcon name="right" />
-      </button>
-    </section>
-  );
-}

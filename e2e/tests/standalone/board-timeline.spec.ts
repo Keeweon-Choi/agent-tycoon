@@ -121,7 +121,7 @@ test('the timeline shows the runs by kind, the failed one as failed, a card per 
     'job',
   ]);
   // 사장님이 할 일: the Lead's question as it was written, answered in the messenger.
-  await expect(timeline.getByTestId('timeline-todo-card')).toContainText(QUESTION);
+  await expect(timeline.getByTestId('todo-card')).toContainText(QUESTION);
 
   // A bar opens its card: the stored facts, the exit code, the way to its 실행 entry.
   await bar('job', BAD).click();

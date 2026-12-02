@@ -3,50 +3,14 @@
  * sent (the office's orchestrators, the Task store, the jobs, the feed); nothing is estimated, and a
  * Task carries no progress (F-15), so none is drawn.
  */
-import type { BoardTask, OfficeOrchestrator } from '../../../../core/src/messages.js';
+import type { BoardTask, MessengerContact, OfficeOrchestrator } from '../../../../core/src/messages.js';
 import type { ToolActivity } from '../../office/types.js';
 import type { IconName } from '../game/parts.js';
 import type { WaitReason } from '../waiting.js';
-
-/** The Task statuses the board lists as in progress: someone works on it, or it waits on the owner. A 할 일
- *  answers no "who does what now" (it is the issue board's), so it is left out (IA review 11-06). */
-const OPEN = ['blocked', 'doing', 'review'] as const;
-type OpenStatus = (typeof OPEN)[number];
-/** A row's pill: the Task's own status, or its assignee waiting on the owner (a permission, a question). */
-export type Pill = OpenStatus | WaitReason;
-/** What needs the owner first. */
-const PILL_RANK: Record<Pill, number> = { permission: 0, blocked: 1, question: 2, doing: 3, review: 4 };
-
-export interface TaskRow {
-  task: BoardTask;
-  /** Who works on it: its assignee, else its owner (an unassigned owner is nobody). */
-  who: string | null;
-  pill: Pill;
-}
+import type { Ask } from './timeline.js';
 
 export const taskWho = (task: Pick<BoardTask, 'assignee' | 'owner'>): string | null =>
   task.assignee?.name ?? (task.owner && task.owner.kind !== 'unassigned' ? task.owner.name : null);
-
-/** The Tasks in progress in the picked room, the most urgent first, then the latest change. */
-export function taskRows(
-  tasks: readonly BoardTask[],
-  waitOf: (name: string) => WaitReason | null,
-  inRoom: (project: string) => boolean,
-): TaskRow[] {
-  return tasks
-    .filter((task) => (OPEN as readonly string[]).includes(task.status) && inRoom(task.project))
-    .map((task) => {
-      const who = taskWho(task);
-      // A blocked Task stays blocked whatever its agent does now.
-      const wait = task.status !== 'blocked' && who ? waitOf(who) : null;
-      return { task, who, pill: wait ?? (task.status as OpenStatus) };
-    })
-    .sort(
-      (a, b) =>
-        PILL_RANK[a.pill] - PILL_RANK[b.pill] ||
-        (Date.parse(b.task.updatedAt) || 0) - (Date.parse(a.task.updatedAt) || 0),
-    );
-}
 
 /** The history line the daemon writes when a change made the Task done ("status doing → done", maybe among others). */
 const TO_DONE = /(^|, )status \S+ → done(,|$)/;
@@ -142,6 +106,16 @@ export function approvals(
     out.push({ agentId: o.agentId, name: o.name, reason, what: reason === 'permission' ? (call?.status ?? null) : null });
   }
   return out.sort((a, b) => Number(b.reason === 'permission') - Number(a.reason === 'permission') || a.name.localeCompare(b.name));
+}
+
+/** A question waits since the Lead's message that asked it (its last message, when that is the Lead's). */
+export function questionAsks(waits: readonly Approval[], contacts: readonly Pick<MessengerContact, 'agentId' | 'lastKind' | 'lastAt' | 'preview'>[]): Ask[] {
+  return waits.flatMap((a) => {
+    const c = contacts.find((x) => x.agentId === a.agentId);
+    return a.reason === 'question' && c?.lastKind === 'assistant' && c.lastAt !== undefined
+      ? [{ name: a.name, agentId: a.agentId, since: c.lastAt, text: c.preview ?? null }]
+      : [];
+  });
 }
 
 /** A feed event's mark (the pixel set has no emoji to miss): by its kind only, never guessing an outcome. */

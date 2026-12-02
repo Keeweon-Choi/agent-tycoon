@@ -79,27 +79,6 @@ const faceOf = (by: string) => {
   return a.kind === 'name' && a.name !== CLI_BY ? <Face name={a.name} /> : null;
 };
 
-/** The 요약's row beside 나를 기다림: how many issues wait to be tried, and the way in. */
-export function ConfirmEntry({ count, onStart }: { count: number; onStart: () => void }) {
-  if (count === 0) return null;
-  return (
-    <section className="sb-panel cf-entry" data-testid="confirm-entry" data-count={count}>
-      <span className="cf-stamp">
-        <I name="stamp" pixel="check" />
-      </span>
-      <span className="cf-entry-text">
-        <b>
-          {t('confirm.entry.title')} <span className="sb-num">{count}</span>
-        </b>
-        <small className="sb-muted">{t('confirm.entry.hint')}</small>
-      </span>
-      <Button size="sm" variant="accent" data-testid="confirm-start" onClick={onStart}>
-        {t('confirm.start')}
-      </Button>
-    </section>
-  );
-}
-
 /** The issue's worktree as git sees it (observed), read while the card shows. */
 function useWorktreeOf(task: BoardTask | null): { loading: boolean; worktree: RepoWorktree | undefined } {
   useRepoView(task?.project ?? null);

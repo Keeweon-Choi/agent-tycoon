@@ -10,18 +10,23 @@ import { t } from '../../i18n/index.js';
 import { openBoard } from '../board/boardOpen.js';
 import { useAgtyStore } from '../officeStore.js';
 import { workCounts } from '../panels/jobs.js';
+import { runningCount } from '../panels/runsModel.js';
 import { useChangeKey } from './gameLooks.js';
 import { heatLook } from './gameState.js';
 import { openJobs } from './openJobs.js';
 import { PixelIcon, SegBar, type SegTone } from './parts.js';
 
-/** Jobs running now and waiting (the records alone, jobs.workCounts); 0 dimmed; a click opens the jobs. */
+/** Runs going now (the 실행 tab's count, runsModel.runningCount) and jobs and Codex tasks waiting
+ *  (jobs.workCounts); 0 dimmed; a click opens the 실행 tab. */
 export function JobCounter({ chip = false }: { chip?: boolean }) {
-  const { officeJobs, codexTasks } = useAgtyStore();
-  const n = workCounts(officeJobs?.jobs ?? [], codexTasks?.tasks ?? []);
+  const { officeJobs, codexTasks, subagentRuns } = useAgtyStore();
+  const jobs = officeJobs?.jobs ?? [];
+  const codex = codexTasks?.tasks ?? [];
+  const n = workCounts(jobs, codex);
+  const running = runningCount({ jobs, codex, subagents: subagentRuns });
   const waiting = n.queued + n.gpuWait + n.limit;
-  const roll = useChangeKey(n.running);
-  const title = t('game.hud.jobsTitle', { running: n.running, waiting });
+  const roll = useChangeKey(running);
+  const title = t('game.hud.jobsTitle', { running, waiting });
   return (
     <button
       type="button"
@@ -29,13 +34,13 @@ export function JobCounter({ chip = false }: { chip?: boolean }) {
       title={title}
       aria-label={title}
       data-testid="hud-jobs"
-      data-count={n.running}
+      data-count={running}
       onClick={openJobs}
     >
       <PixelIcon name="case" />
       <span className="game-cnt-box">
-        <span key={roll} className="game-cnt-v" data-zero={n.running === 0 || undefined} data-roll={roll ? '' : undefined}>
-          {n.running}
+        <span key={roll} className="game-cnt-v" data-zero={running === 0 || undefined} data-roll={roll ? '' : undefined}>
+          {running}
         </span>
       </span>
       {!chip && <span className="game-gx-r">{t('game.hud.jobs')}</span>}

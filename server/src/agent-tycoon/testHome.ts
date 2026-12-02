@@ -231,6 +231,16 @@ export function pagePins(
   return defaults;
 }
 
+/** The environment every WebKit a test starts gets: Mesa renders in software. Without it WebKit opens the
+ *  WSL graphics device (/dev/dxg), and on this PC's Windows 10 that can stop the whole machine (a defect in
+ *  dxgmms2.sys with no fix; three blue screens during WebKit runs, 11-22 and 12-02). Never launch WebKit
+ *  without it. Given as `env` it replaces the process's own, hence the copy. */
+export const WEBKIT_ENV: Record<string, string> = {
+  ...(Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>),
+  LIBGL_ALWAYS_SOFTWARE: '1',
+  GALLIUM_DRIVER: 'llvmpipe',
+};
+
 /** The one way tests start Chromium: always --disable-gpu (the GPU belongs to
  *  other workloads on this PC), merged with the runner's own args, and checked.
  *  Terminal panes draw with the DOM renderer (the runners read .xterm-rows).
@@ -241,13 +251,13 @@ export function pagePins(
  *  lower screen for a while); `pushBanner: true` keeps it, for a runner that tests it.
  *  Contexts use Korean so the runners' Korean selectors remain stable; a runner
  *  may explicitly request another locale. `webkit: true` starts Playwright's WebKit instead (the
- *  iPhone's engine; it has no GPU switch to check), with the same context defaults. */
+ *  iPhone's engine; it has no GPU switch to check, so it gets WEBKIT_ENV), with the same context defaults. */
 export async function launchBrowser(
   opts: LaunchOptions & { officeHours?: boolean; pushBanner?: boolean; webkit?: boolean; partyFrame?: boolean } = {},
 ): Promise<Browser> {
   const { officeHours, pushBanner, webkit: useWebkit, partyFrame, ...launch } = opts;
   const browser = useWebkit
-    ? await webkit.launch(launch)
+    ? await webkit.launch({ ...launch, env: { ...WEBKIT_ENV, ...launch.env } })
     : await chromium.launch({ ...launch, args: ['--disable-gpu', ...(launch.args ?? [])] });
   try {
     if (!useWebkit) await assertNoGpu(browser);

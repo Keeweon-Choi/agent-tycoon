@@ -83,39 +83,35 @@ export function EngineNotes({ project: p }: { project: EngineProject }) {
   );
 }
 
-/** Top of the 현황판 while the engine runs: its add forms live with the engine. */
-export function EngineSection() {
+/**
+ * The 요약's one way to add a project (T-212, the 개발실 calls the same act 프로젝트 추가): it offers the
+ * engine's three ways in, each under its own name; 모두 옮기기 stays beside it while it applies.
+ */
+export function ProjectAdd() {
   const { state } = useEngineStore();
   const canAct = useCanAct();
-  if (!state) return null;
+  const [open, setOpen] = useState(false);
+  if (!state || !canAct) return null;
   return (
-    <section aria-label={t('engine.section')} className="space-y-8">
-      {state.warnings?.map((w) => (
-        <p key={w} className="text-xs text-yellow-300 break-words">
-          ⚠ {serverLine(w)}
-        </p>
-      ))}
-      {canAct && (
-        <div className="flex flex-wrap gap-8">
+    <div className="sm-add" data-testid="summary-add">
+      <button type="button" className="sm-add-btn" aria-expanded={open} data-testid="summary-add-open" onClick={() => setOpen(!open)}>
+        {t('devroom.add.button')}
+      </button>
+      {open && (
+        <>
           <Button size="sm" onClick={() => engineOpenForm(null)}>
             {t('engine.addOrchestrator')}
           </Button>
-          <Button
-            size="sm"
-            onClick={() => window.dispatchEvent(new Event('agty-import-open'))}
-          >
+          <Button size="sm" onClick={() => window.dispatchEvent(new Event('agty-import-open'))}>
             {t('engine.import')}
           </Button>
-          <Button
-            size="sm"
-            onClick={() => engineOpenForm(null, { newOffice: true })}
-          >
+          <Button size="sm" onClick={() => engineOpenForm(null, { newOffice: true })}>
             {t('engine.addOffice')}
           </Button>
-          {(state.moveAll || state.projects.some((p) => !p.provider)) && <MoveAllButton moving={state.moveAll} />}
-        </div>
+        </>
       )}
-    </section>
+      {(state.moveAll || state.projects.some((p) => !p.provider)) && <MoveAllButton moving={state.moveAll} />}
+    </div>
   );
 }
 

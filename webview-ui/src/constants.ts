@@ -1961,15 +1961,11 @@ export const CONFIRM_PRESS_GUARD_MS = 600;
 export const CONFIRM_GROUP_ROWS = 4;
 /** T-182: the icon size of the card's tags, buttons and queue (the mock-up's 15 px glyphs). */
 export const CONFIRM_ICON_PX = 16;
-/** Tasks in progress shown before 더 보기. */
-export const BOARD_LOOK_TASK_ROWS = 6;
 /** Feed events in 최근 활동. */
 export const BOARD_LOOK_ACTIVITY_ROWS = 6;
 /** A face in a row (a mug shot's side). */
 export const BOARD_LOOK_FACE_PX = 24;
-/** Cells of a 시스템 요약 bar. */
-export const BOARD_LOOK_METER_SEGMENTS = 10;
-/** A load from this share reads warn, then bad. */
+/** A usage window used up to this share reads warn, then bad (the 요약's usage chips). */
 export const BOARD_LOOK_WARN_FRAC = 0.7;
 export const BOARD_LOOK_BAD_FRAC = 0.9;
 

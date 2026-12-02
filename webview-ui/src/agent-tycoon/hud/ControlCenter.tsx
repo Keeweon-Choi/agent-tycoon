@@ -34,7 +34,7 @@ import { bodyOf, mergeNews, type NewsItem } from '../notify/newsList.js';
 import type { OpenTarget } from '../notify/NoticeLayer.js';
 import { markRead, unreadCount, useNotices } from '../notify/notices.js';
 import { useAgtyStore } from '../officeStore.js';
-import { workCounts } from '../panels/jobs.js';
+import { runningCount } from '../panels/runsModel.js';
 import { openSettings } from '../settingsOpen.js';
 import { useUiTheme } from '../uiTheme.js';
 import { useWaitReasons } from '../waiting.js';
@@ -361,7 +361,7 @@ export function ControlCenter({
   onOpenNotice: OpenTarget;
 }) {
   const { items, clearedAt } = useNotices();
-  const { events, usageState, officeJobs, codexTasks } = useAgtyStore();
+  const { events, usageState, officeJobs, codexTasks, subagentRuns } = useAgtyStore();
   const reasons = useWaitReasons();
   const looks = useGameLooks();
   const [local, setLocal] = useState<CcLocal>(null);
@@ -386,7 +386,8 @@ export function ControlCenter({
   }, [view]);
   const toggleAgent = (id: string) => setOpenAgents((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   const working = ids.filter((id) => partyState(reasons[id], looks?.statusFor(id) ?? null) === 'work').length;
-  const jobs = workCounts(officeJobs?.jobs ?? [], codexTasks?.tasks ?? []).running;
+  // The 실행 tab's 실행 중: jobs, Codex tasks and sub-agents (runsModel.runningCount).
+  const jobs = runningCount({ jobs: officeJobs?.jobs ?? [], codex: codexTasks?.tasks ?? [], subagents: subagentRuns });
 
   const show = (next: CcPart) => {
     if (next === 'notices') openWindow('notices');

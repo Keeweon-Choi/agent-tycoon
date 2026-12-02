@@ -12,6 +12,7 @@ import {
   rowView,
   runItems,
   runList,
+  runningCount,
   staleBar,
   viewKey,
   waited,
@@ -52,6 +53,17 @@ function items(input: { jobs?: OfficeJob[]; codex?: CodexTask[]; subagents?: Sub
   const runs = timelineRuns({ jobs: input.jobs ?? [], codex: input.codex ?? [], subagents: input.subagents ?? [], tasks: input.tasks ?? [], leads: new Set(), now });
   return runItems(runs, { jobs: input.jobs ?? [], codex: input.codex ?? [] }, now);
 }
+
+describe('one running count for the whole app', () => {
+  it('the shared count is the runs tab head over the same records: jobs, Codex and sub-agents running', () => {
+    const jobs = [job('run'), job('gpu', { started: null, created: iso(2), gpu: 'queued' })];
+    const tasks = [codex('cx'), codex('cq', { started: null })];
+    const subagents = [sub('s-live'), sub('s-done', { ended: iso(1) })];
+    const tab = runList(items({ jobs, codex: tasks, subagents }), 'all', DAY).running;
+    expect(runningCount({ jobs, codex: tasks, subagents })).toBe(tab);
+    expect(tab).toBe(3);
+  });
+});
 
 describe('the list of runs', () => {
   it('puts running runs first, measured before unmeasured, and counts the chips and the projects', () => {

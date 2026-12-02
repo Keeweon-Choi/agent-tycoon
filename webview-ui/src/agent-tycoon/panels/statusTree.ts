@@ -1,11 +1,8 @@
 /**
  * The office's rooms (an engine project's room, or a project folder) → orchestrators, and how an
- * orchestrator reads like its office character (pure). A5: the 현황판's filter (the room picked and
- * the unticked Task states), remembered per device in localStorage behind try/catch: a blocked store
- * starts from the defaults. (The orchestrator tree it once kept is gone: the party is the one list.)
+ * orchestrator reads like its office character (pure). (The orchestrator tree and the 현황판's room
+ * filter it once kept are gone: the party is the one list, and the 요약 has a row per project.)
  */
-import { useSyncExternalStore } from 'react';
-
 import type { OfficeOrchestrator, OfficeSnapshot } from '../../../../core/src/messages.js';
 import { t } from '../../i18n/index.js';
 import type { ToolActivity } from '../../office/types.js';
@@ -104,64 +101,4 @@ export function leadRings(
   return (snap.officeSnapshot?.orchestrators ?? [])
     .filter((o) => !workers.has(o.name))
     .map((o) => rowLook(o, o.agentId != null ? tools[o.agentId] : undefined, ctx, o.agentId != null && reasons[o.agentId] === 'question').ring);
-}
-
-// ── The board's filter, per device ────────────────────────────
-
-export interface BoardFilter {
-  /** The one room the board shows (the left column's pick), or every room. */
-  room: string | null;
-}
-
-const DEFAULT_FILTER: BoardFilter = { room: null };
-export const BOARD_FILTER_KEY = 'agty.board-filter';
-
-export function parseFilter(raw: string | null): BoardFilter {
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(raw ?? 'null');
-  } catch {
-    /* junk: the defaults */
-  }
-  if (!parsed || typeof parsed !== 'object') return DEFAULT_FILTER;
-  const v = parsed as Partial<Record<keyof BoardFilter, unknown>>;
-  return { room: typeof v.room === 'string' ? v.room : null };
-}
-
-function read(): BoardFilter {
-  try {
-    return parseFilter(localStorage.getItem(BOARD_FILTER_KEY));
-  } catch {
-    return DEFAULT_FILTER;
-  }
-}
-
-let filter = read();
-const listeners = new Set<() => void>();
-
-function set(next: BoardFilter): void {
-  filter = next;
-  try {
-    localStorage.setItem(BOARD_FILTER_KEY, JSON.stringify(next));
-  } catch {
-    // Private mode or a locked-down webview: this visit still remembers it.
-  }
-  listeners.forEach((listener) => listener());
-}
-
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-export const boardFilter = () => filter;
-export const useBoardFilter = () => useSyncExternalStore(subscribe, boardFilter);
-
-export const setRoomFilter = (room: string | null) => set({ ...filter, room });
-
-/** What a page load does: read the stored state again (tests). */
-export function reloadBoardFilter(): void {
-  filter = read();
-  listeners.forEach((listener) => listener());
 }

@@ -615,78 +615,9 @@
   background: repeating-linear-gradient(90deg, var(--tl-owner) 0 calc(5px * var(--ui-scale)), transparent calc(5px * var(--ui-scale)) calc(8px * var(--ui-scale)));
 }
 
-/* ── 사장님이 할 일 ── */
+/* ── 사장님이 할 일 (OwnerToDo.tsx, its look in todo.css): its width beside the chart ── */
 .tl-todo {
   flex: 0 0 calc(380px * var(--ui-scale));
-  min-width: 0;
-  padding: calc(14px * var(--ui-scale));
-  display: flex;
-  flex-direction: column;
-  gap: calc(10px * var(--ui-scale));
-  border-color: var(--color-devroom-conf-line);
-}
-.tl-todo-head {
-  display: flex;
-  align-items: center;
-  gap: calc(8px * var(--ui-scale));
-}
-.tl-todo-head h3 {
-  flex: 1 1 auto;
-  font-size: calc(var(--text-base) * var(--ui-title-scale));
-  font-weight: var(--ui-weight-strong);
-  color: var(--color-devroom-title);
-}
-.tl-count {
-  min-width: calc(26px * var(--ui-scale));
-  padding: 0 calc(8px * var(--ui-scale));
-  border-radius: var(--ui-r-pill);
-  background: var(--color-devroom-conf-bg);
-  color: var(--color-devroom-conf);
-  text-align: center;
-  font-weight: var(--ui-weight-strong);
-}
-.tl-todo-sub {
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-}
-.tl-ask {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: calc(6px * var(--ui-scale));
-  padding: calc(12px * var(--ui-scale));
-  border-radius: var(--ui-r-card);
-  border: var(--ui-bw) solid var(--tl-line);
-  background: var(--color-devroom-card);
-}
-.tl-ask-who {
-  display: flex;
-  align-items: center;
-  gap: calc(8px * var(--ui-scale));
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-}
-.tl-ask-text {
-  font-size: var(--text-base);
-  font-weight: var(--ui-weight-strong);
-  color: var(--color-devroom-title);
-  overflow-wrap: anywhere;
-}
-.tl-ask-where {
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-}
-.tl-review {
-  display: flex;
-  align-items: center;
-  gap: calc(10px * var(--ui-scale));
-  padding: calc(10px * var(--ui-scale)) calc(4px * var(--ui-scale));
-  border-top: 1px solid var(--tl-line);
-  text-align: left;
-  cursor: pointer;
-}
-.tl-review .tl-rowhead-text {
-  flex: 1 1 auto;
 }
 
 /* A phone or a narrow window: narrower heads; the chart scrolls sideways under them. */

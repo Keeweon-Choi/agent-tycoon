@@ -33,6 +33,7 @@ import {
   REPO_ROOT,
   sparePort,
   startDaemon,
+  WEBKIT_ENV,
 } from '../../server/src/agent-tycoon/testHome.js';
 
 const port = sparePort();
@@ -440,7 +441,7 @@ async function main(): Promise<void> {
       await scenario('desktop-chromium', chromium, { viewport: { width: 1280, height: 800 } }, false, true);
       await scenario('phone-chromium', chromium, chromiumPhone, true, false);
     }
-    safari = await webkit.launch();
+    safari = await webkit.launch({ env: WEBKIT_ENV });
     await scenario('phone-webkit', safari, webkitPhone, true, only === 'webkit');
     check(pageErrors.length === 0, `no page errors${pageErrors.length ? `: ${pageErrors[0]}` : ''}`);
     if (NO_RANGE) console.log('(negative control build: Range was expected to fail above)');
