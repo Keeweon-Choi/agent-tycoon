@@ -15,6 +15,7 @@ import {
   deviceGroups,
   groupRows,
   lastWriter,
+  pickable,
   pressAllowed,
   retryable,
   reviewEntry,
@@ -96,6 +97,49 @@ describe('confirm queue', () => {
   it('an answer the daemon has not applied yet is not shown again', () => {
     const queue = confirmQueue([task('T-1', {}, 1), task('T-2', {}, 2)], () => true, { 'T-1': 'done' });
     expect(currentTask(queue, { 'T-1': 'done' })?.id).toBe('T-2');
+  });
+});
+
+describe('confirm card after a pick (T-256)', () => {
+  const queue = confirmQueue(['T-1', 'T-2', 'T-3', 'T-4'].map((id, i) => task(id, {}, i)), () => true, {});
+
+  it('no pick equals the old order: the first waiting one, then the next after each answer', () => {
+    const answered: Record<string, 'done'> = {};
+    const seen: string[] = [];
+    let from: string | null = null;
+    for (let i = 0; i < 4; i++) {
+      const now = currentTask(queue, answered, from);
+      seen.push(now?.id ?? '-');
+      if (!now) break;
+      answered[now.id] = 'done';
+      from = now.id;
+    }
+    expect(seen).toEqual(['T-1', 'T-2', 'T-3', 'T-4']);
+    expect(currentTask(queue, answered, from)).toBeNull();
+  });
+
+  it('stays on its issue while that waits, whatever waits before it', () => {
+    expect(currentTask(queue, {}, 'T-3')?.id).toBe('T-3');
+    expect(currentTask(queue, { 'T-2': 'later' }, 'T-3')?.id).toBe('T-3');
+  });
+
+  it('after an answer it moves on to the next waiting one after it, wrapping round to the top', () => {
+    expect(currentTask(queue, { 'T-2': 'done' }, 'T-2')?.id).toBe('T-3');
+    expect(currentTask(queue, { 'T-2': 'later', 'T-3': 'back' }, 'T-2')?.id).toBe('T-4');
+    expect(currentTask(queue, { 'T-4': 'done' }, 'T-4')?.id).toBe('T-1');
+    expect(currentTask(queue, { 'T-1': 'done', 'T-3': 'done', 'T-4': 'done' }, 'T-3')?.id).toBe('T-2');
+    expect(currentTask(queue, { 'T-1': 'done', 'T-2': 'done', 'T-3': 'done', 'T-4': 'later' }, 'T-3')).toBeNull();
+  });
+
+  it('an issue no longer in the list: the first waiting one', () => {
+    expect(currentTask(queue, { 'T-1': 'done' }, 'T-9')?.id).toBe('T-2');
+    expect(currentTask([], {}, 'T-1')).toBeNull();
+  });
+
+  it('a row can be pressed while it waits or was put off, not once confirmed, sent back, sending or gone from review', () => {
+    const [a, b] = [task('T-1', {}, 1), task('T-2', { status: 'done' }, 2)];
+    expect([pickable(a, {}), pickable(a, { 'T-1': 'later' })]).toEqual([true, true]);
+    expect([pickable(a, { 'T-1': 'done' }), pickable(a, { 'T-1': 'back' }), pickable(b, {}), pickable(b, { 'T-2': 'later' })]).toEqual([false, false, false, false]);
   });
 });
 

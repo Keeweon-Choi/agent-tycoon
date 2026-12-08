@@ -3330,7 +3330,7 @@ export const ko = {
   'confirm.mark.now': '지금',
   'confirm.mark.sending': '보내는 중',
   'confirm.more': '+{count} 더 보기',
-  'confirm.queueNote': "'확인했어요'를 누른 것만 끝남이 돼요. 나중에로 넘긴 것은 검토에 그대로 남아요.",
+  'confirm.queueNote': "줄을 누르면 그 이슈를 먼저 볼 수 있어요. '확인했어요'를 누른 것만 끝남이 돼요. 나중에로 넘긴 것은 검토에 그대로 남아요.",
   'confirm.problem': '무엇이 문제였나요',
   'confirm.change': '무엇을 바꿨나요',
   'confirm.detail': '이슈 설명',

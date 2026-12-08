@@ -289,7 +289,11 @@ export function timelineLinks(runs: readonly TimelineRun[]): TimelineLink[] {
   const byIssue = new Map<BoardTask, TimelineRun[]>();
   for (const r of runs) if (r.issue) byIssue.set(r.issue, [...(byIssue.get(r.issue) ?? []), r]);
   for (const [task, list] of byIssue) {
-    const sorted = [...list].sort((a, b) => a.start - b.start);
+    // A job's start is whole seconds: runs started in one second go in the order they were recorded on the
+    // issue (T-253: the daemon lists `<id>-2` before `<id>`, so a retry came first and its pair was lost).
+    const order = new Map((task.executions ?? []).map((e, i) => [e.id, i]));
+    const at = (r: TimelineRun) => order.get(r.key) ?? order.size;
+    const sorted = [...list].sort((a, b) => a.start - b.start || at(a) - at(b));
     for (let i = 1; i < sorted.length; i++) {
       const [a, b] = [sorted[i - 1], sorted[i]];
       const aEnd = a.mark ? a.start : a.end;

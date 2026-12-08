@@ -7,7 +7,9 @@
  * line as its note and sends the project's Lead a message from the owner. On a phone the answers stay in a
  * bar above the dock while the card and the queue scroll. T-250: 아직 이상해요 can carry a picture: it goes up
  * with the answer (a failed upload sends and changes nothing and says why on its chip), rides the issue's note and
- * the Lead's message as `[첨부]` lines, and the card shows it back as a chip, never as a raw path.
+ * the Lead's message as `[첨부]` lines, and the card shows it back as a chip, never as a raw path. T-256: any row of
+ * the list opens its issue (the card moves on from where it is), what he typed under 아직 이상해요 survives a look at
+ * another issue, a row put off with 나중에 comes back, and on a phone the card's top is brought into view.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,9 +36,10 @@ const GUARD_MS = 700;
 const PICTURES = ['agent-tycoon/artifacts/art-floor/05-floors-phone.png', 'agent-tycoon/artifacts/art-floor/04-floors-phone-open.png'];
 
 const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t250');
-const copyShots = (names: string[]) => {
-  fs.mkdirSync(ARTIFACTS, { recursive: true });
-  for (const name of names) fs.copyFileSync(shot(name), path.join(ARTIFACTS, name));
+const ARTIFACTS_PICK = path.join(__dirname, '../../../agent-tycoon/artifacts/t256');
+const copyShots = (names: string[], dir = ARTIFACTS) => {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of names) fs.copyFileSync(shot(name), path.join(dir, name));
 };
 const PICTURE = { name: 'screen.png', mimeType: 'image/png', buffer: () => fs.readFileSync(path.join(REPO_ROOT, PICTURES[0])) };
 const EARLIER = '잘리던 곳을 고쳤어요';
@@ -237,6 +240,133 @@ test.describe('desktop', () => {
     }
   });
 
+  test('a row of the list opens its issue: the card moves on from there, his line survives, a put-off row comes back @area:board', async ({
+    page,
+    standalone,
+  }) => {
+    test.slow();
+    // Five issues for the phone and one for the PC: the phone group holds the card, so it shows all five rows.
+    for (let i = 1; i <= 6; i++) {
+      // Through doing, as a Lead does: the move into review is what the list's order is read from.
+      await agty(standalone, ['task', 'add', `확인할 일 ${i}`, '--project', 'shop', '--status', 'doing', '--check-device', i <= 5 ? 'phone' : 'pc']);
+      await agty(standalone, ['task', 'update', `T-${i}`, '--status', 'review']);
+    }
+    await expect(await ringOf(page, 'shop')).toHaveAttribute('data-ring', 'idle', { timeout: 45_000 });
+    const { flow, card } = await startConfirm(page, 6);
+    const row = (id: string) => flow.locator(`[data-testid="confirm-queue-row"][data-task="${id}"]`);
+    const phoneRows = flow.locator('[data-testid="confirm-queue"] section[data-device="phone"] [data-testid="confirm-queue-row"]');
+    await expect(card).toHaveAttribute('data-task', 'T-1');
+    await expect(row('T-1')).toHaveAttribute('aria-current', 'true');
+    await expect(phoneRows).toHaveCount(5);
+
+    // A row further down opens its issue; the head reads its place; the first row waits again.
+    await row('T-4').click();
+    await expect(card).toHaveAttribute('data-task', 'T-4');
+    await expect(flow.getByTestId('confirm-count')).toHaveText('확인 4 / 6');
+    await expect(row('T-4')).toHaveAttribute('data-mark', 'now');
+    await expect(row('T-4')).toHaveAttribute('aria-current', 'true');
+    await expect(row('T-1')).toHaveAttribute('data-mark', 'waiting');
+    await expect(row('T-1')).not.toHaveAttribute('aria-current', 'true');
+    await expect(phoneRows).toHaveCount(5);
+
+    // His line and a file under 아직 이상해요 are still there when he comes back, with the line unfolded.
+    await card.getByTestId('confirm-no').click();
+    await card.getByRole('textbox', { name: '무엇이 이상한가요' }).fill(LINE);
+    await card.getByTestId('confirm-file').setInputFiles({ ...PICTURE, buffer: PICTURE.buffer() });
+    await expect(card.getByTestId('confirm-chips')).toContainText('screen.png');
+    await row('T-6').click();
+    await expect(card).toHaveAttribute('data-task', 'T-6');
+    await expect(card.getByRole('textbox', { name: '무엇이 이상한가요' })).toHaveCount(0);
+    await expect(phoneRows).toHaveCount(5);
+    await row('T-4').click();
+    await expect(card).toHaveAttribute('data-task', 'T-4');
+    await expect(card.getByRole('textbox', { name: '무엇이 이상한가요' })).toHaveValue(LINE);
+    await expect(card.getByTestId('confirm-chips')).toContainText('screen.png');
+
+    // Confirming it moves the card to the next waiting issue after it.
+    await page.waitForTimeout(GUARD_MS);
+    await card.getByTestId('confirm-yes').click();
+    await expect(card).toHaveAttribute('data-task', 'T-5');
+    await expect(flow.getByTestId('confirm-count')).toHaveText('확인 5 / 6');
+    await expect.poll(async () => (await agty(standalone, ['task', 'show', 'T-4'])).task?.status).toBe('done');
+    await expect(row('T-4')).toHaveAttribute('data-mark', 'done');
+    expect(await row('T-4').evaluate((el) => el.tagName)).not.toBe('BUTTON');
+
+    // Put off with 나중에: the card goes on (wrapping round to the top), the row is marked, and pressing it brings the issue back.
+    await page.waitForTimeout(GUARD_MS);
+    await card.getByTestId('confirm-later').click();
+    await expect(card).toHaveAttribute('data-task', 'T-6');
+    await expect(row('T-5')).toHaveAttribute('data-mark', 'later');
+    await row('T-5').click();
+    await expect(card).toHaveAttribute('data-task', 'T-5');
+    await expect(row('T-5')).toHaveAttribute('data-mark', 'now');
+    await page.waitForTimeout(GUARD_MS);
+    await card.getByTestId('confirm-yes').click();
+    await expect.poll(async () => (await agty(standalone, ['task', 'show', 'T-5'])).task?.status).toBe('done');
+    await expect(card).toHaveAttribute('data-task', 'T-6');
+
+    // A double click on a row ends on that row's issue; the list did not move under the pointer.
+    await row('T-2').dblclick();
+    await expect(card).toHaveAttribute('data-task', 'T-2');
+    await expect(row('T-2')).toHaveAttribute('data-mark', 'now');
+    await expect(phoneRows).toHaveCount(5);
+    await flow.getByTestId('confirm-queue').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: shot('desktop-picked.png') });
+    copyShots(['desktop-picked.png'], ARTIFACTS_PICK);
+  });
+
+  test('a pick in a list taller than the window keeps his place: the list scrolls on its own beside the card @area:board', async ({
+    page,
+    standalone,
+  }) => {
+    test.slow();
+    for (let i = 1; i <= 16; i++) {
+      await agty(standalone, ['task', 'add', `긴 목록의 일 ${i}`, '--project', 'shop', '--status', 'doing', '--check-device', 'phone']);
+      await agty(standalone, ['task', 'update', `T-${i}`, '--status', 'review']);
+    }
+    await page.setViewportSize({ width: 1440, height: 640 });
+    const { win, flow, card } = await startConfirm(page, 16);
+    await expect(card).toHaveAttribute('data-task', 'T-1');
+    const queue = flow.getByTestId('confirm-queue');
+    const rows = queue.locator('.cf-qb');
+    const row = (id: string) => flow.locator(`[data-testid="confirm-queue-row"][data-task="${id}"]`);
+    // The list is taller than the window: it scrolls inside itself.
+    expect(await rows.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    // The body scrolls too (the card is taller than what is left of the window): the list stays in view while it does.
+    const scrolled = await flow.evaluate((el) => {
+      for (let up = el.parentElement; up; up = up.parentElement)
+        if (/auto|scroll/.test(getComputedStyle(up).overflowY)) {
+          up.scrollTop = up.scrollHeight;
+          return up.scrollTop;
+        }
+      return 0;
+    });
+    expect(scrolled).toBeGreaterThan(0);
+    await expect(queue).toBeInViewport({ ratio: 0.98 });
+    await rows.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    const place = async (id: string) => (await row(id).boundingBox())!.y;
+
+    // The last row: it opens its issue where it stands, and the card shows from its top.
+    const before = await place('T-16');
+    await row('T-16').click();
+    await expect(card).toHaveAttribute('data-task', 'T-16');
+    await expect(row('T-16')).toHaveAttribute('data-mark', 'now');
+    await expect(row('T-16')).toBeInViewport();
+    expect(Math.abs((await place('T-16')) - before)).toBeLessThanOrEqual(1);
+    await expect(card.locator('h2')).toBeInViewport();
+    await expect(queue.locator('.cf-ph')).toBeInViewport();
+
+    // Another row near it, without scrolling again.
+    const near = await place('T-15');
+    await row('T-15').click();
+    await expect(card).toHaveAttribute('data-task', 'T-15');
+    expect(Math.abs((await place('T-15')) - near)).toBeLessThanOrEqual(1);
+    await expect(card.locator('h2')).toBeInViewport();
+    await expect(win).toBeVisible();
+    await page.screenshot({ path: shot('desktop-long-list.png') });
+    copyShots(['desktop-long-list.png'], ARTIFACTS_PICK);
+  });
+
   test('still wrong with a picture: it goes up with the answer, rides the note and the lead, and reads back as a chip @area:board', async ({
     page,
     standalone,
@@ -370,6 +500,27 @@ test.describe('phone', () => {
     await page.getByTestId('confirm-queue').scrollIntoViewIfNeeded();
     await expect(bar).toBeInViewport();
     await page.screenshot({ path: shot('confirm-phone-queue.png') });
+  });
+
+  test('on a phone a pick brings the top of the card into view @area:board', async ({ page, standalone }) => {
+    for (let i = 1; i <= 4; i++) await agty(standalone, ['task', 'add', `폰에서 볼 일 ${i}`, '--project', 'shop', '--status', 'review', '--check-device', 'phone']);
+    await page.locator('[data-dock="board"]').tap();
+    const entry = page.getByTestId('confirm-entry');
+    await expect(entry).toHaveAttribute('data-count', '4', { timeout: 15_000 });
+    await entry.getByTestId('confirm-start').tap();
+    const card = page.getByTestId('confirm-card');
+    await expect(card).toHaveAttribute('data-task', 'T-1');
+    // The list is under the card: scrolled to it, the card's title is out of sight.
+    await page.getByTestId('confirm-queue').scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.querySelector('[data-testid="confirm-queue"]')?.scrollIntoView({ block: 'end' }));
+    await expect(card.locator('h2')).not.toBeInViewport();
+    await page.locator('[data-testid="confirm-queue-row"][data-task="T-3"]').tap();
+    await expect(card).toHaveAttribute('data-task', 'T-3');
+    await expect(card.locator('h2')).toBeInViewport();
+    await expect(page.getByTestId('confirm-answers-bar')).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: shot('phone-picked.png') });
+    copyShots(['phone-picked.png'], ARTIFACTS_PICK);
   });
 
   test('on a phone a picture chip sits under the line and the answer stays on screen @area:board', async ({ page, standalone }) => {

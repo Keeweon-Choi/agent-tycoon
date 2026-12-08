@@ -43,6 +43,7 @@ import {
   deviceOf,
   groupRows,
   lastWriter,
+  pickable,
   pressAllowed,
   retryable,
   reviewEntry,
@@ -65,6 +66,12 @@ function DeviceIcon({ device }: { device: DeviceGroup }) {
       </span>
     );
   return <I name="file-text" pixel="scroll" />;
+}
+
+/** The nearest ancestor that scrolls vertically (the window's body), or null when the page itself does. */
+function scrollParent(el: HTMLElement | null): HTMLElement | null {
+  for (let up = el?.parentElement; up; up = up.parentElement) if (/auto|scroll/.test(getComputedStyle(up).overflowY)) return up;
+  return null;
 }
 
 /** The time of a press (read in the handlers, never while drawing). */
@@ -254,6 +261,10 @@ function Card({
   worktree,
   open,
   setOpen,
+  line,
+  setLine,
+  chips,
+  setChips,
   onAnswer,
   onBack,
 }: {
@@ -264,13 +275,16 @@ function Card({
   worktree: RepoWorktree | undefined;
   open: boolean;
   setOpen: (open: boolean) => void;
+  /** His line and files under 아직 이상해요: held by the flow, so a look at another issue keeps them. */
+  line: string;
+  setLine: (line: string) => void;
+  chips: AttachmentChip[];
+  setChips: (chips: AttachmentChip[]) => void;
   onAnswer: (answer: ConfirmAnswer) => void;
   /** Send 아직 이상해요 with his line and files; resolves to what the form must say (null: nothing to say). */
   onBack: (line: string, chips: AttachmentChip[], onChips: (chips: AttachmentChip[]) => void) => Promise<string | null>;
 }) {
-  const [line, setLine] = useState('');
   // T-250: his files (the messenger composer's chips and upload), the form's own problem line, and the wait while they go up.
-  const [chips, setChips] = useState<AttachmentChip[]>([]);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -403,7 +417,7 @@ function Card({
                   value={line}
                   maxLength={CONFIRM_LINE_MAX}
                   placeholder={t('confirm.linePlaceholder')}
-                  autoFocus
+                  autoFocus={!line && chips.length === 0}
                   onChange={(e) => setLine(e.target.value)}
                   onPaste={paste}
                 />
@@ -455,9 +469,24 @@ function Card({
   );
 }
 
-function Queue({ queue, answered, current }: { queue: BoardTask[]; answered: Record<string, ConfirmAnswer>; current: BoardTask | null }) {
+function Queue({
+  queue,
+  answered,
+  current,
+  onPick,
+}: {
+  queue: BoardTask[];
+  answered: Record<string, ConfirmAnswer>;
+  current: BoardTask | null;
+  onPick: (task: BoardTask) => void;
+}) {
   const [open, setOpen] = useState<Partial<Record<DeviceGroup, boolean>>>({});
   const left = queue.filter((task) => task.status === 'review' && answered[task.id] === undefined).length;
+  // A pick pins the group of the card he leaves and the one of the issue he opens, so no row moves under the pointer.
+  const pick = (task: BoardTask) => {
+    if (current) setOpen((held) => ({ ...held, [deviceOf(current)]: true, [deviceOf(task)]: true }));
+    onPick(task);
+  };
   return (
     <aside className="cf-pn cf-qp" data-testid="confirm-queue" aria-label={t('confirm.queue')}>
       <div className="cf-ph">
@@ -482,8 +511,8 @@ function Queue({ queue, answered, current }: { queue: BoardTask[]; answered: Rec
                 {rows.map((task) => {
                   const a = answered[task.id];
                   const mark = task === current ? 'now' : a === 'later' ? 'later' : a && task.status === 'review' ? 'sending' : a;
-                  return (
-                    <li key={task.id} className="cf-qr" data-testid="confirm-queue-row" data-task={task.id} data-mark={mark ?? 'waiting'}>
+                  const body = (
+                    <>
                       <span className="cf-o" aria-hidden="true">
                         {mark === 'done' && <I name="check" pixel="check" size={CONFIRM_ICON_PX - 6} />}
                       </span>
@@ -491,6 +520,18 @@ function Queue({ queue, answered, current }: { queue: BoardTask[]; answered: Rec
                         {task.title}
                       </span>
                       <span className="cf-qid sb-num">{mark ? t(`confirm.mark.${mark}`) : task.id}</span>
+                    </>
+                  );
+                  const row = { className: 'cf-qr', 'data-testid': 'confirm-queue-row', 'data-task': task.id, 'data-mark': mark ?? 'waiting' };
+                  return (
+                    <li key={task.id}>
+                      {pickable(task, answered) ? (
+                        <button type="button" {...row} aria-current={task === current ? 'true' : undefined} onClick={() => pick(task)}>
+                          {body}
+                        </button>
+                      ) : (
+                        <div {...row}>{body}</div>
+                      )}
                     </li>
                   );
                 })}
@@ -515,7 +556,32 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
   const { taskBoard, officeSnapshot, officeReadOnly, hostInfo } = useAgtyStore();
   const [answered, setAnswered] = useState<Record<string, ConfirmAnswer>>({});
   const queue = confirmQueue(taskBoard?.tasks ?? [], shown, answered);
-  const current = currentTask(queue, answered);
+  // The issue the card is on: it stays there until he answers it, puts it off or picks another (see `currentTask`).
+  const [at, setAt] = useState<string | null>(null);
+  // The wide layout's list stays in view beside the card and scrolls on its own: CSS gets the height of the
+  // scrolling body (`--cf-body-h`), measured here and kept current by a ResizeObserver (no polling).
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = root.current;
+    const body = scrollParent(el);
+    if (!el || !body) return;
+    const measure = () => el.style.setProperty('--cf-body-h', `${body.clientHeight}px`);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(body);
+    return () => watch.disconnect();
+  }, []);
+  const current = currentTask(queue, answered, at);
+  useEffect(() => {
+    if (current && current.id !== at) setAt(current.id);
+  }, [current, at]);
+  // What he typed under 아직 이상해요, by issue id: it survives a look at another issue within this visit.
+  const [drafts, setDrafts] = useState<Record<string, { line: string; chips: AttachmentChip[] }>>({});
+  const draftOf = (id: string) => drafts[id] ?? { line: '', chips: [] };
+  // The line is unfolded for the issue he asked about, and again for one he already typed under.
+  const unfolded = (id: string) => asking === id || !!draftOf(id).line || draftOf(id).chips.length > 0;
+  const setDraft = (id: string, part: Partial<{ line: string; chips: AttachmentChip[] }>) =>
+    setDrafts((held) => ({ ...held, [id]: { ...(held[id] ?? { line: '', chips: [] }), ...part } }));
   const count = confirmCount(queue, answered);
   const { loading, worktree } = useWorktreeOf(current);
   // 아직 이상해요 opens the card's folded line, for the card on screen only.
@@ -527,6 +593,20 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
   useEffect(() => {
     shownCard.current = currentId ? { id: currentId, at: clock() } : null;
   }, [currentId]);
+  /** A press on a row: that issue goes on the card; one put off (`later`) waits again and can be answered. */
+  const pick = (task: BoardTask) => {
+    if (task.id === current?.id || !pickable(task, answered)) return;
+    if (answered[task.id] === 'later') {
+      given.current.delete(task.id);
+      setAnswered((held) => Object.fromEntries(Object.entries(held).filter(([id]) => id !== task.id)));
+    }
+    setAt(task.id);
+    // The card shows from its top (on a phone the list is under it); the list's own scroll stays as it is.
+    requestAnimationFrame(() => {
+      const card = root.current?.querySelector('[data-testid="confirm-card"]');
+      if (card && card.getBoundingClientRect().top < (scrollParent(root.current)?.getBoundingClientRect().top ?? 0)) card.scrollIntoView({ block: 'start' });
+    });
+  };
   const tally = (a: ConfirmAnswer) => Object.values(answered).filter((x) => x === a).length;
   // The queue as the last render saw it: a press that waited for an upload reads the note as it is then.
   const latestQueue = useRef(queue);
@@ -583,7 +663,7 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
     return null;
   };
   return (
-    <div className="cf" data-testid="confirm-flow">
+    <div className="cf" data-testid="confirm-flow" ref={root}>
       <div className="cf-hd">
         <button type="button" className="cf-bk" aria-label={t('confirm.backLabel')} data-testid="confirm-back" onClick={onBack}>
           <I name="arrow-left" pixel="right" />
@@ -608,7 +688,11 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
             canAct={!officeReadOnly}
             loading={loading}
             worktree={worktree}
-            open={asking === current.id}
+            open={unfolded(current.id)}
+            line={draftOf(current.id).line}
+            setLine={(line) => setDraft(current.id, { line })}
+            chips={draftOf(current.id).chips}
+            setChips={(chips) => setDraft(current.id, { chips })}
             setOpen={(on) => setAsking(on ? current.id : null)}
             onAnswer={(a) => answer(current.id, a)}
             onBack={(line, chips, onChips) => answerBack(current.id, line, chips, onChips)}
@@ -622,7 +706,7 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
             </Button>
           </section>
         )}
-        {queue.length > 0 && <Queue queue={queue} answered={answered} current={current} />}
+        {queue.length > 0 && <Queue queue={queue} answered={answered} current={current} onPick={pick} />}
       </div>
       {current && !officeReadOnly && (
         <Answers
@@ -630,7 +714,7 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
           place="bar"
           merges={confirmMerge(worktree) === 'auto'}
           busy={loading}
-          asking={asking === current.id}
+          asking={unfolded(current.id)}
           onAnswer={(a) => answer(current.id, a)}
           onAsk={() => {
             setAsking(current.id);

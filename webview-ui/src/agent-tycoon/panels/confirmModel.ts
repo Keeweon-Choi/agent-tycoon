@@ -63,9 +63,25 @@ export function deviceGroups(queue: readonly BoardTask[]): Array<{ device: Devic
   return DEVICE_ORDER.map((device) => ({ device, tasks: queue.filter((task) => deviceOf(task) === device) })).filter((g) => g.tasks.length > 0);
 }
 
-/** The issue on the card: the first still in review that this visit has not answered or put off. */
-export const currentTask = (queue: readonly BoardTask[], answered: Readonly<Record<string, ConfirmAnswer>>): BoardTask | null =>
-  queue.find((task) => task.status === 'review' && answered[task.id] === undefined) ?? null;
+/** An issue that can still be answered: in review and not answered in this visit. */
+const waiting = (task: BoardTask, answered: Readonly<Record<string, ConfirmAnswer>>): boolean => task.status === 'review' && answered[task.id] === undefined;
+
+/**
+ * The issue on the card. It stays on `from` (the issue the card is on) while that waits; else it moves on to the
+ * next waiting issue after it in the list's order, wrapping round to the top; with no `from` in the list, the
+ * first waiting one. Nothing waiting: null.
+ */
+export function currentTask(queue: readonly BoardTask[], answered: Readonly<Record<string, ConfirmAnswer>>, from: string | null = null): BoardTask | null {
+  const at = from === null ? -1 : queue.findIndex((task) => task.id === from);
+  for (let i = 0; i < queue.length; i++) {
+    const task = queue[(Math.max(at, 0) + i) % queue.length];
+    if (waiting(task, answered)) return task;
+  }
+  return null;
+}
+
+/** A row he may press to put that issue on the card: waiting, or put off (`later`) in this visit. */
+export const pickable = (task: BoardTask, answered: Readonly<Record<string, ConfirmAnswer>>): boolean => task.status === 'review' && (answered[task.id] ?? 'later') === 'later';
 
 /** The head's measured count: the issues answered (confirmed or sent back) out of this visit's list. */
 export function confirmCount(queue: readonly BoardTask[], answered: Readonly<Record<string, ConfirmAnswer>>): { answered: number; total: number } {

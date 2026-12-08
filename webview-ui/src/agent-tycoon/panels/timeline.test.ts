@@ -258,6 +258,33 @@ describe('the boss, the Lead and the connectors', () => {
       { from: 'job:j2', to: 'job:j3', kind: 'back', status: 'doing' },
     ]);
   });
+
+  it('T-253: a failed check and its retry started in one second keep the order they were recorded in', () => {
+    // As the daemon sent them: `<second>-alpha-2` (the retry) is listed before `<second>-alpha` (the check),
+    // both started at 03:19:10 (whole seconds), the return from review at .631 between them.
+    const sec = Date.parse('2026-12-08T18:19:10Z');
+    const at = (ms: number) => new Date(sec + ms).toISOString();
+    const t7 = task({
+      executions: [
+        { id: 'job:1209-031910-alpha', kind: 'job', ref: '1209-031910-alpha', startedAt: at(132) },
+        { id: 'job:1209-031910-alpha-2', kind: 'job', ref: '1209-031910-alpha-2', startedAt: at(738) },
+      ],
+      history: [
+        { at: at(522), by: 'cli', change: 'status doing → review' },
+        { at: at(631), by: 'cli', change: 'status review → doing' },
+      ],
+    });
+    const runs = timelineRuns({
+      ...none,
+      now: sec + 5_000,
+      tasks: [t7],
+      jobs: [
+        job({ id: '1209-031910-alpha-2', started: at(0) }),
+        job({ id: '1209-031910-alpha', started: at(0), ended: at(0), exit: 3 }),
+      ],
+    });
+    expect(timelineLinks(runs)).toEqual([{ from: 'job:1209-031910-alpha', to: 'job:1209-031910-alpha-2', kind: 'back', status: 'doing' }]);
+  });
 });
 
 describe('the review fixes', () => {

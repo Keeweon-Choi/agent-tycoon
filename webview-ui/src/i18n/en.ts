@@ -3364,7 +3364,7 @@ export const en = {
   'confirm.mark.now': 'Now',
   'confirm.mark.sending': 'Sending',
   'confirm.more': '+{count} more',
-  'confirm.queueNote': "Only what you mark 'Confirmed' becomes done. What you put off stays in review.",
+  'confirm.queueNote': "Press a row to see that issue first. Only what you mark 'Confirmed' becomes done. What you put off stays in review.",
   'confirm.problem': 'What was wrong',
   'confirm.change': 'What changed',
   'confirm.detail': 'Issue detail',
