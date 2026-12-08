@@ -66,6 +66,7 @@ import {
   threadReplies,
   type ThreadTone,
   threadTone,
+  unshownLines,
 } from '../roomThreads.js';
 import { enterSends, isTouchDevice } from '../sendKey.js';
 import { RoomEditor } from './RoomEditor.js';
@@ -670,12 +671,15 @@ function PostStatus({ post, actions, top }: { post: GroupPostItem; actions: Bubb
   );
 }
 
-/** The members' answers under a post, each after the ↳ mark. */
-function MemberReplies({ post, onReply, onQuote }: { post: GroupPostItem } & ReplyHandlers) {
-  return post.replies.map(
-    (reply) =>
-      // Owner 11-01 10:22: a room shows the members' words only, never their tool lines.
-      reply.items.some((i) => i.kind === 'assistant') && (
+/** The members' answers under a post, each after the ↳ mark (exported for its test). */
+export function MemberReplies({ post, onReply, onQuote }: { post: GroupPostItem } & ReplyHandlers) {
+  return post.replies.map((reply) => {
+    // Owner 11-01 10:22: a room shows the members' words only, never their tool lines.
+    const said = reply.items.filter((i) => i.kind === 'assistant');
+    // T-246: lines the fold row counts that no read found are said in words where they would be.
+    const unshown = unshownLines(post, reply);
+    return (
+      (said.length > 0 || unshown > 0) && (
         <section
           key={reply.messageId ?? reply.member}
           data-message-id={reply.messageId}
@@ -686,21 +690,25 @@ function MemberReplies({ post, onReply, onQuote }: { post: GroupPostItem } & Rep
           <SenderFace name={reply.member} />
           <div className="min-w-0 flex-1 space-y-2">
             <strong className="room-name text-peer-name text-sm">{reply.member}</strong>
-            {reply.items
-              .filter((i) => i.kind === 'assistant')
-              .map((item) => (
-                <div
-                  key={item.id}
-                  data-chat-id={item.id}
-                  className="data-[focused=true]:outline-2 data-[focused=true]:outline-accent"
-                >
-                  <Line item={item} received={false} replyAs={reply.member} onReply={onReply} onQuote={onQuote} />
-                </div>
-              ))}
+            {said.map((item) => (
+              <div
+                key={item.id}
+                data-chat-id={item.id}
+                className="data-[focused=true]:outline-2 data-[focused=true]:outline-accent"
+              >
+                <Line item={item} received={false} replyAs={reply.member} onReply={onReply} onQuote={onQuote} />
+              </div>
+            ))}
+            {unshown > 0 && (
+              <p className="text-2xs text-text-muted" data-testid="reply-unshown" data-unshown={unshown}>
+                {t('roomReplies.unshown', { count: unshown })}
+              </p>
+            )}
           </div>
         </section>
-      ),
-  );
+      )
+    );
+  });
 }
 
 /** ROOM-THREADS: a 답글 in the thread, drawn as a member's answer is (face, name), then its own answers. */

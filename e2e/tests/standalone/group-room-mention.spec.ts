@@ -3,6 +3,10 @@
  * alpha and beta answer the room's line with text only (no turn_duration): the 5 s text-idle path.
  * Selectors: agent-tycoon/test/run-rooms.ts and run-room-reply-count-first.ts.
  */
+import * as fs from 'fs';
+import * as path from 'path';
+
+import { configDirectory } from '../../../server/src/agent-tycoon/configPath';
 import { expect, test } from '../../fixtures/standalone';
 import { createRoom, openMessenger, openRoom, sendToRoom } from '../../helpers/messenger';
 import { claudeScenario } from '../../helpers/mock-claude';
@@ -79,6 +83,17 @@ test('a group room post mentioning everyone gathers both replies under it @area:
   await expect(fold).toContainText('답글 2개');
   await fold.click();
   for (const name of MEMBERS) await expect(post.getByText(reply(name)).first()).toBeVisible();
+
+  // T-246: a line the room recorded that no transcript holds any more is counted and named, never silently missing.
+  const postId = (await post.getAttribute('data-keep')) ?? '';
+  const groups = path.join(configDirectory(standalone.tmpHome), 'groups');
+  const log = fs.readdirSync(groups).map((f) => path.join(groups, f)).find((f) => fs.readFileSync(f, 'utf8').includes(postId));
+  expect(postId && log).toBeTruthy();
+  const at = Date.now();
+  fs.appendFileSync(log!, `${JSON.stringify({ v: 2, kind: 'reply', id: postId, member: 'alpha', item: `${at}-gone0000-0`, at })}\n`);
+  await expect(fold).toContainText('답글 3개');
+  await expect(post.getByTestId('reply-unshown')).toHaveText('답글 1개는 대화 기록에서 찾지 못해 보여 드릴 수 없어요');
+  await expect(post.getByText(reply('alpha')).first()).toBeVisible();
 
   // An untagged post is a 공지: nobody is woken for it.
   await sendToRoom(page, ROOM, '공지: 점검은 내일');

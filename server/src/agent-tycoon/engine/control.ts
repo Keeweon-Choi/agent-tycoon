@@ -64,6 +64,8 @@ const LONG_COMMANDS = new Set(['permission-hook', 'move-pty']);
 const SOURCE_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 /** Sources only the app's authenticated routes inside the daemon may use (the owner's headers). */
 export const OWNER_SOURCE = /^(messenger|gui):/;
+/** T-241: a sub-agent's id as a hook's `agent_id` gives it (workView.ts AGENT_FILE). */
+const SUBAGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** An engine project name (registry NAME_RE). */
 const NAME_RE = /^[A-Za-z0-9가-힣][A-Za-z0-9가-힣._-]{0,40}$/;
 
@@ -203,6 +205,15 @@ export interface ControlDeps {
     agent: string,
     ask: { tool: string; input: Record<string, unknown>; waitMs?: number },
   ): Promise<'allow' | 'deny' | null>;
+  /** T-241: a PTY agent's sub-agent hook (`agty subagent-hook`): `event` fired inside its sub-agent
+   *  (`agent`: what that sub-agent is to read, the owner's mark announced or his words), or its own at the
+   *  end of a spawn (`spawn`, a foreground result) or a sub-agent (`ended`, a background report: what the
+   *  owner wrote to it directly); null when there is nothing. */
+  subagentHook?(
+    agent: string,
+    event: string,
+    on: { agent: string } | { spawn: string } | { ended: string },
+  ): string | null;
   /** `agty task …` (DEV-BOARD): `by` is the caller (its token's project, else its source). */
   task?(
     args: Record<string, unknown>,
@@ -482,6 +493,21 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
       const waitMs = typeof a.waitMs === 'number' && Number.isFinite(a.waitMs) ? a.waitMs : undefined;
       const decision = await d.permission(agent, { tool: tool.slice(0, 200), input, ...(waitMs !== undefined && { waitMs }) });
       return { ok: true, decision };
+    }
+    case 'subagent-hook': {
+      // T-241: only the session the sub-agent runs in (its token): nobody reads another's words.
+      if (!agent || !d.subagentHook) return refuse('forbidden', '에이전트 세션의 훅만 받아요');
+      const event = str(a.event);
+      const ok = (k: 'agent' | 'spawn' | 'ended') => {
+        const v = str(a[k]);
+        return v && SUBAGENT_ID.test(v) ? v : null;
+      };
+      const [id, spawn, ended] = [ok('agent'), ok('spawn'), ok('ended')];
+      const on = id ? { agent: id } : spawn ? { spawn } : ended ? { ended } : null;
+      if (!event || !on || [id, spawn, ended].filter(Boolean).length !== 1)
+        return refuse('usage', 'event 와 agent·spawn·ended 중 하나가 필요합니다');
+      const context = d.subagentHook(agent, event, on);
+      return { ok: true, ...(context && { context }) };
     }
     case 'move-pty': {
       // TERM-P3: the owner moves one agent into our PTY host (the per-agent switch, as an edit).

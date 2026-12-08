@@ -579,10 +579,15 @@ export interface LineOptions {
    * T-231: this is a sub-agent's own transcript and `lead` is who spawned it (its name when known).
    * Its user lines are that agent's words, so they are marked `from: peer` (with `fromName`): the
    * prompt, and a later message, which Claude Code writes as a meta record of origin `coordinator`
-   * wrapped in its own template (unwrapped here). An interruption line stays unmarked.
+   * wrapped in its own template (unwrapped here). An interruption line is a notice (`from: system`).
+   * T-241: so the only unmarked user lines here are the owner's own words, handed to it by a hook.
    */
   lead?: { name?: string };
 }
+
+/** T-241: the owner's mark opening his words in a sub-agent's hook context, and between two of them. */
+const OWNER_WORDS = /^⟨owner [0-9a-f]{8}⟩ /;
+const OWNER_SPLIT = /\n\n(?=⟨owner [0-9a-f]{8}⟩ )/;
 
 /** T-231: Claude Code's wrapper around a message a sub-agent's spawner sent it while it worked. */
 const COORDINATOR_HEAD = 'The coordinator sent a message while you were working:';
@@ -658,7 +663,8 @@ export function lineItems(line: string, n = 0, opts: LineOptions = {}): ChatItem
     !line.includes('"type":"user"') &&
     !line.includes('"type":"assistant"') &&
     !line.includes('queued_command') &&
-    !line.includes(LOCAL_COMMAND)
+    !line.includes(LOCAL_COMMAND) &&
+    !line.includes('hook_additional_context')
   ) {
     return [];
   }
@@ -713,8 +719,10 @@ function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
         if (alias) who = { ...who, fromName: alias };
         const employee = who.execution ? opts.employeeOf?.(who.execution) : undefined;
         if (employee) who = { ...who, employee };
-        if (opts.lead && !who.from && !INTERRUPTED_LINE.test(t))
-          who = { ...who, from: 'peer', ...(opts.lead.name && { fromName: opts.lead.name }) };
+        if (opts.lead && !who.from)
+          who = INTERRUPTED_LINE.test(t)
+            ? { ...who, from: 'system' }
+            : { ...who, from: 'peer', ...(opts.lead.name && { fromName: opts.lead.name }) };
       }
       let files: ChatAttachment[] = [];
       if (kind === 'assistant' && opts.outbox) {
@@ -756,8 +764,17 @@ function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
   } else if (r.type === 'system') {
     text('user', systemCommand(r));
   } else if (r.type === 'attachment') {
-    const a = r.attachment as { type?: unknown; humanTurn?: unknown; prompt?: unknown } | undefined;
+    const a = r.attachment as { type?: unknown; humanTurn?: unknown; prompt?: unknown; content?: unknown } | undefined;
     if (a?.type === 'queued_command' && a.humanTurn === true) text('user', a.prompt);
+    // T-241: the owner's words a sub-agent's hook handed it (office/directWords.ts ownerWords): his own
+    // bubble, without the mark. Nothing else of a hook's context shows (the mark's note above all).
+    else if (opts.sidechain && a?.type === 'hook_additional_context' && Array.isArray(a.content))
+      for (const c of a.content)
+        if (typeof c === 'string' && OWNER_WORDS.test(c))
+          for (const part of c.split(OWNER_SPLIT)) {
+            const t = part.replace(OWNER_WORDS, '').trim();
+            if (t) add({ kind: 'user', text: t.length > TEXT_MAX ? `${t.slice(0, TEXT_MAX)}…` : t });
+          }
   } else if (r.type === 'assistant') {
     const updates = r.thinkingDisplay === 'updates';
     for (const b of blocks) {

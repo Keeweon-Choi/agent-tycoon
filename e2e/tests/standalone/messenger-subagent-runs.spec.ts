@@ -120,22 +120,46 @@ function seedCodex(home: string): void {
   fs.writeFileSync(path.join(dir, `${CODEX.id}.jsonl`), `Reading prompt from stdin...\n${lines.map((l) => `${JSON.stringify(l)}\n`).join('')}`);
 }
 
-const OPTIONS: LaunchStandaloneOptions = {
-  agents: [{ name: 'alpha' }],
-  scenarios: [
-    claudeScenario('alpha hands work to two sub-agents')
-      .forAgent('alpha')
-      .onPrompt('맡겨 줘')
+/** alpha's turn that hands the work over. `direct` (T-241): its session also runs its sub-agent hooks as Claude
+ *  Code would, the running one's start and then a tool call of it every second for a minute (the turn is
+ *  busy meanwhile), so words for it can go straight to it. */
+function handsOver(direct: boolean) {
+  let turn = claudeScenario('alpha hands work to two sub-agents')
+    .forAgent('alpha')
+    .onPrompt('맡겨 줘');
+  if (direct) {
+    turn = turn.at(420).emitHook({ hook_event_name: 'SubagentStart', agent_id: 'e2e0a' });
+    for (let ms = 3_000; ms <= 60_000; ms += 1_000)
+      turn = turn
+        .at(ms)
+        .emitHook({
+          hook_event_name: 'PostToolUse',
+          agent_id: 'e2e0a',
+          tool_name: 'Bash',
+          tool_use_id: `toolu_e2ebash${ms}`,
+        });
+  }
+  return (
+    turn
       .at(300)
       .appendJsonl(buildAssistantTextRecord('둘에게 맡길게요.'))
       .at(400)
       .appendJsonl(
-        buildAssistantToolUseRecord(RUNNING.id, 'Agent', { description: RUNNING.desc, prompt: RUNNING.prompt, run_in_background: true }),
+        buildAssistantToolUseRecord(RUNNING.id, 'Agent', {
+          description: RUNNING.desc,
+          prompt: RUNNING.prompt,
+          run_in_background: true,
+        }),
       )
       .at(450)
       .appendJsonl(buildAsyncAgentLaunchResultRecord(RUNNING.id))
       .at(500)
-      .appendJsonl(buildAssistantToolUseRecord(ENDED.id, 'Agent', { description: ENDED.desc, prompt: ENDED.prompt }))
+      .appendJsonl(
+        buildAssistantToolUseRecord(ENDED.id, 'Agent', {
+          description: ENDED.desc,
+          prompt: ENDED.prompt,
+        }),
+      )
       .at(2_500)
       .appendJsonl(buildUserToolResultRecord(ENDED.id, REPORT))
       // Its turn ends; the first one works on in the background.
@@ -144,8 +168,13 @@ const OPTIONS: LaunchStandaloneOptions = {
       .onPrompt(WORDS)
       .at(300)
       .appendJsonl(buildAssistantTextRecord(PASSING_ON))
-      .build(),
-  ],
+      .build()
+  );
+}
+
+const OPTIONS: LaunchStandaloneOptions = {
+  agents: [{ name: 'alpha' }],
+  scenarios: [handsOver(false)],
   seed: (home) => {
     seedEnded(home);
     seedCodex(home);
@@ -396,6 +425,63 @@ test.describe('desktop', () => {
     appendSubagent(files.running.file, { agentId: 'e2e0a', at: files.at }, [{ lead: WORDS }], files.running.next);
     await expect(pane.locator('[data-from="peer"]').filter({ hasText: WORDS })).toBeVisible({ timeout: 15_000 });
     await expect(sent).toHaveCount(0);
+  });
+});
+
+const T241 = path.join(__dirname, '../../../agent-tycoon/artifacts/t241');
+const DIRECT_WORDS = '안 읽은 표시는 그대로 두고 목록만 다시 그려 주세요';
+const LATE_WORDS = '다음엔 배포 로그도 같이 봐 주세요';
+
+test.describe('T-241 desktop', () => {
+  test.use({
+    viewport: { width: 1440, height: 900 },
+    standaloneOptions: { ...OPTIONS, scenarios: [handsOver(true)] },
+  });
+
+  test('the owner writes straight to a running sub-agent and sees it arrive; to an ended one, through its Lead @area:messenger', async ({
+    page,
+    standalone,
+  }) => {
+    test.slow();
+    expect(standalone.port).not.toBe(18240);
+    await handOver(page, standalone);
+    const messenger = await openMessenger(page);
+    await page.getByTestId('hud-title-messenger').getByRole('button', { name: '최대화' }).click();
+    await expect(lineOf(messenger)).toHaveText('맡긴 일 · 1 실행 중', { timeout: 20_000 });
+    await lineOf(messenger).click();
+    await rowOf(messenger, RUNNING.desc).click();
+    const pane = panelOf(messenger).getByTestId('run-conversation');
+    // Its session's hooks gave it the owner's mark: the box says the words go straight to it.
+    await expect(boxOf(pane)).toHaveAttribute('placeholder', '서브에이전트에게 바로 전해요', {
+      timeout: 20_000,
+    });
+    await boxOf(pane).fill(DIRECT_WORDS);
+    await boxOf(pane).press('Enter');
+    const sent = pane.getByTestId('run-sent');
+    await expect(sent).toHaveText('전해졌어요', { timeout: 20_000 }); // its next tool call's hook took them
+    await expect(boxOf(pane)).toHaveValue('');
+    // In the run, the owner's own bubble, with nothing of the mark.
+    const bubble = pane.locator('[data-from="boss"]').filter({ hasText: DIRECT_WORDS });
+    await expect(bubble).toBeVisible({ timeout: 15_000 });
+    await expect(pane.getByText('⟨owner', { exact: false })).toHaveCount(0);
+    await expect(sent.getByRole('button', { name: '대화 열기' })).toHaveCount(0); // alpha had nothing to pass on
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(T241, 'direct-delivered.png') });
+
+    // The ended one: today's way, through alpha.
+    await backOf(messenger).click();
+    await rowOf(messenger, ENDED.desc).click();
+    await expect(pane.getByText('인증서가 끝난 게 이유였어요.')).toBeVisible({ timeout: 15_000 });
+    await expect(boxOf(pane)).toHaveAttribute('placeholder', 'alpha를 거쳐 전해요');
+    await boxOf(pane).fill(LATE_WORDS);
+    await boxOf(pane).press('Enter');
+    await expect(pane.getByTestId('run-sent')).toContainText(
+      'alpha에게 보냈어요 · 전하면 여기에 보여요',
+      { timeout: 20_000 },
+    );
+    await expect(pane.locator('[data-from="boss"]')).toHaveCount(0);
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(T241, 'ended-relay.png') });
   });
 });
 

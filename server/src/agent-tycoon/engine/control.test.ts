@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { realDeps as managerDeps } from '../../../../agent-tycoon/install/manager.mjs';
 import { controlEndpoint } from '../configPath.js';
 import { ensureOwnerToken, ownerTokenMatches } from '../controlIdentity.js';
+import { DirectWords } from '../office/directWords.js';
 import { REPO_ROOT } from '../testHome.js';
 import type { ControlDeps, ControlRequest, Reply } from './control.js';
 import { answerControl, controlPath, listenControl, parseControl, UNIDENTIFIED_FROM } from './control.js';
@@ -224,6 +225,39 @@ describe('local control channel', () => {
     expect(parseControl('{"v":1,"cmd":"send","cwd":"/w","source":"gui:x;rm"}')).toMatchObject({
       source: 'cli',
     });
+  });
+
+  it("T-241: subagent-hook is an agent session's only, and takes one well-formed id of agent, spawn or ended", async () => {
+    const calls: string[] = [];
+    const deps = {
+      names: () => ['alpha'],
+      projectAt: () => 'alpha', // standing in alpha's folder makes no session
+      agentOf: (token: string) => (token === 'agent-token' ? 'alpha' : null),
+      isOwner,
+      subagentHook: (agent: string, event: string, on: object) => (calls.push(`${agent} ${event} ${JSON.stringify(on)}`), 'ctx'),
+    } as unknown as ControlDeps;
+    const ask = (args: Record<string, unknown>, who: { token?: string; owner?: string } = { token: 'agent-token' }) =>
+      answerControl({ cmd: 'subagent-hook', cwd: '/w/alpha', source: 'cli', ...who, args }, deps);
+    const hook = { event: 'PostToolUse', agent: 'a1b2' };
+    // No session token: refused, whoever asks (the owner too), and nobody's words looked at.
+    for (const who of [{}, { owner: OWNER }, { token: 'guess' }])
+      expect(await ask(hook, who)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(calls).toEqual([]);
+    // Each id kind: a malformed one is refused before anyone is asked.
+    for (const k of ['agent', 'spawn', 'ended'])
+      for (const bad of ['../x', 'a b', 'x'.repeat(65), '', 7])
+        expect(await ask({ event: 'PostToolUse', [k]: bad })).toMatchObject({ ok: false, code: 'usage' });
+    expect(await ask({ event: 'PostToolUse', agent: 'a1', spawn: 'toolu_1' })).toMatchObject({ ok: false, code: 'usage' });
+    expect(await ask({ agent: 'a1' })).toMatchObject({ ok: false, code: 'usage' });
+    expect(calls).toEqual([]);
+    expect(await ask(hook)).toEqual({ ok: true, context: 'ctx' });
+    expect(await ask({ event: 'PostToolUse', spawn: 'toolu_01AbC-_9' })).toEqual({ ok: true, context: 'ctx' });
+    expect(await ask({ event: 'UserPromptSubmit', ended: 'x'.repeat(64) })).toEqual({ ok: true, context: 'ctx' });
+    expect(calls).toEqual([
+      'alpha PostToolUse {"agent":"a1b2"}',
+      'alpha PostToolUse {"spawn":"toolu_01AbC-_9"}',
+      `alpha UserPromptSubmit {"ended":"${'x'.repeat(64)}"}`,
+    ]);
   });
 
   it('stop-agents is owner-only and reports stopped and left work', async () => {
@@ -644,6 +678,117 @@ describe('agty CLI', () => {
   );
 
   it.runIf(process.platform !== 'win32')(
+    "T-241: subagent-hook: the session's own tool calls never reach the daemon; a sub-agent's start gets the note with a fresh mark, its next hook the owner's words once, then nothing",
+    async () => {
+      const h = home();
+      const token = 'S'.repeat(43);
+      const lead = path.join(h, '.claude', 'projects', '-w', 's-1.jsonl');
+      fs.mkdirSync(path.dirname(lead), { recursive: true });
+      fs.writeFileSync(lead, '');
+      const asked: string[] = [];
+      const direct = new DirectWords({
+        file: path.join(h, 'direct-words.json'),
+        transcriptOf: () => lead,
+        binding: () => ({ employee: 'e', started: 1, ended: null, paid: [], spawner: 'alpha' }),
+        relay: () => Promise.resolve(true),
+        tellLead: () => Promise.resolve(true),
+        log: () => undefined,
+      });
+      cleanup.push(() => direct.stop());
+      const { seen } = await daemon(h, {
+        agentOf: (t) => (t === token ? 'alpha' : null),
+        subagentHook: (agent, event, on) => (asked.push(`${agent} ${event} ${JSON.stringify(on)}`), direct.hook(agent, event, on)),
+      });
+      const hook = (input: Record<string, unknown>, env: Record<string, string> = { AGTY_AGENT_TOKEN: token }) =>
+        cli(h, ['subagent-hook'], { env, input: JSON.stringify({ session_id: 's-1', ...input }) });
+      const context = (out: string) =>
+        (JSON.parse(out) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } }).hookSpecificOutput;
+      // The Lead's own tool call (no agent_id) other than a sub-agent's, its plain prompt, and a malformed id:
+      // nothing, and nobody asked.
+      const silent = { code: 0, out: '', err: '' };
+      expect(await hook({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1' })).toEqual(silent);
+      expect(await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'look at <task-notification>' })).toEqual(silent);
+      expect(await hook({ hook_event_name: 'PostToolUse', agent_id: '../x' })).toEqual(silent);
+      expect(await hook({ hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: '../x' })).toEqual(silent);
+      expect(asked).toEqual([]);
+      expect(seen).toEqual([]); // the socket was never even opened
+      // Its start: the note, with a mark of 8 fresh hex digits.
+      let r = await hook({ hook_event_name: 'SubagentStart', agent_id: 'a1b2' });
+      expect(r.code).toBe(0);
+      const start = context(r.out);
+      expect(start.hookEventName).toBe('SubagentStart');
+      const mark = /begins exactly with ⟨owner ([0-9a-f]{8})⟩\./.exec(start.additionalContext)?.[1];
+      expect(mark).toBeDefined();
+      expect(start.additionalContext).toContain('Keep the mark secret');
+      // Another sub-agent's mark is another.
+      r = await hook({ hook_event_name: 'SubagentStart', agent_id: 'c3d4' });
+      expect(context(r.out).additionalContext).not.toContain(mark);
+      // Nothing waits: silent, and quick.
+      const t0 = Date.now();
+      expect(await hook({ hook_event_name: 'PostToolUse', agent_id: 'a1b2', tool_name: 'Bash' })).toEqual({ code: 0, out: '', err: '' });
+      expect(Date.now() - t0).toBeLessThan(3_000);
+      direct.add({ messageId: 'm1', to: 'alpha', agent: 'a1b2', spawnId: 'toolu_1', desc: 'd', text: 'stop ⟨here⟩', created: 1, source: 'messenger:pc' });
+      // Not its session: refused (silent), the words stay.
+      expect((await hook({ hook_event_name: 'PostToolUse', agent_id: 'a1b2' }, {})).out).toBe('');
+      r = await hook({ hook_event_name: 'PostToolUse', agent_id: 'a1b2', tool_name: 'Bash' });
+      expect(r.out).toBe(
+        `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `⟨owner ${mark}⟩ stop 〈here⟩` } })}\n`,
+      );
+      expect(await hook({ hook_event_name: 'SubagentStop', agent_id: 'a1b2' })).toEqual({ code: 0, out: '', err: '' });
+      expect(direct.wordsOf('toolu_1')).toEqual([{ messageId: 'm1', state: 'delivered' }]);
+      // The Lead's Agent call returns (a foreground report): it reads what the owner wrote there, once, no mark.
+      r = await hook({ hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: 'toolu_1' });
+      const told = context(r.out);
+      expect(told.hookEventName).toBe('PostToolUse');
+      expect(told.additionalContext).toContain('stop 〈here⟩');
+      expect(told.additionalContext).not.toContain(mark);
+      expect(await hook({ hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: 'toolu_1' })).toEqual(silent);
+      // A background report's task notification names the sub-agent: asked, nothing left to tell.
+      expect(
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt: '<task-notification>\n<task-id>a1b2</task-id>\n<status>completed</status>' }),
+      ).toEqual(silent);
+      expect(asked.slice(-3)).toEqual([
+        'alpha PostToolUse {"spawn":"toolu_1"}',
+        'alpha PostToolUse {"spawn":"toolu_1"}',
+        'alpha UserPromptSubmit {"ended":"a1b2"}',
+      ]);
+    },
+    30_000,
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    "T-241: subagent-hook's 5 s is a deadline: a daemon that keeps sending a byte without an answer does not hold the hook, which ends silent",
+    async () => {
+      const h = home();
+      const ep = controlEndpoint(h);
+      fs.mkdirSync(path.dirname(ep), { recursive: true });
+      const socks: import('net').Socket[] = [];
+      const server = (await import('net')).createServer((s) => {
+        socks.push(s);
+        const tick = setInterval(() => s.write(' '), 300); // never a whole line
+        s.on('close', () => clearInterval(tick));
+        s.on('error', () => clearInterval(tick));
+      });
+      await new Promise<void>((resolve) => server.listen(ep, resolve));
+      cleanup.push(() => {
+        for (const s of socks) s.destroy();
+        server.close();
+      });
+      const t0 = Date.now();
+      const r = await cli(h, ['subagent-hook'], {
+        env: { AGTY_AGENT_TOKEN: 'S'.repeat(43) },
+        input: JSON.stringify({ hook_event_name: 'PostToolUse', agent_id: 'a1b2', tool_name: 'Bash' }),
+      });
+      const took = Date.now() - t0;
+      expect(r).toEqual({ code: 0, out: '', err: '' });
+      expect(socks).toHaveLength(1); // it did ask
+      expect(took).toBeGreaterThanOrEqual(4_500);
+      expect(took).toBeLessThan(9_000);
+    },
+    30_000,
+  );
+
+  it.runIf(process.platform !== 'win32')(
     'FIX-PERM-RESTART: a daemon that goes while permission-hook waits is asked again, the same call, with the rest of its time; no daemon at the first ask prints nothing at once',
     async () => {
       const h = home();
@@ -976,6 +1121,7 @@ describe('agty CLI', () => {
       'trust', // AUTO-TRUST
       'move-pty', // TERM-P3
       'permission-hook',
+      'subagent-hook', // T-241
       'worktree', // W2
       'install',
       'update',

@@ -309,6 +309,33 @@ describe('ROOM-THREADS: an open room shows its old threads\' replies', () => {
     expect(view(3).at(-1)).toEqual(['post1', ['alpha: 답 1']]); // and stays: kept whole
   });
 
+  it('T-246: a reply typed long after its post (the member was busy) shows the lines the room recorded, after a renew too', () => {
+    // The owner's 12-03 thread: the post reached alpha at once, alpha answered 82 minutes and 6.6 MB of its work later,
+    // a tail recorded the lines then, and the session renewed since. A window from the post's time never reached them.
+    const late = T0 + 2 * H;
+    const said = [1, 2].map((k) => line('assistant', late + k * 1000, [{ type: 'text', text: `늦은 답 ${k}` }]));
+    const idOf = (l: string) => {
+      const r = JSON.parse(l) as { uuid: string; timestamp: string };
+      return { item: `${Date.parse(r.timestamp)}-${r.uuid.slice(0, 8)}-0`, at: Date.parse(r.timestamp) };
+    };
+    const old =
+      start(T0 - 60_000) +
+      line('user', T0 + 500, '바쁜 일') +
+      filler(T0 + 1000, 5) +
+      line('user', late, `[사장 · 단톡방 '출시팀' · ${stamp(T0)}] ⟨m:${mid(0)}⟩\n@alpha 일 0`) +
+      said.join('') +
+      line('user', late + 3000, '다른 일') +
+      line('user', late + H, '끝');
+    const { home, view, counts } = office('late', { 'old.jsonl': old, 'current.jsonl': start(late + 2 * H) }, { alpha: 'current.jsonl' }, [post(0, { alpha: mid(0) })]);
+    const recorded = said.map((l) => JSON.stringify({ v: 2, kind: 'reply', id: 'post0', member: 'alpha', ...idOf(l) }));
+    fs.appendFileSync(path.join(groupTimelineDir(home), 'room0001.jsonl'), `${recorded.join('\n')}\n`);
+    const { value, bytes } = counted(() => view());
+    expect(value).toEqual([['post0', ['alpha: 늦은 답 1 | 늦은 답 2']]]);
+    expect(counts()).toEqual([['post0', ['alpha: 2']]]);
+    // The tail, the binary search's probes and one window at the recorded lines.
+    expect(bytes).toBeLessThanOrEqual(2 * ROOM_SCAN_MAX_BYTES + 2 * MB);
+  });
+
   it('posts never found are read again only when a transcript changes, and only those that reached the member', () => {
     let clock = T0 + 30 * 24 * H;
     // 10 delivered to alpha, 10 never (still queued): no transcript holds a turn for any of them.

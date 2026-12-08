@@ -138,6 +138,7 @@ import { MemoStore } from './memos.js';
 import { handleNewAgentPermission, newAgentPermissionMessage } from './newAgentPermission.js';
 import { liveBackgroundAgents, renewSubagents } from './office/backgroundAgents.js';
 import { OfficeChat } from './office/chat.js';
+import { DirectWords } from './office/directWords.js';
 import { engineRoutes } from './office/engineRoutes.js';
 import { type FloorPlan, OfficeFloors } from './office/floors.js';
 import { OfficePermissions } from './office/permissions.js';
@@ -306,6 +307,8 @@ export class Office {
   private readonly slash: SlashCatalogue;
   /** The messenger's chat routes: sends, holds, slash commands, chat and work views. */
   private readonly chat: OfficeChat;
+  /** T-241: the owner's words straight to a running sub-agent of an engine agent (its hooks). */
+  private readonly direct: DirectWords | null;
   /** The messenger's group-room routes, room list and timelines. */
   private readonly rooms: OfficeRooms;
   readonly jobs: Jobs | null;
@@ -1040,6 +1043,31 @@ export class Office {
       publish: (m) => this.publish(m),
     });
     this.work = new WorkViews((t) => this.chat.workReader(t));
+    const messenger = this.messenger;
+    this.direct = messenger
+      ? new DirectWords({
+          file: path.join(configDirectory(home), 'direct-words.json'),
+          transcriptOf: (name) => this.leads().find((l) => l.key === `engine:${name}` && l.canSend)?.transcript ?? null,
+          binding: (execution) => this.roster.bindingOf(execution)?.binding ?? null,
+          relay: async (w) =>
+            (
+              await messenger.send({
+                to: w.to,
+                text: w.text,
+                ifIdle: false,
+                from: null,
+                source: w.source,
+                created: w.created,
+                messageId: w.messageId,
+                run: { id: w.agent, desc: w.desc },
+              })
+            ).ok,
+          // Information for the agent that started the run: needs no reply, so it waits for its next paste.
+          tellLead: async (to, text) =>
+            (await messenger.send({ to, text, ifIdle: false, from: null, source: 'engine', notice: 'fyi' })).ok,
+          log: (line) => console.log(line),
+        })
+      : null;
     this.chat = new OfficeChat({
       opts,
       engine: this.engine,
@@ -1051,6 +1079,7 @@ export class Office {
       leads: () => this.leads(),
       binding: (execution) => this.roster.bindingOf(execution)?.binding ?? null,
       codexDir: () => this.codex?.dir ?? null,
+      direct: this.direct,
       readScreen: (id) => this.permission.readScreen(id),
       publish: (m) => this.publish(m),
       officeState: () => this.officeState(),
@@ -1339,6 +1368,7 @@ export class Office {
     this.push?.dispose();
     this.street.dispose();
     this.permission.dispose();
+    this.direct?.stop();
     this.viewers.clear();
     this.hidden.clear();
     this.lookedAt.clear();
@@ -1753,6 +1783,7 @@ export class Office {
           names: () => engine.names(),
           agentOf: (token) => engine.tokens.agentOf(token),
           permission: (agent, ask) => this.askPermission(agent, { ...ask, gone }),
+          subagentHook: (agent, event, on) => this.direct?.hook(agent, event, on) ?? null,
           isOwner: (credential) => ownerTokenMatches(home, credential),
           projectOf: (name) => engine.projectOf(name),
           engineAction: (req) => engine.run(req, true, 'cli'),

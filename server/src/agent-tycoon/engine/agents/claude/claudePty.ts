@@ -43,12 +43,16 @@
  * with `--resume`, and the first daemon to see their terminals gone logs it once.
  */
 import { Terminal as HeadlessTerminal } from '@xterm/headless';
+import { spawnSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { koText, refused } from '../../../../../../core/src/agent-tycoon/serverText.js';
+import { compareVersions } from '../../../../../../core/src/agent-tycoon/versionCompare.js';
 import {
+  CLAUDE_VERSION_TIMEOUT_MS,
+  DIRECT_HOOKS_MIN_VERSION,
   PTY_CLOSE_WAIT_MS,
   PTY_PASTE_BYTES_PER_MS,
   PTY_PASTE_BYTES_PER_MS_WINDOWS,
@@ -58,6 +62,7 @@ import {
   PTY_PERMISSION_HOOK_S,
   PTY_PICKER_CONFIRM_MS,
   PTY_SLASH_PICKER_MS,
+  PTY_SUBAGENT_HOOK_S,
   PTY_SUBMIT_MS,
   PTY_SUBMIT_RETRIES,
   PTY_SUBMIT_RETRY_MS,
@@ -78,6 +83,8 @@ import { hostLauncher, listedTerminals, PtyHostClient } from '../../../ptyhost/c
 import { readyToType } from '../../../ptyhost/programStatus.js';
 import type { TerminalInfo } from '../../../ptyhost/protocol.js';
 import { isShellTerminal, ptyhostPaths } from '../../../ptyhost/protocol.js';
+import { commandArgv } from '../../../spawnJson.js';
+import { versionOf } from '../../agentCapabilities.js';
 import { rulesDirFor, writeCombinedRules } from '../../agentRules.js';
 import { AGENT_TOKEN_ENV } from '../../agentTokens.js';
 import { cleanText, lastPrompt, tail, typedSince } from '../../messenger.js';
@@ -146,14 +153,46 @@ export const permissionHooks = (agtyBin: string, node = process.execPath) => ({
   ],
 });
 
+/**
+ * T-241: the hooks through which the owner's words reach a running sub-agent (`agty subagent-hook`,
+ * the same CLI, socket and token as the permission hook): SubagentStart tells the sub-agent the
+ * owner's mark, PostToolUse (every tool call of the session; the CLI asks the daemon only for one with
+ * an `agent_id`) and SubagentStop hand over its waiting words. The session's own PostToolUse of an Agent
+ * call (a foreground run's result) and UserPromptSubmit of a task notification (a background run's
+ * report) tell it what the owner wrote to that run directly. Only for a Claude Code that has them all
+ * (DIRECT_HOOKS_MIN_VERSION); without them the words go through the agent that started it.
+ */
+export const subagentHooks = (agtyBin: string, node = process.execPath) => {
+  const hook = [
+    {
+      type: 'command',
+      command: `"${node}" "${path.join(path.dirname(agtyBin), 'agty')}" subagent-hook`,
+      timeout: PTY_SUBAGENT_HOOK_S,
+    },
+  ];
+  return {
+    SubagentStart: [{ hooks: hook }],
+    PostToolUse: [{ matcher: '*', hooks: hook }],
+    SubagentStop: [{ hooks: hook }],
+    UserPromptSubmit: [{ hooks: hook }],
+  };
+};
+
+/** T-241: whether this `claude --version` output names a Claude Code that has subagentHooks' events. */
+export const hasSubagentHooks = (version: string | undefined): boolean =>
+  !!version && compareVersions(version, DIRECT_HOOKS_MIN_VERSION) >= 0;
+
 /** `claude` argv in our PTY: the session flags, the permission mode always ('default' unset). */
 export function ptyArgs(
   p: ProjectRecord,
   resume: string | undefined,
   agtyBin: string | null,
   mcpConfigFile: string | null,
+  subagents = false,
 ): string[] {
-  const extra = agtyBin ? { hooks: permissionHooks(agtyBin) } : {};
+  const extra = agtyBin
+    ? { hooks: { ...permissionHooks(agtyBin), ...(subagents && subagentHooks(agtyBin)) } }
+    : {};
   return sessionFlags(p, resume, agtyBin, mcpConfigFile, extra, p.permissionMode || 'default');
 }
 
@@ -200,6 +239,8 @@ export interface ClaudePtyOptions {
   client?: PtyHostClient;
   timing?: Partial<typeof PTY_TIMING>;
   platform?: NodeJS.Platform;
+  /** Tests: Claude Code's `--version` output (default: asked of claudePath, once per file). */
+  claudeVersion?: () => string;
 }
 
 export class ClaudePtyAgent implements AgentProvider {
@@ -227,6 +268,8 @@ export class ClaudePtyAgent implements AgentProvider {
   /** Last good parse per pid: Claude Code rewrites its session file in place, so a read can land mid-write
    *  (as ClaudeSessions). Read as no session, the boss's message to a running agent went to its inbox (T-226). */
   private readonly parsed = new Map<number, unknown>();
+  /** T-241: claudePath's version, by its file (path and mtime): read once per install. */
+  private version: { key: string; version: string | undefined } | null = null;
 
   constructor(private readonly o: ClaudePtyOptions) {
     this.platform = o.platform ?? process.platform;
@@ -406,6 +449,35 @@ export class ClaudePtyAgent implements AgentProvider {
     return transcriptPath(s.cwd, s.sessionId, this.o.home);
   }
 
+  /** T-241: Claude Code's version (`--version`), undefined when it cannot be read: then no subagentHooks. */
+  claudeVersion(): string | undefined {
+    if (this.o.claudeVersion) return versionOf(this.o.claudeVersion());
+    let key: string;
+    try {
+      key = `${this.o.claudePath}|${fs.statSync(this.o.claudePath).mtimeMs}`;
+    } catch {
+      return undefined;
+    }
+    if (this.version?.key !== key) {
+      // ponytail: a blocking spawnSync (up to CLAUDE_VERSION_TIMEOUT_MS) on the event loop, once per claude
+      // install (its path and mtime); an async probe if a start ever needs to stay responsive meanwhile.
+      let out = '';
+      try {
+        const run = commandArgv(this.o.claudePath, ['--version'], this.platform); // claude.cmd on Windows
+        out = spawnSync(run.file, run.args, {
+          encoding: 'utf-8',
+          timeout: CLAUDE_VERSION_TIMEOUT_MS,
+          env: this.o.env,
+          windowsVerbatimArguments: run.windowsVerbatimArguments,
+        }).stdout ?? '';
+      } catch {
+        /* unreadable: no version */
+      }
+      this.version = { key, version: versionOf(out) };
+    }
+    return this.version.version;
+  }
+
   async start(p: ProjectRecord, o: { resume?: string; token: () => string | null }): Promise<StartResult> {
     // Only a person answers Claude's trust question (in this terminal, or the engine's trust step).
     if (folderTrusted(this.o.home, p.folder) === false) return { ok: false, error: TRUST_NEEDED, needsTrust: true };
@@ -427,7 +499,13 @@ export class ClaudePtyAgent implements AgentProvider {
     // The conversation named up front: the terminal is joined to it whatever launcher runs Claude.
     const session = o.resume ?? randomUUID();
     const args = [
-      ...ptyArgs({ ...p, rulesFile: combined?.file ?? p.rulesFile }, o.resume, this.o.agtyBin, mcp),
+      ...ptyArgs(
+        { ...p, rulesFile: combined?.file ?? p.rulesFile },
+        o.resume,
+        this.o.agtyBin,
+        mcp,
+        !!this.o.agtyBin && hasSubagentHooks(this.claudeVersion()),
+      ),
       ...(o.resume ? [] : ['--session-id', session]),
     ];
     const r = await this.host.spawn({

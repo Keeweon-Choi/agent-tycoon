@@ -3114,6 +3114,15 @@ export const ROOM_NOTICE_LINE = '⟨공지 · 답장 불필요⟩ 아래는 단�
  *  Claude Code joins after them (another message, terminal text, a task notice). */
 export const ROOM_NOTICE_END = '⟨공지 끝⟩';
 
+/** T-241: what the agent that started a sub-agent learns once the owner's words went to that sub-agent
+ *  directly (not through it): this line, then one `DIRECT_LEAD_TO` line per message. Information only, worded
+ *  as the 공지 line is (a reply is not wanted); it opens with our mark opener `⟨`, which no body can carry. */
+export const DIRECT_LEAD_LINE =
+  '⟨참고 · 답장 불필요⟩ 사장님이 앱(메신저)에서 당신의 서브에이전트에게 직접 전한 말이에요. 그 서브에이전트가 받은 말이라 보고에 이 말이 나올 수 있어요. 참고만 하고 답하지 마세요.';
+/** T-241: one message of those: `DIRECT_LEAD_TO <id> ("<description>DIRECT_LEAD_TO_END<words>`. */
+export const DIRECT_LEAD_TO = '> 서브에이전트 ';
+export const DIRECT_LEAD_TO_END = '")에게: ';
+
 /** T-231: the line the messenger types under a header ` ⟨run:<id>⟩`: `RUN_LINE_START`, the sub-agent's id,
  *  ` ("<description>` and `RUN_LINE_END`. Fixed words, written and read back (transcriptView MARKED) from here.
  *  The words end where the next header starts, which is where a bundled paste puts the owner's next message. */

@@ -5335,6 +5335,14 @@ components:
         usage limit, then `finished`, `failed` or `stopped`; `fileMissing`: its
         output file is not there. It has no `spawner` (the record does not say
         who ran the command) and no `tell` (it takes no messages).
+        T-241: `direct` (true, else absent): words sent now go straight to the
+        running sub-agent (its next tool call or its stop takes them), not
+        through `spawner`. `words`: the owner's messages to this run that took
+        that way (this daemon's, oldest first), by `messageId`, and how each
+        went: still `waiting`, `delivered` to the sub-agent, or `relayed`
+        through `spawner` (the run ended, or the way closed, before it was
+        taken), or `dropped`: passed on neither way (the relay refused a few
+        times, or the run took nothing for DIRECT_WAIT_MAX_MS). Never two.
       type: object
       additionalProperties: false
       required: [state, fileMissing]
@@ -5353,6 +5361,27 @@ components:
           type: string
         tell:
           type: boolean
+        direct:
+          type: boolean
+        words:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkRunWord'
+
+    WorkRunWord:
+      description: T-241 - one of the owner's messages to a run that took the direct way (WorkRun `words`).
+      type: object
+      additionalProperties: false
+      required: [messageId, state]
+      properties:
+        messageId:
+          type: string
+        state:
+          $ref: '#/components/schemas/WorkRunWordState'
+
+    WorkRunWordState:
+      type: string
+      enum: [waiting, delivered, relayed, dropped]
 
     WorkView:
       description: |
@@ -5872,7 +5901,10 @@ components:
         daemon looks it up in its own records and asks `name`, in a line it
         writes above the words, to relay them; a `/` is then no command.
         Refused, with nothing queued, unless that run can be told now
-        (WorkRun `tell`).
+        (WorkRun `tell`). T-241: while WorkRun `direct` holds, the words go
+        to the sub-agent itself instead, without the line (`delivered:
+        direct`); if it ends before it takes them they go through `name` as
+        above.
       type: object
       additionalProperties: false
       required: [type, requestId, name, text]
@@ -6273,8 +6305,9 @@ components:
       description: |
         Answer to one `chatSend`. `delivered` (the engine messenger's):
         `pane` (typed in now), `queued` (typed in once the session is idle;
-        the engine gives up after 10 minutes and moves it to the inbox) or
-        `inbox` (the lead is off). `error` is the daemon's refusal (Korean). `queueId`: a message
+        the engine gives up after 10 minutes and moves it to the inbox),
+        `inbox` (the lead is off) or, T-241, `direct` (words for a `run` that
+        wait for the sub-agent itself: WorkRun `words` says when it took them). `error` is the daemon's refusal (Korean). `queueId`: a message
         queued by the engine messenger, for `chatSendNow`.
       type: object
       additionalProperties: false

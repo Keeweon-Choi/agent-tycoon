@@ -8,6 +8,14 @@ export const replyLines = (reply: GroupReply): string[] => [
   ...new Set([...reply.items.filter((item) => item.kind === 'assistant').map((item) => item.id), ...(reply.seen ?? [])]),
 ];
 
+/** T-246: a loaded post's lines of a member that the room recorded and no read found (its transcript gone, or out
+ *  of reach): counted by the fold row, so the opened thread says how many in words. 0 while not loaded (the spinner). */
+export const unshownLines = (post: GroupPostItem, reply: GroupReply): number => {
+  if (!post.loaded) return 0;
+  const drawn = new Set(reply.items.filter((item) => item.kind === 'assistant').map((item) => item.id));
+  return replyLines(reply).filter((id) => !drawn.has(id)).length;
+};
+
 /** A thread: its first post, then the posts answering it or anything in it, oldest first. */
 export interface RoomThread {
   posts: GroupPostItem[];

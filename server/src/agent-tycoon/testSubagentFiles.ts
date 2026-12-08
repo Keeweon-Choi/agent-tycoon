@@ -14,7 +14,10 @@ export type SubagentStep =
   | { say: string }
   | { tool: string; input: Record<string, unknown>; result: string; failed?: boolean }
   /** The Lead writes to it while it works (Claude Code's SendMessage). */
-  | { lead: string };
+  | { lead: string }
+  /** T-241: a hook gave it context (`event`, e.g. SubagentStart or PostToolUse:Bash): the hook's output,
+   *  its context and the system line, as Claude Code 2.1.339 records them. */
+  | { hook: string; context: string };
 
 export interface SubagentSpec {
   /** The hex of `agent-<id>.jsonl`. */
@@ -75,6 +78,15 @@ export function subagentLines(
             stop_reason: 'end_turn',
           },
         });
+      if ('hook' in s) {
+        const event = s.hook.split(':')[0];
+        const out = JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: s.context } });
+        return (
+          line({ ...base(), type: 'attachment', attachment: { type: 'hook_success', hookName: s.hook, hookEvent: event, content: '', stdout: out, stderr: '', exitCode: 0 } }) +
+          line({ ...base(), type: 'attachment', attachment: { type: 'hook_additional_context', content: [s.context], hookName: s.hook, hookEvent: event } }) +
+          line({ type: 'api-request-blob', agentId: spec.agentId, message: { role: 'system', content: [{ type: 'text', text: `${s.hook} hook additional context: ${s.context}` }] } })
+        );
+      }
       if ('lead' in s)
         return line({
           ...base(),

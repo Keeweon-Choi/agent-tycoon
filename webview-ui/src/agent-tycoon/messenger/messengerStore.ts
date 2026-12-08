@@ -234,8 +234,9 @@ export interface RunTell {
   sending?: { requestId: string; name: string; after: number };
   error?: string;
   /** `after`: the Lead's newest words in the run at the send; newer ones are it passed on. `messageId`:
-   *  the queued message, which a cancel in the Lead's conversation takes back. */
-  sent?: { name: string; after: number; messageId?: string };
+   *  the queued message, which a cancel in the Lead's conversation takes back. T-241 `direct`: it waits for
+   *  the sub-agent itself (the run's `words` say how it went), not for the Lead. */
+  sent?: { name: string; after: number; messageId?: string; direct?: true };
 }
 /** PERM-PROMPT: one card answer: on its way (`result` absent), done, or refused (`error`). */
 export interface PermissionAnswerState {
@@ -1159,7 +1160,12 @@ export function messengerHandleMessage(
   for (const [execution, tell] of Object.entries(snapshot.runTells)) {
     if (tell.sending?.requestId !== msg.requestId) continue;
     const { name, after } = tell.sending;
-    return setRunTell(execution, msg.ok ? { text: '', sent: { name, after, ...(msg.messageId && { messageId: msg.messageId }) } } : { ...tell, sending: undefined, error: serverText(msg) });
+    return setRunTell(
+      execution,
+      msg.ok
+        ? { text: '', sent: { name, after, ...(msg.messageId && { messageId: msg.messageId }), ...(msg.delivered === 'direct' && { direct: true as const }) } }
+        : { ...tell, sending: undefined, error: serverText(msg) },
+    );
   }
   for (const [id, list] of Object.entries(snapshot.pending)) {
     const i = list.findIndex((p) => p.requestId === msg.requestId);

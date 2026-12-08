@@ -15,7 +15,7 @@ import type { MessengerEngine } from '../../messenger.js';
 import { Messenger } from '../../messenger.js';
 import type { ProjectRecord } from '../../registry.js';
 import { ClaudeAgent } from './claude.js';
-import { ClaudePtyAgent, folderTrusted, ptyArgs, ptyEnv } from './claudePty.js';
+import { ClaudePtyAgent, folderTrusted, hasSubagentHooks, ptyArgs, ptyEnv } from './claudePty.js';
 
 const homes: string[] = [];
 afterEach(() => {
@@ -187,6 +187,47 @@ describe('claude-pty argv and environment', () => {
     expect(JSON.parse(args[args.indexOf('--settings') + 1])).toHaveProperty('hooks.PermissionRequest');
     expect(files()).toEqual(before);
     expect(fs.existsSync(path.join(home, '.claude', 'settings.json'))).toBe(false);
+  });
+
+  it('T-241: the sub-agent hooks ride in --settings only for a Claude Code that has them all (2.1.163 on)', async () => {
+    expect([undefined, '', '2.0.43', '2.1.69', '2.1.101', '2.1.162', '2.1.163', '2.1.339', '3.0.0'].map(hasSubagentHooks)).toEqual([
+      false, false, false, false, false, false, true, true, true,
+    ]);
+    const hooksOf = async (version: string | undefined) => {
+      const { home, agent, host } = rig('idle');
+      const a = new ClaudePtyAgent({
+        ...(agent as unknown as { o: ConstructorParameters<typeof ClaudePtyAgent>[0] }).o,
+        agtyBin: path.join(home, 'bin', 'agty'),
+        client: host.client,
+        ...(version !== undefined && { claudeVersion: () => `${version} (Claude Code)` }),
+      });
+      fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ projects: { '/work': { hasTrustDialogAccepted: true } } }));
+      expect(await a.start({ ...lead, name: 'beta', leadAssignmentId: 'a_beta' }, { token: () => 't' })).toMatchObject({ ok: true });
+      const args = host.spawns[0].args;
+      return (JSON.parse(args[args.indexOf('--settings') + 1]) as { hooks: Record<string, unknown> }).hooks;
+    };
+    const hooks = await hooksOf('2.1.339');
+    expect(Object.keys(hooks).sort()).toEqual(['PermissionRequest', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
+    const command = expect.stringMatching(/^".+" ".+[/\\]bin[/\\]agty" subagent-hook$/);
+    expect(hooks.PostToolUse).toEqual([{ matcher: '*', hooks: [{ type: 'command', command, timeout: expect.any(Number) }] }]);
+    expect(hooks.SubagentStart).toEqual([{ hooks: [{ type: 'command', command, timeout: expect.any(Number) }] }]);
+    expect(Object.keys(await hooksOf('2.1.162'))).toEqual(['PermissionRequest']);
+    expect(Object.keys(await hooksOf(undefined))).toEqual(['PermissionRequest']); // /usr/bin/claude is not there: unreadable
+  });
+
+  it.runIf(process.platform !== 'win32')('T-241: the version is asked of the claude file once per install', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-ver-'));
+    const claude = path.join(dir, 'claude');
+    const count = path.join(dir, 'count');
+    fs.writeFileSync(claude, `#!/bin/sh\necho x >> "${count}"\necho '2.1.200 (Claude Code)'\n`, { mode: 0o755 });
+    const o = { claudePath: claude, home: dir, env: { PATH: process.env.PATH }, systemdRun: null, agtyBin: null, hostScript: null, log: () => undefined };
+    const a = new ClaudePtyAgent(o);
+    expect([a.claudeVersion(), a.claudeVersion()]).toEqual(['2.1.200', '2.1.200']);
+    expect(fs.readFileSync(count, 'utf8')).toBe('x\n');
+    fs.writeFileSync(claude, `#!/bin/sh\necho '2.1.100 (Claude Code)'\n`, { mode: 0o755 });
+    fs.utimesSync(claude, new Date(), new Date(Date.now() + 5_000)); // an update
+    expect(a.claudeVersion()).toBe('2.1.100');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it('strips CLAUDE* and AI_AGENT, keeps the rest, adds ours', () => {

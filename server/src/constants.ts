@@ -377,6 +377,29 @@ export const PTY_PERMISSION_READY_MS = 30_000;
 export const PTY_PERMISSION_READY_POLL_MS = 500;
 /** Claude Code's own limit on that hook (seconds): above our wait, so our "no decision" comes first. */
 export const PTY_PERMISSION_HOOK_S = 270;
+/** T-241: Claude Code's limit on a sub-agent hook (seconds); the CLI gives up on the daemon well before. */
+export const PTY_SUBAGENT_HOOK_S = 10;
+/** T-241: the first Claude Code with every hook the owner's direct words need: SubagentStart (2.0.43),
+ *  `agent_id` in every hook's input (2.1.69), an unknown hook name no longer voiding a settings file
+ *  (2.1.101) and SubagentStop's `additionalContext` (2.1.163). An older one gets none of them. */
+export const DIRECT_HOOKS_MIN_VERSION = '2.1.163';
+/** T-241: how often the owner's words waiting for a sub-agent's hook are checked against its run's end. */
+export const DIRECT_SWEEP_MS = 2_000;
+/** T-241: how long `claude --version` may take when a PTY agent starts (read once per install). */
+export const CLAUDE_VERSION_TIMEOUT_MS = 3_000;
+/** T-241: the longest the owner's words wait for a sub-agent whose run never gets an end in its record;
+ *  then they are dropped (the page says so). */
+export const DIRECT_WAIT_MAX_MS = 30 * 60_000;
+/** T-241: how often a refused relay of those words is tried before they are dropped. */
+export const DIRECT_RELAY_TRIES = 5;
+/** T-241: sub-agents' marks kept (the newest), and how-it-went states of messages kept for run pages. */
+export const DIRECT_MARKS_MAX = 500;
+export const DIRECT_STATES_MAX = 200;
+/** T-241: a run's description in the line that tells its Lead, at most. */
+export const DIRECT_DESC_MAX = 200;
+/** T-241: how long after a run's end its spawner's own hooks may still tell it what the owner wrote to the
+ *  run directly (a foreground result, a background report); then the engine's line does. */
+export const DIRECT_LEAD_GRACE_MS = 10_000;
 /** TERM-P3: a move's rollback waits this long for the agent's host terminals to close (SIGKILL after TERMINAL_KILL_GRACE_MS). */
 export const PTY_CLOSE_WAIT_MS = 10_000;
 /** A control-socket request that may wait this long (that hook, a move): longer than both. */

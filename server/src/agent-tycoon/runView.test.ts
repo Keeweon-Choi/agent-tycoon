@@ -360,7 +360,7 @@ describe('a run, opened by its id', () => {
     expect(reply.run).toEqual({ state: 'endUnconfirmed', fileMissing: true, spawner: 'alpha' });
   });
 
-  it("marks the Lead's later message as the Lead's (its words out of Claude Code's wrapper), the interruption line not", async () => {
+  it("marks the Lead's later message as the Lead's (its words out of Claude Code's wrapper), the interruption line a notice", async () => {
     const lead = leadTranscript(root, '-w-alpha', 'sess-1');
     const o = office({ transcript: () => lead });
     o.spawn('toolu_C1');
@@ -391,7 +391,7 @@ describe('a run, opened by its id', () => {
     ).toEqual([
       { kind: 'user', text: '방향을 바꿔: B 먼저', from: 'peer', fromName: 'alpha' },
       { kind: 'assistant', text: '알겠어요', from: undefined, fromName: undefined },
-      { kind: 'user', text: '[Request interrupted by user]', from: undefined, fromName: undefined },
+      { kind: 'user', text: '[Request interrupted by user]', from: 'system', fromName: undefined },
     ]);
   });
 

@@ -38,6 +38,8 @@
 // claudeScenario().forAgent(name)) is played by e2e/fixtures/mock-claude-runner.cjs: its top-level steps
 // once the session is up, an `onPrompt` group instead of the echo reply when a submit contains its text.
 // A file under HOME, never a variable: the engine starts Claude with a clean environment.
+// T-241: a scenario's emitHook of SubagentStart, PostToolUse or SubagentStop (with `agent_id`) runs that
+// hook from --settings as Claude Code does, its context written into the sub-agent's transcript (sessionHook).
 'use strict';
 const { spawn } = require('child_process');
 const crypto = require('crypto');
@@ -201,6 +203,49 @@ module.exports = function run(args) {
       }),
     );
   };
+  /**
+   * T-241: a hook from --settings for a sub-agent (SubagentStart, PostToolUse, SubagentStop), run as Claude
+   * Code runs it: `sh -c` with the hook's JSON on stdin. Its additionalContext, if any, goes into that
+   * sub-agent's own transcript as Claude Code 2.1.339 records it (a `hook_additional_context`
+   * attachment); one line {event, agentId, context} in $HOME/fake-claude-hooks.log.
+   */
+  const sessionHook = (payload) =>
+    new Promise((resolve) => {
+      const event = payload.hook_event_name;
+      let hook;
+      try {
+        hook = JSON.parse(arg('--settings') || '{}').hooks[event][0].hooks[0];
+      } catch {
+        hook = null;
+      }
+      const done = (context) => {
+        fs.appendFileSync(path.join(HOME, 'fake-claude-hooks.log'), `${JSON.stringify({ event, agentId: payload.agent_id, context })}\n`);
+        if (context && payload.agent_id) {
+          const file = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${payload.agent_id}.jsonl`);
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          const hookName = payload.tool_name ? `${event}:${payload.tool_name}` : event;
+          fs.appendFileSync(
+            file,
+            `${JSON.stringify({ type: 'attachment', isSidechain: true, agentId: payload.agent_id, uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), sessionId, attachment: { type: 'hook_additional_context', content: [context], hookName, hookEvent: event } })}\n`,
+          );
+        }
+        resolve();
+      };
+      if (!hook) return done(null);
+      const child = spawn('sh', ['-c', hook.command], { stdio: ['pipe', 'pipe', 'ignore'] });
+      let said = '';
+      child.stdout.on('data', (d) => (said += d));
+      child.on('close', () => {
+        let context = null;
+        try {
+          context = JSON.parse(said).hookSpecificOutput.additionalContext || null;
+        } catch {
+          /* nothing to read */
+        }
+        done(context);
+      });
+      child.stdin.end(JSON.stringify({ session_id: sessionId, transcript_path: transcript, cwd, agent_type: 'general-purpose', ...payload }));
+    });
   const submit = (now) => {
     const text = input;
     input = '';
@@ -221,7 +266,7 @@ module.exports = function run(args) {
     const turn = scenario && mock.turnFor(scenario, text);
     if (turn) {
       const ask = (p) => new Promise((resolve) => askPermission(false, { tool_name: p.tool_name, tool_input: p.tool_input }, resolve));
-      return void mock.playTurn(HOME, mockContext, turn.actions, ask).finally(() => {
+      return void mock.playTurn(HOME, mockContext, turn.actions, ask, sessionHook).finally(() => {
         status = 'idle';
         writeSession();
         osc('done');
@@ -336,7 +381,7 @@ module.exports = function run(args) {
     writeSession();
     osc('idle');
     draw();
-    if (scenario && scenario.actions && scenario.actions.length) void mock.playTurn(HOME, mockContext, scenario.actions, () => Promise.resolve('allow'));
+    if (scenario && scenario.actions && scenario.actions.length) void mock.playTurn(HOME, mockContext, scenario.actions, () => Promise.resolve('allow'), sessionHook);
   };
   setTimeout(endProbe, 1_000);
   out('\x1b]7501;?\x07\x1b[c');

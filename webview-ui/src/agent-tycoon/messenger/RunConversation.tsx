@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useRef } from 'react';
 
-import type { ChatItem, TempEmployee } from '../../../../core/src/messages.js';
+import type { ChatItem, TempEmployee, WorkRunWord } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
 import { t } from '../../i18n/index.js';
 import { transport } from '../../transport/index.js';
@@ -36,13 +36,30 @@ export function RunConversation({ execution }: { execution: string }) {
   return <RunView execution={execution} row={row} work={work} now={now} employee={employee} />;
 }
 
-/** The words for the sub-agent, sent to the agent that started it (`spawner`). Without `tell` only what
- *  was typed before is left here, to be read and copied. */
-function RunComposer({ execution, spawner, tell, leadAt }: { execution: string; spawner: string; tell: boolean; leadAt: number }) {
+/** The words for the sub-agent, sent to the agent that started it (`spawner`), or, T-241, straight to the
+ *  sub-agent while the daemon says that way is open (`direct`; `words`: how each such message went). Without
+ *  `tell` only what was typed before is left here, to be read and copied. */
+function RunComposer({
+  execution,
+  spawner,
+  tell,
+  direct,
+  words,
+  leadAt,
+}: {
+  execution: string;
+  spawner: string;
+  tell: boolean;
+  direct: boolean;
+  words: WorkRunWord[];
+  leadAt: number;
+}) {
   const m = useMessenger();
   const { text, sending, error, sent } = m.runTells[execution] ?? { text: '' };
   const name = serverLine(spawner);
   const lead = m.contacts.find((c) => c.name === sent?.name);
+  // T-241: a message that went straight waits for the sub-agent, unless it was relayed after all (the run ended).
+  const way = sent?.direct ? (words.find((w) => w.messageId === sent.messageId)?.state ?? 'waiting') : null;
   // Over once the Lead's words came after the send (the relay), or its queued message was cancelled.
   const over =
     !!sent &&
@@ -54,7 +71,22 @@ function RunComposer({ execution, spawner, tell, leadAt }: { execution: string; 
   const submit = () => runTellSend((msg) => transport.send(msg), transport.state === 'connected', execution, spawner, leadAt);
   return (
     <>
-      {sent && !over && (
+      {sent && !over && way === 'delivered' && (
+        <p className="pb-6 text-xs text-text-muted" role="status" data-testid="run-sent" data-way="delivered">
+          {t('msgRun.delivered')}
+        </p>
+      )}
+      {sent && !over && way === 'dropped' && (
+        <p className="pb-6 text-xs text-danger" role="status" data-testid="run-sent" data-way="dropped">
+          {t('msgRun.dropped')}
+        </p>
+      )}
+      {sent && !over && way === 'waiting' && (
+        <p className="pb-6 text-xs text-text-muted" role="status" data-testid="run-sent" data-way="waiting">
+          {t('msgRun.sentDirect')}
+        </p>
+      )}
+      {sent && !over && (way === null || way === 'relayed') && (
         <p className="pb-6 text-xs text-text-muted" role="status" data-testid="run-sent">
           {t('msgRun.sent', { name: serverLine(sent.name) })}
           {lead && (
@@ -85,7 +117,7 @@ function RunComposer({ execution, spawner, tell, leadAt }: { execution: string; 
             rows={2}
             aria-label={t('msgRun.input')}
             className="block w-full px-10 pt-8 pb-4 text-sm resize-none placeholder:text-text-muted pointer-coarse:min-h-44"
-            placeholder={t('msgRun.placeholder', { name })}
+            placeholder={direct ? t('msgRun.placeholderDirect') : t('msgRun.placeholder', { name })}
             value={text}
             readOnly={!tell || !!sending}
             onChange={(e) => runTellType(execution, e.target.value)}
@@ -133,13 +165,14 @@ export function RunView({
   const title = runName(row, execution);
   const codex = isCodexRun(execution);
   const spawner = codex ? row?.task?.project : (work.run?.spawner ?? row?.run?.spawner);
-  // Nobody here is the owner: a line no one is named for (an interruption) is a notice, not his bubble.
-  // An error of Codex itself belongs to no command of its: a notice too.
+  // In a Codex task nobody is the owner: a line no one is named for is a notice, not his bubble. An error
+  // of Codex itself belongs to no command of its: a notice too. A Claude run names every line but the
+  // owner's own words, handed straight to the sub-agent (T-241): those stay his bubbles.
   const items = useMemo(
     () =>
       work.items?.map((i): ChatItem => {
         if (codex && i.kind === 'result' && !i.call) return { ...i, kind: 'user', from: 'system' };
-        return i.kind === 'user' && !i.from ? { ...i, from: 'system' } : i;
+        return codex && i.kind === 'user' && !i.from ? { ...i, from: 'system' } : i;
       }) ?? null,
     [work.items, codex],
   );
@@ -231,7 +264,14 @@ export function RunView({
       )}
       {work.run && !codex && (
         <footer className="shrink-0 msg-timeline px-12 pt-6 pb-10">
-          <RunComposer execution={execution} spawner={spawner ?? ''} tell={!!work.run.tell} leadAt={leadAt} />
+          <RunComposer
+            execution={execution}
+            spawner={spawner ?? ''}
+            tell={!!work.run.tell}
+            direct={!!work.run.direct}
+            words={work.run.words ?? []}
+            leadAt={leadAt}
+          />
           {!work.run.tell && !work.run.fileMissing && (
             <p className="text-xs text-text-muted" data-testid="run-no-composer">
               {t('msgRun.cannotTell')}

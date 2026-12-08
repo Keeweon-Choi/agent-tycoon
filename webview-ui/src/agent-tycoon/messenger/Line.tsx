@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { ChatItem, ChatReply, TempEmployee } from '../../../../core/src/messages.js';
+import { Button } from '../../components/ui/Button.js';
 import { MESSAGE_ACTIONS_LONG_PRESS_MS, MSG_TYPE_TICK_MS } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { writeClipboardText } from '../../terminal/clipboard.js';
@@ -130,43 +131,104 @@ export function ActionRow({
   );
 }
 
-/** Phone: the action sheet a held bubble opens, above everything (a portal on document.body). */
+/** The part of a textarea that is selected. */
+const partOf = (f: HTMLTextAreaElement | null) => (f ? f.value.slice(f.selectionStart, f.selectionEnd) : '');
+
+/** Phone: the action sheet a held bubble opens, above everything (a portal on document.body).
+ *  부분 복사 turns it into the pick view: the text in a read-only textarea, whose own selection handles
+ *  choose the part (the bubbles stay unselectable), and a button that copies just that part. */
 export function ActionSheet({ actions, close }: { actions: BubbleActions; close: () => void }) {
+  const [pick, setPick] = useState(false);
+  const [chosen, setChosen] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const stored = useRef('');
   const run = (act: () => void) => {
     close();
     act();
   };
+  const sync = () => setChosen(partOf(field.current) !== '');
+  useLayoutEffect(() => {
+    // Grows with the text; CSS caps it at half the screen, where it scrolls.
+    if (pick && field.current) field.current.style.height = `${field.current.scrollHeight}px`;
+  }, [pick]);
+  useEffect(() => {
+    // iOS reports a moved handle on the document only.
+    if (!pick) return;
+    document.addEventListener('selectionchange', sync);
+    return () => document.removeEventListener('selectionchange', sync);
+  }, [pick]);
+  const item = 'min-h-52 px-16 text-left border-b border-border';
   return createPortal(
     <div className="fixed inset-0 z-[84] flex flex-col justify-end" data-testid="message-sheet">
       <div className="absolute inset-0 bg-black/50" onClick={close} aria-hidden="true" />
-      <div
-        role="menu"
-        aria-label={t('messenger.messageActions')}
-        className="relative pixel-panel flex flex-col text-sm pb-[var(--agty-safe-bottom)]"
-      >
-        <button
-          type="button"
-          role="menuitem"
-          autoFocus
-          className="min-h-52 px-16 text-left border-b border-border"
-          onClick={() => run(() => copyMessage(actions.copy)) /* still in the tap's gesture */}
+      {pick ? (
+        <div className="relative pixel-panel flex flex-col gap-8 p-12 text-sm pb-[var(--agty-safe-bottom)]">
+          <p className="text-2xs text-text-muted">{t('messenger.copyPartHint')}</p>
+          <textarea
+            ref={field}
+            readOnly
+            rows={1}
+            value={actions.copy}
+            aria-label={t('messenger.copyPart')}
+            data-testid="copy-part-text"
+            className="block w-full min-w-0 max-h-[50vh] overflow-y-auto resize-none bg-bg-dark border-ui rounded-ui-card border-border p-8 text-sm"
+            onSelect={sync}
+          />
+          <div className="flex gap-8">
+            <Button
+              variant="accent"
+              size="sm"
+              // Never `disabled`: a disabled button swallows the click, and on a phone the press itself can
+              // clear the selection first. It is only dimmed (the shared Button's disabled look) and aria-disabled.
+              aria-disabled={!chosen}
+              className="flex-1 aria-disabled:opacity-(--btn-disabled-opacity) aria-disabled:cursor-default"
+              onPointerDown={(e) => {
+                // The part is kept from the press on; no focus move off the textarea (a cancelled pointerdown still clicks).
+                e.preventDefault();
+                stored.current = partOf(field.current);
+              }}
+              onClick={() => {
+                // Enter or Space on the button has no pointerdown: the current selection then.
+                const part = stored.current || partOf(field.current);
+                stored.current = '';
+                if (part) run(() => copyMessage(part));
+              }}
+            >
+              {t('messenger.copyPartDo')}
+            </Button>
+            <Button size="sm" onClick={close}>
+              {t('common.close')}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div
+          role="menu"
+          aria-label={t('messenger.messageActions')}
+          className="relative pixel-panel flex flex-col text-sm pb-[var(--agty-safe-bottom)]"
         >
-          {t('messenger.copy')}
-        </button>
-        {actions.reply && (
           <button
             type="button"
             role="menuitem"
-            className="min-h-52 px-16 text-left border-b border-border"
-            onClick={() => run(actions.reply!)}
+            autoFocus
+            className={item}
+            onClick={() => run(() => copyMessage(actions.copy)) /* still in the tap's gesture */}
           >
-            {t('messenger.reply')}
+            {t('messenger.copy')}
           </button>
-        )}
-        <button type="button" className="min-h-52 px-16 text-left" onClick={close}>
-          {t('common.cancel')}
-        </button>
-      </div>
+          <button type="button" role="menuitem" className={item} onClick={() => setPick(true)}>
+            {t('messenger.copyPart')}
+          </button>
+          {actions.reply && (
+            <button type="button" role="menuitem" className={item} onClick={() => run(actions.reply!)}>
+              {t('messenger.reply')}
+            </button>
+          )}
+          <button type="button" className="min-h-52 px-16 text-left" onClick={close}>
+            {t('common.cancel')}
+          </button>
+        </div>
+      )}
     </div>,
     document.body,
   );

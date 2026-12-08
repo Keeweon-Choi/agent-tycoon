@@ -34,6 +34,7 @@ import { deviceLabel } from '../device.js';
 import { readCodex } from '../engine/codex.js';
 import type { Engine } from '../engine/engine.js';
 import type { Messenger } from '../engine/messenger.js';
+import { cleanText, newMessageId } from '../engine/messenger.js';
 import { cliOf, DEFAULT_PROVIDER } from '../engine/registry.js';
 import type { ClientMessageContext, WsSend } from '../hooks.js';
 import type { AgentEntry } from '../providers/types.js';
@@ -42,6 +43,7 @@ import { askSide, parseSideAsk, SIDE_MODEL_RE } from '../sideQuestion.js';
 import { pickerCommands, type SlashCatalogue, slashRefusal } from '../slashCommands.js';
 import type { RunRecords, WorkReader, WorkTarget, WorkViews } from '../workView.js';
 import { echo, fileReader, parseRunId, parseWorkView, runReader, subagentReader, tellTarget, usableTranscript } from '../workView.js';
+import type { DirectWords } from './directWords.js';
 
 interface ChatDeps {
   opts: { chat?: boolean; store: AgentStateStore; home?: string; engineClaude?: string };
@@ -56,6 +58,8 @@ interface ChatDeps {
   binding(execution: string): Binding | null;
   /** T-231: the folder of the engine's Codex records (null: no engine here). */
   codexDir(): string | null;
+  /** T-241: the owner's words straight to a running sub-agent (null: no engine here). */
+  direct?: DirectWords | null;
   readScreen(agentId: number): void;
   publish<T extends { type: string }>(msg: T): void;
   officeState(): OfficeSnapshot;
@@ -339,6 +343,7 @@ export class OfficeChat {
       tellTranscriptOf: (name) =>
         this.deps.leads().find((l) => l.key === `engine:${name}` && l.canSend)?.transcript ?? null,
       projectsRoot: path.join(this.deps.opts.home ?? os.homedir(), '.claude/projects'),
+      ...(this.deps.direct && { direct: this.deps.direct }),
     };
   }
 
@@ -410,6 +415,23 @@ export class OfficeChat {
     if (refusal || !this.deps.messenger) {
       console.log(`[agty engine] ${what}: refused (${refusal?.error})`);
       return reply({ ok: false, ...(refusal ?? { error: '' }) });
+    }
+    // T-241: words for a run that runs, of a session with the sub-agent hooks, wait for the sub-agent itself.
+    const direct = this.deps.direct;
+    if (req.type === 'chatSend' && run && forRun?.provider === 'claude' && direct?.ready(req.name, run.id, forRun.spawnId)) {
+      const messageId = newMessageId();
+      direct.add({
+        messageId,
+        to: req.name,
+        agent: run.id,
+        spawnId: forRun.spawnId,
+        desc: run.desc,
+        text: cleanText(req.text),
+        created: Date.now(),
+        source: `messenger:${device}`,
+      });
+      console.log(`[agty engine] ${what}: direct`);
+      return reply({ ok: true, delivered: 'direct', messageId });
     }
     // The boss's words wait for the session as long as it lives: never into the
     // inbox (read only at the next start) because it stayed busy for 10 minutes.

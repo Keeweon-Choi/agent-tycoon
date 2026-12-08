@@ -62,8 +62,9 @@ type TimelineRecord =
   | { v: 1; kind: 'post'; post: GroupPost }
   | { v: 1; kind: 'delivery'; id: string; member: string; state: GroupDelivery }
   | CountRecord;
-/** T-113: per post, each member's recorded reply line ids and the newest one's time. */
-type Seen = Map<string, Map<string, { ids: Set<string>; lastAt: number }>>;
+/** T-113: per post, each member's recorded reply line ids and the newest one's time (T-246: and the oldest's). */
+type SeenLines = { ids: Set<string>; lastAt: number; firstAt: number };
+type Seen = Map<string, Map<string, SeenLines>>;
 
 export interface GroupMessenger {
   send(req: {
@@ -426,6 +427,19 @@ export const roomReplyItems = (
 ): ChatItem[] => roomReplyReader(transcript, read)(room, post, messageId) ?? [];
 
 /**
+ * T-246: a member's reply lines the room recorded (`ids`, each bound to its post by the delivery id when a tail
+ * read it), found in a transcript text by their ids: no header needed, so a reply typed long after its post (the
+ * member was busy) is found from the lines' own time. Null: none in the text, or (`all`) not every one.
+ */
+export function roomLinesById(text: string, ids: ReadonlySet<string>, read: LineOptions = {}, all = false): ChatItem[] | null {
+  const items: ChatItem[] = [];
+  for (const [n, line] of text.split('\n').entries())
+    if (line.includes('"type":"assistant"'))
+      for (const item of lineItems(line, n, read)) if (ids.has(item.id)) items.push(item);
+  return items.length && (!all || items.length >= ids.size) ? items : null;
+}
+
+/**
  * The room list's events (preview and last time): each post, and each item a member wrote under
  * it. C3: `counts` is what the room's unread counts, the same rule as a one-to-one conversation's
  * (its reply = the lead's text): the post and a member's text, never a tool line (each would be
@@ -530,12 +544,13 @@ export class GroupMessages {
           [record.id, record.member, record.item].every((x) => typeof x === 'string') &&
           typeof record.at === 'number'
         ) {
-          const byMember = seen.get(record.id) ?? new Map<string, { ids: Set<string>; lastAt: number }>();
+          const byMember = seen.get(record.id) ?? new Map<string, SeenLines>();
           seen.set(record.id, byMember);
-          const one = byMember.get(record.member) ?? { ids: new Set<string>(), lastAt: 0 };
+          const one = byMember.get(record.member) ?? { ids: new Set<string>(), lastAt: 0, firstAt: Infinity };
           byMember.set(record.member, one);
           one.ids.add(record.item);
           one.lastAt = Math.max(one.lastAt, record.at);
+          one.firstAt = Math.min(one.firstAt, record.at);
         }
         continue;
       }
@@ -562,12 +577,13 @@ export class GroupMessages {
 
   /** T-113: a reply line recorded under its post once (`seen` is what the room holds, and gains it). */
   private record(roomId: string, seen: Seen, post: string, member: string, item: ChatItem): void {
-    const byMember = seen.get(post) ?? new Map<string, { ids: Set<string>; lastAt: number }>();
-    const one = byMember.get(member) ?? { ids: new Set<string>(), lastAt: 0 };
+    const byMember = seen.get(post) ?? new Map<string, SeenLines>();
+    const one = byMember.get(member) ?? { ids: new Set<string>(), lastAt: 0, firstAt: Infinity };
     if (one.ids.has(item.id)) return;
     if (!this.append(roomId, { v: 2, kind: 'reply', id: post, member, item: item.id, at: item.at })) return;
     one.ids.add(item.id);
     one.lastAt = Math.max(one.lastAt, item.at);
+    one.firstAt = Math.min(one.firstAt, item.at);
     byMember.set(member, one);
     seen.set(post, byMember);
   }
@@ -701,7 +717,14 @@ export class GroupMessages {
       }
       return readers.get(member)!;
     };
-    const windows = new Map<string, Reader>(); // this build's earlier window, per member
+    // This build's earlier window, per member: read by a post's header, or (T-246) by the ids the room recorded.
+    type Window = (named: GroupRoom, post: GroupPost, messageId: string, whole: boolean, ids?: ReadonlySet<string>) => ChatItem[] | null;
+    const windowOf = (text: string, end: boolean, read: LineOptions): Window => {
+      const header = roomReplyReader(text, read, end);
+      return (named, post, messageId, whole, ids) =>
+        ids ? roomLinesById(text, ids, read, whole) : header(named, post, messageId, whole);
+    };
+    const windows = new Map<string, Window>();
     const touched = new Set<string>(); // the replies this build shows: never evicted by it
     const earlierItems = (member: string, post: GroupPost, named: GroupRoom, messageId: string): ChatItem[] => {
       const key = `${member}\n${post.id}`;
@@ -714,11 +737,16 @@ export class GroupMessages {
       }
       const source = earlierFor?.(member);
       if (!source) return [];
+      // T-246: lines the room recorded are looked for where they were written, by their ids: the member's turn can
+      // begin long after the post (it was busy), further on than a window from the post's time reaches.
+      const lines = seen.get(post.id)?.get(member);
+      const ids = lines?.ids.size ? lines.ids : undefined;
+      const anchor = ids ? lines!.firstAt : post.at;
       const opened = windows.get(member);
       if (opened) {
         // This build's window (opened for an older post of the member) may hold this one too, but
-        // only a turn that ends in it: one cut at its end waits for its own window.
-        const items = opened(named, post, messageId, true);
+        // only a turn that ends in it (every recorded line): one cut at its end waits for its own window.
+        const items = opened(named, post, messageId, true, ids);
         if (!items) {
           this.earlierPending++; // its own window comes in a later build
           return [];
@@ -733,10 +761,10 @@ export class GroupMessages {
         wake(miss.retryAt);
         return [];
       }
-      const files = source.files(post.at);
-      const seen = files.map((f) => `${f.file}\0${f.size}\0${f.mtimeMs}`).join('\n');
+      const files = source.files(anchor);
+      const looked = files.map((f) => `${f.file}\0${f.size}\0${f.mtimeMs}`).join('\n');
       const wait = miss?.wait ? Math.min(2 * miss.wait, EARLIER_RETRY_MAX_MS) : EARLIER_RETRY_MS;
-      if (miss?.seen === seen) {
+      if (miss?.seen === looked) {
         this.missed.set(key, { ...miss, wait, retryAt: now + wait }); // nothing changed: nothing read
         wake(now + wait);
         return [];
@@ -746,14 +774,14 @@ export class GroupMessages {
       const attempt = miss && miss.seen === undefined ? miss.attempt : 0;
       const file = files[attempt];
       if (!file) {
-        this.missed.set(key, { attempt: 0, wait, retryAt: now + wait, seen });
+        this.missed.set(key, { attempt: 0, wait, retryAt: now + wait, seen: looked });
         wake(now + wait);
         return [];
       }
-      const text = source.window(file.file, post.at);
-      const window = roomReplyReader(text?.text ?? '', readFor(member), text?.end ?? true);
+      const text = source.window(file.file, anchor);
+      const window = windowOf(text?.text ?? '', text?.end ?? true, readFor(member));
       windows.set(member, window);
-      const items = window(named, post, messageId);
+      const items = window(named, post, messageId, false, ids);
       if (!items) {
         this.missed.set(key, { attempt: attempt + 1, retryAt: 0, wait: miss?.wait ?? 0 }); // the next build: the next one
         this.earlierPending++;

@@ -466,12 +466,17 @@ async function runAction(homeDir, context, action, say) {
   }
 }
 
+/** T-241: the hook events an engine session runs from its own --settings for its sub-agents. */
+const SESSION_HOOKS = new Set(['SubagentStart', 'PostToolUse', 'SubagentStop']);
+
 /**
  * An engine session's timeline (agent-tycoon/test/fake-claude/pty-tui.cjs): `actions` timed from now,
  * quietly. A PermissionRequest hook goes to `askPermission(payload)` (the session runs its own hook
  * from --settings); the clock stops until it answers, and `{{permission}}` is its answer after it.
+ * T-241: a SubagentStart, PostToolUse or SubagentStop hook goes to `sessionHook(payload)` (the session
+ * runs its own hook from --settings, as Claude Code does), waited for.
  */
-async function playTurn(homeDir, context, actions, askPermission) {
+async function playTurn(homeDir, context, actions, askPermission, sessionHook) {
   let startedAt = Date.now();
   for (const action of [...actions].sort((a, b) => (a.atMs || 0) - (b.atMs || 0))) {
     const delayMs = startedAt + (action.atMs || 0) - Date.now();
@@ -482,6 +487,12 @@ async function playTurn(homeDir, context, actions, askPermission) {
       context.permission = await askPermission(payload);
       startedAt += Date.now() - asked;
       logAction(homeDir, `permission ${context.permission} ${JSON.stringify(payload)}`);
+      continue;
+    }
+    if (sessionHook && action.kind === 'emitHook' && action.payload && SESSION_HOOKS.has(action.payload.hook_event_name)) {
+      const payload = resolveValue(action.payload, context);
+      await sessionHook(payload);
+      logAction(homeDir, `sessionHook ${payload.hook_event_name} ${payload.agent_id || ''}`);
       continue;
     }
     // Claude's own record fields, as the session's own lines carry them (the builders leave them out).

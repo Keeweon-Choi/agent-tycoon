@@ -21,6 +21,7 @@ import { codexReader } from './codexView.js';
 import { type CodexRecord, ID_RE as CODEX_ID_RE } from './engine/codex.js';
 import type { WsSend } from './hooks.js';
 import { maskText } from './mask.js';
+import type { DirectWords } from './office/directWords.js';
 import type { Binding } from './roster.js';
 import { lineItems, type LineOptions, spawnLineItems, TranscriptTail } from './transcriptView.js';
 
@@ -346,6 +347,8 @@ export interface RunRecords {
   tellTranscriptOf(name: string): string | null;
   /** Claude Code's projects folder: every transcript read lives inside it. */
   projectsRoot: string;
+  /** T-241: the owner's direct way to a running sub-agent (office/directWords.ts), when there is one. */
+  direct?: Pick<DirectWords, 'ready' | 'wordsOf'>;
 }
 
 /** A recorded transcript path, if it is one the daemon may read: absolute, a `.jsonl`, inside `root`. */
@@ -454,10 +457,16 @@ export function runReader(id: string, records: RunRecords): WorkReader | Refused
   const inner = lead ? subagentReader(lead, run.spawnId, { lead: { ...(b.spawner && { name: b.spawner }) } }) : null;
   const meta = new MetaWatch();
   const tell = tellTarget(run.spawnId, records);
-  const state = (): WorkRun => ({
-    ...runState(record(), meta.read(inner?.file() ?? null), inner?.found() ?? false, inner?.firstAt() ?? null),
-    ...(tell() && { tell: true }),
-  });
+  const state = (): WorkRun => {
+    const target = tell();
+    const words = records.direct?.wordsOf(run.spawnId) ?? [];
+    return {
+      ...runState(record(), meta.read(inner?.file() ?? null), inner?.found() ?? false, inner?.firstAt() ?? null),
+      ...(target && { tell: true }),
+      ...(target && records.direct?.ready(target.spawner, target.agent, run.spawnId) && { direct: true }),
+      ...(words.length && { words }),
+    };
+  };
   return withRun(inner, state);
 }
 

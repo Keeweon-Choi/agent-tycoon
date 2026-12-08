@@ -37,7 +37,7 @@ const maintenance = require('./agty-maintenance');
 
 const HOME = os.homedir();
 const CONFIG = configDirectory(HOME);
-const COMMANDS = ['version', 'status', 'doctor', 'logs', 'restart', 'backup', 'restore', 'send', 'groups', 'job', 'jobs', 'wait', 'stop', 'renew', 'rename', 'project', 'login', 'codex', 'gpu', 'hw', 'task', 'worker', 'trust', 'move-pty', 'permission-hook', 'worktree', 'install', 'update', 'rollback', 'uninstall', 'open', 'start', 'start-policy'];
+const COMMANDS = ['version', 'status', 'doctor', 'logs', 'restart', 'backup', 'restore', 'send', 'groups', 'job', 'jobs', 'wait', 'stop', 'renew', 'rename', 'project', 'login', 'codex', 'gpu', 'hw', 'task', 'worker', 'trust', 'move-pty', 'permission-hook', 'subagent-hook', 'worktree', 'install', 'update', 'rollback', 'uninstall', 'open', 'start', 'start-policy'];
 /** The manager (agent-tycoon/install/manager.mjs, H §2): install, update, open, and the install part of status. */
 const manager = () => import(require('url').pathToFileURL(path.join(__dirname, '..', 'install', 'manager.mjs')).href);
 /** The GPU wrapper and Codex worker of this checkout (built with the daemon). */
@@ -175,7 +175,8 @@ function socketPath() {
   return controlEndpoint(HOME);
 }
 
-/** One request; null when the daemon could not be reached at all. */
+/** One request; null when the daemon could not be reached at all. `timeoutMs` is a deadline for the whole
+ *  exchange (a daemon trickling bytes does not stretch it), not an idle limit. */
 function request(cmd, args, timeoutMs = 90_000) {
   return new Promise((resolve) => {
     const s = net.connect(socketPath());
@@ -185,6 +186,7 @@ function request(cmd, args, timeoutMs = 90_000) {
     const end = (v) => {
       if (done) return;
       done = true;
+      clearTimeout(deadline);
       s.destroy();
       resolve(v);
     };
@@ -216,8 +218,9 @@ function request(cmd, args, timeoutMs = 90_000) {
     });
     s.on('error', () => end(connected ? broken : null));
     s.on('close', () => end(connected ? broken : null));
-    s.setTimeout(timeoutMs, () =>
-      end({ ok: false, code: 'daemon_error', error: 'agty 데몬이 답하지 않습니다', lost: true }),
+    const deadline = setTimeout(
+      () => end({ ok: false, code: 'daemon_error', error: 'agty 데몬이 답하지 않습니다', lost: true }),
+      timeoutMs,
     );
   });
 }
@@ -967,6 +970,8 @@ async function main(argv) {
     }
     case 'permission-hook':
       return permissionHook();
+    case 'subagent-hook':
+      return subagentHook();
     case 'worktree':
       return worktree(rest);
     case 'help':
@@ -1315,6 +1320,54 @@ async function permissionHook() {
         },
       })}\n`,
     );
+  return exitAfterFlush(0);
+}
+
+/** T-241: the hook events whose input names a sub-agent (`agent_id`) the owner's words may be for. */
+const SUBAGENT_EVENTS = new Set(['SubagentStart', 'PostToolUse', 'SubagentStop']);
+const SUBAGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** T-241: the session's own tools that run a sub-agent, and the task notification of a background one's end. */
+const SPAWN_TOOLS = new Set(['Agent', 'Task']);
+const TASK_NOTICE = /^\s*<task-notification>\s*<task-id>([A-Za-z0-9_-]{1,64})<\/task-id>/;
+/** T-241: how long a sub-agent's hook waits for the daemon (a tool call of the session waits as long). */
+const SUBAGENT_HOOK_MS = 5_000;
+
+/**
+ * T-241: Claude Code runs this, as the permission hook, for SubagentStart, every PostToolUse, SubagentStop
+ * and UserPromptSubmit of the session (hooks the engine gave it at its start). It asks the daemon only for a hook fired
+ * inside a sub-agent (its input names `agent_id`: the owner's mark announced, or his words, which only
+ * that sub-agent reads), for the session's own Agent call returning, and for a prompt that is a background
+ * sub-agent's task notification (both: what the owner wrote to that sub-agent directly, so the session
+ * does not dispute its report). Every other tool call or prompt ends here at once. Anything else, or no
+ * answer, prints nothing and exits 0.
+ */
+async function subagentHook() {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) raw += chunk;
+  let ask;
+  try {
+    ask = JSON.parse(raw);
+  } catch {
+    return exitAfterFlush(0);
+  }
+  const event = ask && ask.hook_event_name;
+  const agent = ask && ask.agent_id;
+  let args = null;
+  if (typeof agent === 'string') {
+    if (SUBAGENT_EVENTS.has(event) && SUBAGENT_ID.test(agent)) args = { event, agent };
+  } else if (event === 'PostToolUse' && SPAWN_TOOLS.has(ask.tool_name) && typeof ask.tool_use_id === 'string') {
+    // The session's own Agent call returned (a foreground sub-agent's report): was it told anything directly?
+    if (SUBAGENT_ID.test(ask.tool_use_id)) args = { event, spawn: ask.tool_use_id };
+  } else if (event === 'UserPromptSubmit' && typeof ask.prompt === 'string') {
+    // A background sub-agent's report coming in (Claude Code's task notification names it).
+    const ended = TASK_NOTICE.exec(ask.prompt.slice(0, 2048));
+    if (ended) args = { event, ended: ended[1] };
+  }
+  if (!args) return exitAfterFlush(0);
+  const r = await request('subagent-hook', args, SUBAGENT_HOOK_MS);
+  if (r && r.ok && typeof r.context === 'string' && r.context)
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: r.context } })}\n`);
   return exitAfterFlush(0);
 }
 

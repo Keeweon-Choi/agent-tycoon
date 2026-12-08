@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ChatItem, WorkRun } from '../../../../core/src/messages.js';
+import type { ChatItem, WorkRun, WorkRunWordState } from '../../../../core/src/messages.js';
 import { en } from '../../i18n/en.js';
 import type { WorkSnapshot } from '../work/workStore.js';
 import type { LeadRun } from './leadRuns.js';
@@ -70,7 +70,8 @@ describe('T-231: the run screen', () => {
         item('tool', 'ls', { toolName: 'Bash', args: 'ls' }),
         item('result', 'a b'),
         lead('look at B first'),
-        item('user', '[Request interrupted by user]'),
+        item('user', '[Request interrupted by user]', { from: 'system' }), // the server names it a notice
+        item('user', 'skip the slow tests'), // T-241: the owner's own words, handed over by a hook
       ],
     });
     expect(html).toContain('Log dig');
@@ -79,7 +80,8 @@ describe('T-231: the run screen', () => {
     expect(html).toContain(en['devroom.sub.working']); // the last line while it runs
     expect(html.indexOf('dig through the logs')).toBeLessThan(html.indexOf('looking now'));
     expect(html.match(/data-from="peer"/g)).toHaveLength(2);
-    expect(html).not.toContain('data-from="boss"'); // the interruption is a notice, never the owner's bubble
+    expect(html.match(/data-from="boss"/g)).toHaveLength(1); // only his words; the interruption is a notice
+    expect(html.indexOf('data-from="boss"')).toBeGreaterThan(html.indexOf('look at B first'));
     expect(html).toContain('data-from="system"');
     expect(html).toContain('Commands 1');
     expect(html).not.toContain('<textarea');
@@ -263,6 +265,23 @@ describe('T-231: writing to it through its Lead', () => {
     expect(draw({ run: told(), items: [p] })).not.toContain('data-testid="run-sent"');
     waiting(false); // gone for good, whatever the queue shows later
     expect(draw({ run: told(), items: [p] })).not.toContain('data-testid="run-sent"');
+  });
+
+  it('T-241: a run that takes words straight says so, then the message waits for the sub-agent, then Delivered; relayed after all, the Lead line; dropped, says so', () => {
+    const p = lead('p');
+    expect(draw({ run: told({ direct: true }), items: [p] })).toContain(`placeholder="${en['msgRun.placeholderDirect']}"`);
+    sendOk([p], { delivered: 'direct', messageId: 'abcd2345' });
+    const at = (state: WorkRunWordState) =>
+      draw({ run: told({ direct: true, words: [{ messageId: 'abcd2345', state }] }), items: [p] });
+    expect(at('waiting')).toContain(en['msgRun.sentDirect']);
+    expect(draw({ run: told({ direct: true }), items: [p] })).toContain(en['msgRun.sentDirect']); // not in the list yet
+    const done = at('delivered');
+    expect(done).toContain(`data-way="delivered">${en['msgRun.delivered']}</p>`);
+    expect(done).not.toContain(en['msgRun.openLead']);
+    expect(at('relayed')).toContain('Sent to alpha · it shows here once passed on');
+    const dropped = at('dropped');
+    expect(dropped).toContain(`data-way="dropped">${en['msgRun.dropped']}</p>`);
+    expect(dropped).not.toContain(en['msgRun.sentDirect']);
   });
 
   it('the refusal is not said again beside the sentence that says the same', () => {
