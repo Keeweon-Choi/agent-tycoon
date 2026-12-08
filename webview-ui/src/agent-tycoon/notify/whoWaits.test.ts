@@ -1,15 +1,17 @@
 /** T-242: the 알림 window's pure part: who waits, in which order, who is open, the guard, the bell, the bottom line. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import type { CodexTask, MessengerContact, OfficeJob } from '../../../../core/src/messages.js';
+import type { ChatItem, CodexTask, MessengerContact, OfficeJob } from '../../../../core/src/messages.js';
 import { NOTICE_ANSWER_GUARD_MS, NOTICE_OPEN_ALL_MAX } from '../../constants.js';
 import { getLanguage, setLanguage } from '../../i18n/index.js';
+import { jumpStep, jumpTarget } from '../messenger/messengerStore.js';
 import type { Notice } from './notices.js';
 import {
   answersHere,
   askFit,
   askingSentence,
   bellOf,
+  chatSpot,
   endedWork,
   openOnes,
   pressReady,
@@ -179,5 +181,35 @@ describe('endedWork', () => {
     const codex = [{ id: 'c1', project: 'p', state: 'failed', title: 'refactor' } as CodexTask];
     expect(endedWork(notices, jobs, codex)).toEqual({ ids: ['n4', 'n3', 'n2', 'n1'], failed: 3, failedName: 'n4' });
     expect(endedWork([], jobs, codex)).toEqual({ ids: [], failed: 0, failedName: null });
+  });
+});
+
+describe('T-252: a press on a notice opens the conversation at the message it is about', () => {
+  const T = 1_000_000;
+  const row = (kind: ChatItem['kind'], at: number, text: string): ChatItem => ({ kind, at, text, id: `${at}-${text}` }) as ChatItem;
+  // The question is the middle assistant message; a tool line and a later message come after it.
+  const items = [
+    row('user', T, 'start'),
+    row('assistant', T + 1_000, 'Blue or purple?'),
+    row('tool', T + 1_500, 'Bash: ls'),
+    row('assistant', T + 2_000, 'a later note'),
+  ];
+  const people = (c: MessengerContact, why: 'question' | 'permission') => whoWaits({ [c.agentId]: why }, [c])[0];
+
+  it('seeks a question by its own time and a permission by its request time', () => {
+    expect(chatSpot(people(contact(1, 'alpha', ask(T + 1_000)), 'question'))).toEqual({ at: T + 1_000 });
+    expect(chatSpot(people(contact(2, 'beta', perm(T + 1_800)), 'permission'))).toEqual({ at: T + 1_800 });
+  });
+
+  it('opens at the end (no time to seek) when the daemon gave none', () => {
+    expect(chatSpot(people(contact(3, 'gamma', perm(undefined)), 'permission'))).toEqual({});
+  });
+
+  it('lands on the question itself, not on a later message, and a permission on the message before its tool line', () => {
+    const q = chatSpot(people(contact(1, 'alpha', ask(T + 1_000)), 'question')).at!;
+    const live = { live: true, historyDone: true, waitedOut: false };
+    expect(jumpStep(items, { at: q }, live)).toEqual({ step: 'found', item: items[1] });
+    expect(jumpTarget(items, q)?.text).toBe('Blue or purple?');
+    expect(jumpTarget(items, T + 1_800)?.text).toBe('Blue or purple?');
   });
 });

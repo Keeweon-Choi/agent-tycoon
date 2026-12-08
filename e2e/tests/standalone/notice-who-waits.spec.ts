@@ -6,6 +6,9 @@
  * without buttons; a pressed folded row opens in place, an answer brings the top one back. Pictures (desktop,
  * pixel style, phone) go to agent-tycoon/artifacts/t242/. One agent with two requests at once: 외 1건, and a double
  * press on the messenger's card answers the first only (the daemon shows no card for a moment after an answer).
+ * T-252: a press on the question's bubble opens the messenger on that conversation at the message that holds the
+ * question (marked, in view), answers nothing, and the one-line reply still answers afterwards (desktop, pixel
+ * style and phone; pictures in agent-tycoon/artifacts/t252/).
  */
 import type { Locator, Page } from '@playwright/test';
 import * as fs from 'fs';
@@ -24,10 +27,12 @@ import {
 } from '../../helpers/team';
 
 const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t242');
+const ARTIFACTS_252 = path.join(__dirname, '../../../agent-tycoon/artifacts/t252');
 const PUSH = { command: 'git push origin main', description: '원격에 올리기' };
 const QUESTION = '로그인 화면 버튼 두 개를 다듬었어요. 새 버튼 색은 지금처럼 보라로 둘까요, 브랜드 파랑으로 바꿀까요?';
 const REPLY = '브랜드 파랑으로 바꿔 주세요';
 const DESKTOP = { width: 1600, height: 1000 };
+const ANSWER_TWO = '네, 맞춰 주세요';
 
 /** An agent that asks to run `cmd` when a prompt says 올려, and says what it was told after. */
 const asksPermission = (name: string, cmd: string) =>
@@ -83,9 +88,9 @@ const answersLogged = (tmpHome: string): string[] => {
 const bell = (page: Page) => page.locator('[data-testid="cc-seg-notices"]').first();
 const panel = (page: Page) => page.getByTestId('notice-panel');
 /** A picture, with the pointer moved off the window (a hover would recolour the bell). */
-async function shot(target: Page | Locator, name: string): Promise<void> {
+async function shot(target: Page | Locator, name: string, dir = ARTIFACTS): Promise<void> {
   await ('mouse' in target ? target : target.page()).mouse.move(1, 1);
-  await target.screenshot({ path: path.join(ARTIFACTS, `${name}.png`) });
+  await target.screenshot({ path: path.join(dir, `${name}.png`) });
 }
 
 /** Opens the 알림 window (the bell) unless it shows. */
@@ -360,5 +365,146 @@ test.describe('one agent asks twice', () => {
     expect(answersLogged(standalone.tmpHome)[1]).toContain('permission deny');
     expect(answersLogged(standalone.tmpHome)[1]).toContain('npm publish');
     await expect(conv.getByText('권한 결과: deny').first()).toBeVisible({ timeout: 30_000 });
+  });
+});
+
+test.describe('a press on the words of a request', () => {
+  test.use({
+    viewport: DESKTOP,
+    standaloneOptions: {
+      agents: [{ name: 'alpha' }],
+      scenarios: [
+        claudeScenario('alpha history then asks')
+          .forAgent('alpha')
+          .onPrompt('정리')
+          .at(300)
+          .appendJsonl(buildAssistantTextRecord('로그인 화면의 위쪽 여백을 정리했어요.'))
+          .at(400)
+          .appendJsonl(buildAssistantTextRecord('입력칸 두 개의 높이도 맞췄어요.'))
+          .at(500)
+          .appendJsonl(buildTurnDurationRecord())
+          .onPrompt('버튼')
+          .at(300)
+          .appendJsonl(buildAssistantTextRecord(QUESTION))
+          .at(400)
+          .appendJsonl(buildTurnDurationRecord())
+          .onPrompt('파랑') // the first answer: alpha asks once more
+          .at(300)
+          .appendJsonl(buildAssistantTextRecord('좋아요. 다른 화면의 버튼도 같은 파랑으로 맞출까요?'))
+          .at(400)
+          .appendJsonl(buildTurnDurationRecord())
+          .build(),
+      ],
+    },
+  });
+
+  test('opens the conversation at the message that holds the question, answers nothing, and the reply still answers @area:messenger', async ({
+    page,
+    standalone,
+  }) => {
+    test.setTimeout(240_000);
+    expect(standalone.port).not.toBe(18240);
+    await idle(page, ['alpha']);
+    await page.waitForTimeout(4_000);
+    const conv = await sendMessage(page, 'alpha', '정리해 줘');
+    await expect(conv.getByText('입력칸 두 개의 높이도 맞췄어요.').first()).toBeVisible({ timeout: 30_000 });
+    await idle(page, ['alpha']);
+    await sendMessage(page, 'alpha', '버튼 색 정해 줘');
+    await expect(conv.getByText('브랜드 파랑으로 바꿀까요?').first()).toBeVisible({ timeout: 30_000 });
+    const rowCount = () => conv.locator('[data-chat-id]').count();
+    const before = await rowCount();
+    await page.locator('[data-hud-id="icon:home"] button').click();
+    await expect(page.getByTestId('cc-bell-count')).toHaveText('1', { timeout: 30_000 });
+
+    // The words are one button with the quiet label that says so (no hover needed).
+    const win = await openWindow(page);
+    const bubble = win.getByTestId('notice-who-question');
+    await expect(bubble).toHaveJSProperty('tagName', 'BUTTON');
+    await expect(bubble.locator('.nw-go-label')).toHaveText('대화에서 보기');
+    await expect(bubble).toHaveCSS('cursor', 'pointer');
+    await page.waitForTimeout(500);
+    await shot(page.getByTestId('control-center'), 'desktop-modern', ARTIFACTS_252);
+
+    // ── the pixel style, from the same tokens ──
+    await page.evaluate(() => localStorage.setItem('agty.ui-theme', 'pixel'));
+    await page.reload();
+    await expect((await openWindow(page)).getByTestId('notice-who-question')).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+    await shot(page.getByTestId('control-center'), 'desktop-pixel', ARTIFACTS_252);
+    await page.evaluate(() => localStorage.setItem('agty.ui-theme', 'modern'));
+
+    // ── the press on the desktop: that message is marked and in view; nothing was answered ──
+    const again = await openWindow(page);
+    await page.waitForTimeout(900); // past the guard: even then a press on the words answers nothing
+    await again.getByTestId('notice-who-question').click();
+    const messenger = page.getByRole('region', { name: '메신저', exact: true });
+    const opened = messenger.getByRole('region', { name: 'alpha 대화' });
+    const marked = opened.locator('[data-chat-id][data-focused="true"]');
+    await expect(marked).toContainText('브랜드 파랑으로 바꿀까요?', { timeout: 15_000 });
+    await expect(marked).toBeInViewport();
+    await expect(opened.getByTestId('question-card')).not.toHaveAttribute('data-folded', 'true'); // the desktop's card stays open
+    await expect(opened.getByTestId('question-request')).toBeVisible();
+    await shot(page, 'desktop-conversation', ARTIFACTS_252);
+    await expect(page.getByTestId('cc-bell-count')).toHaveText('1'); // the request still waits
+    expect(await opened.locator('[data-chat-id]').count()).toBe(before); // no new message of the owner's
+    await expect(opened.getByText(REPLY)).toHaveCount(0);
+
+    // ── the one-line reply still answers afterwards ──
+    const win2 = await openWindow(page);
+    await page.waitForTimeout(900); // past the answer guard of the freshly shown request
+    await win2.getByTestId('notice-who-reply').fill(REPLY);
+    await win2.getByTestId('notice-who-send').click();
+    await expect(win2.getByTestId('notice-who-done')).toContainText('alpha · 답을 보냈어요', { timeout: 15_000 });
+    await expect(opened.getByText(REPLY).first()).toBeVisible({ timeout: 30_000 });
+
+    // ── the phone: the reply made alpha ask again (a new question); the label fits, nothing scrolls sideways ──
+    await expect(win2.getByTestId('notice-who-question')).toContainText('같은 파랑으로 맞출까요?', { timeout: 30_000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await page.locator('[data-dock="notices"]').click();
+    const phoneBubble = page.getByTestId('notice-who-question');
+    await expect(phoneBubble).toContainText('같은 파랑으로 맞출까요?', { timeout: 30_000 });
+    await closeUpdateToast(page);
+    const fits = await phoneBubble.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const label = el.querySelector('.nw-go-label')!.getBoundingClientRect();
+      const root = document.documentElement;
+      return {
+        inside: label.left >= box.left && label.right <= box.right && label.bottom <= box.bottom,
+        sideways: root.scrollWidth > root.clientWidth,
+      };
+    });
+    expect(fits).toEqual({ inside: true, sideways: false });
+    await page.waitForTimeout(500);
+    await shot(page, 'phone-notice', ARTIFACTS_252);
+
+    // The press: the question's card folds to its head line so the conversation shows; its message is wholly in view.
+    await phoneBubble.click();
+    const phoneConv = page.getByRole('region', { name: 'alpha 대화' });
+    const phoneMarked = phoneConv.locator('[data-chat-id][data-focused="true"]');
+    await expect(phoneMarked).toContainText('같은 파랑으로 맞출까요?', { timeout: 15_000 });
+    const card = phoneConv.getByTestId('question-card');
+    await expect(card).toHaveAttribute('data-folded', 'true');
+    await expect(card.getByTestId('quest-fold')).toHaveText('펼치기');
+    await expect(card.getByTestId('question-request')).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const top = (await phoneMarked.boundingBox())!;
+        const head = (await phoneConv.locator('header').first().boundingBox())!;
+        const foot = (await phoneConv.locator('footer').boundingBox())!;
+        return top.y >= head.y + head.height - 1 && top.y + top.height <= foot.y + 1;
+      })
+      .toBe(true);
+    await shot(page, 'phone-conversation', ARTIFACTS_252);
+    // 펼치기 opens it again and it stays as the owner left it; folded again, the composer still answers.
+    await card.getByTestId('quest-fold').click();
+    await expect(card.getByTestId('question-request')).toBeVisible();
+    await card.getByTestId('quest-fold').click();
+    await expect(card.getByTestId('question-request')).toHaveCount(0);
+    const box = phoneConv.getByRole('textbox', { name: '보낼 글' });
+    await box.fill(ANSWER_TWO);
+    await phoneConv.getByRole('button', { name: '보내기', exact: true }).click();
+    await expect(phoneConv.getByText(ANSWER_TWO).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('cc-bell-count')).toHaveCount(0, { timeout: 30_000 });
   });
 });

@@ -30,12 +30,12 @@ export interface MessengerProps {
   getAppearance: (agentId: number) => AgentAppearance;
 }
 
-/** The officeState row of a lead (an engine project or Claude session). */
+/** The officeState row of `agentId` among `rows` (a Lead or a Worker: an engine project or Claude session). */
+export const rowOf = (rows: readonly OfficeOrchestrator[] | undefined, agentId: number): OfficeOrchestrator | undefined =>
+  rows?.find((o) => (o.agentId ?? virtualAgentId(`orch:${o.name}`)) === agentId);
+
 export function useRow(agentId: number): OfficeOrchestrator | undefined {
-  const { officeSnapshot: officeState } = useAgtyStore();
-  return officeState?.orchestrators.find(
-    (o) => (o.agentId ?? virtualAgentId(`orch:${o.name}`)) === agentId,
-  );
+  return rowOf(useAgtyStore().officeSnapshot?.orchestrators, agentId);
 }
 
 /** Who the last message in the list is from, when not the boss's own words. */

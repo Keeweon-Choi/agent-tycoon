@@ -8,6 +8,8 @@
  * T-248: a Lead's Workers are in it too, as a first group of the people's own rows (ContactRow), so they are told
  * apart from the runs, which are pieces of work.
  */
+import { useContext } from 'react';
+
 import type { MessengerContact } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
 import { t } from '../../i18n/index.js';
@@ -19,7 +21,9 @@ import { useNow } from '../workbench/workbenchStore.js';
 import { ContactRow } from './ContactRow.js';
 import { SenderFace } from './Faces.js';
 import { foldHead, type LeadRun, type LeadRuns, leadRuns, lineHead, runName, runWho } from './leadRuns.js';
-import { closeRunPanel, conversationSections, openMessenger, openRunPanel, unreadCount, useMessenger } from './messengerStore.js';
+import { MessengerLooks } from './looksContext.js';
+import { closeRunPanel, conversationSections, leadState, openMessenger, openRunPanel, unreadCount, useMessenger } from './messengerStore.js';
+import { rowOf } from './parts.js';
 import { RunConversation, RunStateMark } from './RunConversation.js';
 
 function useLeadRuns(lead: string, now: number): LeadRuns {
@@ -33,15 +37,28 @@ function useLeadWorkers(lead: string): MessengerContact[] {
   return conversationSections(m.contacts, m.rooms, m.pinned).workers[lead] ?? [];
 }
 
-const LiveDot = () => <span className="runs-live-dot" aria-hidden="true" />;
+/** One of them is at work now: a tool running, or busy without one (what its own row's dot says). */
+function useAtWork(team: readonly MessengerContact[]): boolean {
+  const rows = useAgtyStore().officeSnapshot?.orchestrators;
+  const looks = useContext(MessengerLooks);
+  return team.some((w) => {
+    const state = leadState(rowOf(rows, w.agentId), looks?.statusFor(w.agentId) ?? null, w.held === true);
+    return state === 'working' || state === 'thinking';
+  });
+}
+
+/** Before the words: blue while a run or a Worker is at work, grey when nothing is (T-254: the words never stand alone). */
+const RunsDot = ({ idle }: { idle?: boolean }) => <span className="runs-live-dot" data-idle={idle || undefined} aria-hidden="true" />;
 
 /** Under a Lead's row in the list: the one closed line; it opens the Lead's conversation with the panel open. */
 export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: number; now: number }) {
   const runs = useLeadRuns(lead, now);
   const m = useMessenger();
   const team = useLeadWorkers(lead);
+  const atWork = useAtWork(team);
   const head = lineHead(runs, team.length);
   if (head === null) return null;
+  const live = runs.running.length > 0 || atWork;
   // Where the owner is: one of this Lead's Workers is open. Their new words are not hidden by the closed line.
   const here = team.some((w) => w.agentId === m.active);
   const unread = team.reduce((sum, w) => sum + unreadCount(w.replies, m.read[w.name]), 0);
@@ -50,7 +67,7 @@ export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: nu
       <button
         type="button"
         className="runs-line flex items-center gap-6 mx-8 pl-52 pr-8 py-4 text-xs text-left pointer-coarse:min-h-44"
-        data-live={runs.running.length > 0 || undefined}
+        data-live={live || undefined}
         aria-current={here || undefined}
         data-testid={`runs-${lead}`}
         onClick={() => {
@@ -58,7 +75,7 @@ export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: nu
           openRunPanel(lead);
         }}
       >
-        {runs.running.length > 0 && <LiveDot />}
+        <RunsDot idle={!live} />
         <span className="flex-1 min-w-0 truncate">{head}</span>
         {unread > 0 && <span className="msg-count ui-notch text-2xs">{unread > 99 ? '99+' : unread}</span>}
       </button>
@@ -70,18 +87,21 @@ export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: nu
 export function LeadRunsButton({ lead }: { lead: string }) {
   const runs = useLeadRuns(lead, useNow());
   const open = useMessenger().runPanel[lead] !== undefined;
-  const head = foldHead(runs, useLeadWorkers(lead).length);
+  const team = useLeadWorkers(lead);
+  const atWork = useAtWork(team);
+  const head = foldHead(runs, team.length);
   if (head === null) return null;
+  const live = runs.running.length > 0 || atWork;
   return (
     <button
       type="button"
       className="runs-btn shrink-0 inline-flex items-center gap-6 h-28 px-9 text-xs whitespace-nowrap pointer-coarse:min-h-40"
-      data-live={runs.running.length > 0 || undefined}
+      data-live={live || undefined}
       aria-expanded={open}
       data-testid="runs-open"
       onClick={() => (open ? closeRunPanel(lead) : openRunPanel(lead))}
     >
-      {runs.running.length > 0 && <LiveDot />}
+      <RunsDot idle={!live} />
       {head}
     </button>
   );
@@ -182,7 +202,7 @@ export function LeadRunsPanel({ lead, phone }: { lead: string; phone: boolean })
             {runs.running.length > 0 && (
               <section aria-label={t('msgRun.panelRunning')} className={team.length > 0 ? 'mt-6' : undefined}>
                 <h3 className="runs-group flex items-center gap-7 h-32 px-8 text-sm">
-                  <LiveDot />
+                  <RunsDot />
                   <strong>{t('msgRun.panelRunning')}</strong>
                   <span className="text-text-muted tabular-nums">{runs.running.length}</span>
                 </h3>

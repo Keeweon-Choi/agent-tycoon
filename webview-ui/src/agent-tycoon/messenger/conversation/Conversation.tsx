@@ -202,7 +202,7 @@ export function Conversation({
   const [away, setAway] = useState(false);
   const { mark, remember, moved, watch, goBack } = useReturnMark(list);
   const [libraryOpen, setLibraryOpen] = useState(false);
-  const { sentinel, historyBusy, historyDone, full, fetchOlder, openQuote, jumpToHit, dropJump } =
+  const { sentinel, historyBusy, historyDone, full, fetchOlder, openQuote, jumpToHit, dropJump, arrival } =
     useHistoryJump({ agentId, m, items, list, restoring, stuck, setAway, remember });
   const {
     searchOpen,
@@ -1156,6 +1156,7 @@ export function Conversation({
               agentId={agentId}
               name={shown}
               question={questionText(items)}
+              arrival={arrival}
               onAnswer={canSend && !store.officeReadOnly && !noDirectChat ? () => box.current?.focus() : null}
             />
           ) : (

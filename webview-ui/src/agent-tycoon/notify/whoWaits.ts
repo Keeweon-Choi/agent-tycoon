@@ -59,6 +59,11 @@ const rank = (p: Person) => (p.why === 'permission' ? 0 : 1);
 export const byWait = (a: Person, b: Person): number =>
   rank(a) - rank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || a.name.localeCompare(b.name);
 
+/** Where the conversation opens for a person's notice: at the message it is about (a question's own time, a
+ *  permission's request time; the messenger's notice jump lands on the newest message no later than it), or
+ *  at its end when the daemon gave no time. */
+export const chatSpot = (p: Person): { at?: number } => (p.since === null ? {} : { at: p.since });
+
 /** What a person asks now: a new key is a new request (its buttons start their guard time again). */
 export const requestKey = (p: Person): string =>
   p.why === 'permission' ? `p:${p.card?.toolId ?? ''}` : `q:${p.question?.at ?? ''}`;

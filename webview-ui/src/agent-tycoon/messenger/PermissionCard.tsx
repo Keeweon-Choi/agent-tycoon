@@ -309,16 +309,31 @@ export function QuestionCard({
   agentId,
   name,
   question,
+  arrival,
   onAnswer,
 }: {
   agentId: number;
   name: string;
   question: string;
+  /** Counts the arrivals at a message from outside (the conversation opened by a notice): on a phone each folds the card once. */
+  arrival: number;
   onAnswer: (() => void) | null;
 }) {
   const phone = useIsMobile();
   // The owner's fold belongs to one question; a new one opens unfolded.
   const [fold, setFold] = useState<{ question: string; folded: boolean } | null>(null);
+  // An arrival folds the card in the same render that starts the jump, so the jump scrolls the list at its final size.
+  // The question's words come with the history (empty before it): the fold waits for them, so it belongs to this question.
+  const [seen, setSeen] = useState(arrival);
+  const [owed, setOwed] = useState(false);
+  if (seen !== arrival) {
+    setSeen(arrival);
+    setOwed(phone);
+  }
+  if (owed && question) {
+    setOwed(false);
+    setFold({ question, folded: true });
+  }
   const folded = fold?.question === question && fold.folded;
   return (
     <Quest

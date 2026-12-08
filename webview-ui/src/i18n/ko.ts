@@ -2222,6 +2222,7 @@ export const ko = {
   'notice.bellPermission': '{name} 허락을 기다려요',
   'notice.bellAnswer': '{name} 답을 기다려요',
   'notice.more': '외 {count}건',
+  'notice.openInChat': '대화에서 보기',
   'notice.replyTo': '{name}에게 답장…',
   'notice.doneAllowed': '허용했어요',
   'notice.doneDenied': '거부했어요',

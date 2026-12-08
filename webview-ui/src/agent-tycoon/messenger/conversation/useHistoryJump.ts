@@ -59,6 +59,8 @@ export function useHistoryJump({
   const sentinel = useRef<HTMLDivElement>(null);
   const prepend = useRef<{ height: number; top: number } | null>(null);
   const [targetItem, setTargetItem] = useState<{ at: number; id?: string } | null>(null);
+  // Counts the conversations opened at a message from outside (a notice, a list search): the question card folds on it.
+  const [arrival, setArrival] = useState(0);
   // The jump's bounded wait for a message that has not arrived yet ran out (for this target).
   const [waitedOut, setWaitedOut] = useState<typeof targetItem>(null);
   // A quote tapped: the original's id, sought through older pages until found.
@@ -121,6 +123,7 @@ export function useHistoryJump({
     setJumpLoading(agentId, true);
     stuck.current = false;
     setTargetItem({ at: m.pendingJump.at, id: m.pendingJump.id });
+    setArrival((n) => n + 1);
     clearPendingJump(agentId);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Conversation's stable refs/setter, see above
   }, [m.pendingJump, agentId]);
@@ -226,5 +229,5 @@ export function useHistoryJump({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Conversation's stable refs/setter, see above
     [agentId],
   );
-  return { sentinel, historyBusy, historyDone, full, fetchOlder, openQuote, jumpToHit, dropJump };
+  return { sentinel, historyBusy, historyDone, full, fetchOlder, openQuote, jumpToHit, dropJump, arrival };
 }

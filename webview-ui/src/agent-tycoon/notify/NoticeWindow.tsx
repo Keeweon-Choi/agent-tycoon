@@ -38,6 +38,7 @@ import {
   askFit,
   askingSentence,
   byWait,
+  chatSpot,
   endedWork,
   markAnswered,
   openOnes,
@@ -101,6 +102,14 @@ function FirstLine({ person, now, onOpen }: { person: Person; now: number; onOpe
   );
 }
 
+/** The quiet words that say a bubble opens the conversation (the whole bubble is the press). */
+const OpenInChat = () => (
+  <span className="nw-go-label">
+    {t('notice.openInChat')}
+    <Icon name="chevron-right" size={12} pixel={<PixelIcon name="right" />} />
+  </span>
+);
+
 /** "외 2건": the person's other requests, waiting behind this one. */
 const More = ({ person }: { person: Person }) =>
   person.card?.more ? <span className="nw-more">{t('notice.more', { count: person.card.more })}</span> : null;
@@ -137,10 +146,11 @@ function OpenPart({
     body = (
       <>
         {card.tool && (
-          <div className="nw-bubble nw-cmd" data-testid="notice-who-call">
+          <button type="button" className="nw-bubble nw-cmd nw-go" onClick={onOpen} data-testid="notice-who-call">
             <span className="nw-chip">{card.tool}</span>
             {card.detail && <span className="nw-code">{card.detail}</span>}
-          </div>
+            <OpenInChat />
+          </button>
         )}
         <div className="nw-answer">
           <Button size="md" variant="accent" className="nw-btn" disabled={busy} onClick={guarded(() => onAnswer('allow'))} data-testid="notice-who-allow">
@@ -158,9 +168,10 @@ function OpenPart({
     body = (
       <>
         {words && (
-          <div className="nw-bubble nw-ask" data-testid="notice-who-question">
+          <button type="button" className="nw-bubble nw-ask nw-go" onClick={onOpen} data-testid="notice-who-question">
             {askFit(words, NOTICE_QUESTION_UNITS)}
-          </div>
+            <OpenInChat />
+          </button>
         )}
         <form
           className="nw-reply"
@@ -411,8 +422,9 @@ export function NoticeWindow({ phone = false, onClose }: { phone?: boolean; onCl
     if (el) setMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 1);
   }, [shape]);
 
-  const openChat = (agentId: number) => {
-    openMessenger(agentId);
+  // The conversation opens at the message the notice is about; nothing is answered by it.
+  const openChat = (p: Person) => {
+    openMessenger(p.agentId, chatSpot(p));
     onClose();
   };
 
@@ -467,7 +479,7 @@ export function NoticeWindow({ phone = false, onClose }: { phone?: boolean; onCl
           draft={drafts[p.agentId] ?? ''}
           onDraft={(text) => setDrafts((d) => ({ ...d, [p.agentId]: text }))}
           onAnswer={(kind, text) => answer(p, kind, text)}
-          onOpen={() => openChat(p.agentId)}
+          onOpen={() => openChat(p)}
         />,
       );
       return;

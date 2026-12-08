@@ -148,7 +148,7 @@
   overflow-wrap: anywhere;
 }
 .nw-ask {
-  max-height: calc(4em * var(--leading-normal) + 16px); /* four lines (the words are cut to fit, whoWaits askFit) */
+  max-height: calc(4em * var(--leading-normal) + 16px + var(--nw-go-h)); /* four lines and the quiet label (the words are cut to fit, whoWaits askFit) */
   white-space: pre-line;
 }
 .nw-cmd {
@@ -181,6 +181,48 @@
   white-space: pre-wrap;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
+}
+/* T-252: the words of the request are a button that opens the conversation at that message; the quiet label at
+   the bubble's lower right says so without hovering. Nothing is answered by it. */
+.nw {
+  --nw-go-h: 18px;
+}
+.cc .nw-go,
+.nw-go {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.nw-cmd.nw-go {
+  display: flex;
+  flex-wrap: wrap;
+}
+.nw-go:hover {
+  border-color: var(--color-accent-text);
+  background: var(--hud-tile);
+}
+.nw-go:active {
+  transform: translateY(var(--ui-bw));
+}
+.nw-go-label {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  height: var(--nw-go-h);
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  line-height: var(--nw-go-h);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.nw-go:hover .nw-go-label {
+  color: var(--color-accent-text);
 }
 .nw-mono {
   font-family: var(--font-transcript);

@@ -23,7 +23,7 @@ import { isoLocal } from '../../../server/src/agent-tycoon/engine/events';
 import { RosterStore } from '../../../server/src/agent-tycoon/roster';
 import { appendSubagent, leadTranscript, writeSubagent } from '../../../server/src/agent-tycoon/testSubagentFiles';
 import { expect, PHONE, test } from '../../fixtures/standalone';
-import { openMessenger, sendMessage } from '../../helpers/messenger';
+import { openConversation, openMessenger, sendMessage } from '../../helpers/messenger';
 import { claudeScenario } from '../../helpers/mock-claude';
 import { ringOf } from '../../helpers/office';
 import type { LaunchStandaloneOptions, StandaloneSession } from '../../helpers/standalone';
@@ -37,6 +37,7 @@ import {
 
 const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t240');
 const T248 = path.join(__dirname, '../../../agent-tycoon/artifacts/t248');
+const T254 = path.join(__dirname, '../../../agent-tycoon/artifacts/t254');
 const RUNNING = { id: 'toolu_e2erunning', desc: '메신저 목록 다시 그리기', prompt: '메신저 목록을 새로 그려 줘. 안 읽은 표시는 건드리지 마.' };
 const ENDED = { id: 'toolu_e2eended', desc: '어젯밤 로그 조사', prompt: '어젯밤 로그에서 실패한 배포를 찾아 줘.' };
 const SAYS = '목록을 그리는 곳을 먼저 읽고 있어요.';
@@ -287,12 +288,25 @@ test.describe('desktop', () => {
     expect(standalone.port).not.toBe(18240); // a daemon of our own, never the real one
     const made = await standalone.agty(['worker', 'add', 'alpha', 'alpha-worker']);
     expect(made.code, made.stderr).toBe(0);
+    // T-254: nothing runs yet. The line and the head's button are there for the Worker, each with a grey dot
+    // where the running one's blue dot would be.
+    await expect(await ringOf(page, 'alpha')).toHaveAttribute('data-ring', 'idle', { timeout: 45_000 });
+    const before = await openConversation(page, 'alpha');
+    const idle = lineOf(await openMessenger(page));
+    await expect(idle).toHaveText(/^맡긴 일 · 오늘 \d+개 · Worker 1명$/, { timeout: 20_000 }); // what ended today, nothing running
+    await expect(idle.locator('.runs-live-dot[data-idle]')).toHaveCount(1, { timeout: 20_000 });
+    await expect(idle).not.toHaveAttribute('data-live', 'true');
+    await expect(before.getByTestId('runs-open')).toHaveText(/^맡긴 일 · 오늘 \d+개$/);
+    await expect(before.getByTestId('runs-open').locator('.runs-live-dot[data-idle]')).toHaveCount(1);
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(T254, 'desktop-idle.png') });
     await handOver(page, standalone);
 
     const messenger = await openMessenger(page);
     await page.getByTestId('hud-title-messenger').getByRole('button', { name: '최대화' }).click();
     const line = lineOf(messenger);
     await expect(line).toHaveText('맡긴 일 · 1 실행 중 · Worker 1명', { timeout: 20_000 });
+    await expect(line.locator('.runs-live-dot:not([data-idle])')).toHaveCount(1); // blue again while one runs
     await expect(messenger.getByTestId('workers-alpha')).toHaveCount(0); // the Workers' own fold is gone (T-248)
     await expect(messenger.getByTestId('run-tab')).toHaveCount(0); // no run tabs any more
     await page.mouse.move(720, 10);

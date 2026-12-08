@@ -2246,6 +2246,7 @@ export const en = {
   'notice.bellPermission': '{name} waits for permission',
   'notice.bellAnswer': '{name} waits for your answer',
   'notice.more': '+{count} more',
+  'notice.openInChat': 'Open in chat',
   'notice.replyTo': 'Reply to {name}…',
   'notice.doneAllowed': 'allowed',
   'notice.doneDenied': 'denied',
