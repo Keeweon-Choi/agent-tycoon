@@ -6,27 +6,32 @@
  * holds, each with its source; a missing part shows its quiet fixed fallback in its own slot. Answers go
  * through the board's own `taskEdit`; 아직 이상해요 also tells the project's Lead through the messenger's send.
  */
+import '../messenger/gameMessenger.css';
 import './confirm.css';
 
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ClipboardEvent, type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { BoardFactSource, BoardTask, RepoWorktree } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
-import { CONFIRM_GROUP_ROWS, CONFIRM_ICON_PX, CONFIRM_LINE_MAX, CONFIRM_PRESS_GUARD_MS } from '../../constants.js';
+import { ATTACH_ACCEPT, CONFIRM_GROUP_ROWS, CONFIRM_ICON_PX, CONFIRM_LINE_MAX, CONFIRM_PRESS_GUARD_MS, TASK_NOTE_MAX } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { transport } from '../../transport/index.js';
 import { rootFileTicket } from '../files/filesStore.js';
 import { hostDateTime, timeAgo } from '../format.js';
 import { type IconName, PixelIcon, SegBar } from '../game/parts.js';
 import { Icon, type LucideName } from '../icons/Icon.js';
+import { draftViewerFiles, useDraftTicketFor, useTicketFor } from '../messenger/attachmentGallery.js';
+import { type AttachmentChip, fileChip, MAX_ATTACHMENTS, uploadAttachment, uploadChips } from '../messenger/attachments.js';
+import { AttachmentGallery } from '../messenger/AttachmentViewer.js';
+import { DraftChip, noteFiles, NoteText } from '../messenger/BubbleAttachments.js';
 import { messengerSend } from '../messenger/messengerStore.js';
 import { agtyToast, useAgtyStore } from '../officeStore.js';
 import { useRepoStore } from '../repo/repoStore.js';
 import { worktreeOfTask } from '../repo/repoText.js';
 import { useRepoView } from '../repo/useRepoView.js';
 import {
-  answerEdit,
   authorOf,
+  backPlan,
   type ConfirmAnswer,
   confirmCount,
   confirmMerge,
@@ -39,6 +44,7 @@ import {
   groupRows,
   lastWriter,
   pressAllowed,
+  retryable,
   reviewEntry,
 } from './confirmModel.js';
 import { Face } from './Dashboard.js';
@@ -132,11 +138,11 @@ function Source({ source }: { source: BoardFactSource }) {
 }
 
 /** A labelled text slot: the stored text, or its quiet fallback. */
-function Slot({ label, text, testId, children }: { label: string; text: string | undefined; testId: string; children?: ReactNode }) {
+function Slot({ label, text, testId, children, body }: { label: string; text: string | undefined; testId: string; children?: ReactNode; body?: ReactNode }) {
   return (
     <div className="cf-sec" data-testid={testId} data-written={text ? 'yes' : 'no'}>
       <span className="cf-k">{label}</span>
-      <span className={text ? 'cf-v' : 'cf-v cf-quiet'}>{text || t('confirm.notWritten')}</span>
+      {body ? <div className="cf-v">{body}</div> : <span className={text ? 'cf-v' : 'cf-v cf-quiet'}>{text || t('confirm.notWritten')}</span>}
       {children}
     </div>
   );
@@ -249,6 +255,7 @@ function Card({
   open,
   setOpen,
   onAnswer,
+  onBack,
 }: {
   task: BoardTask;
   now: number;
@@ -257,9 +264,18 @@ function Card({
   worktree: RepoWorktree | undefined;
   open: boolean;
   setOpen: (open: boolean) => void;
-  onAnswer: (answer: ConfirmAnswer, line?: string) => void;
+  onAnswer: (answer: ConfirmAnswer) => void;
+  /** Send 아직 이상해요 with his line and files; resolves to what the form must say (null: nothing to say). */
+  onBack: (line: string, chips: AttachmentChip[], onChips: (chips: AttachmentChip[]) => void) => Promise<string | null>;
 }) {
   const [line, setLine] = useState('');
+  // T-250: his files (the messenger composer's chips and upload), the form's own problem line, and the wait while they go up.
+  const [chips, setChips] = useState<AttachmentChip[]>([]);
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const ticketFor = useDraftTicketFor(useTicketFor(task.project), chips);
+  const viewerFiles = useMemo(() => [...noteFiles(task.note ?? ''), ...draftViewerFiles(chips)], [task.note, chips]);
   const merge = confirmMerge(worktree);
   const check = task.check;
   const checkBy = check ? lastWriter(task, 'check') : null;
@@ -269,11 +285,33 @@ function Card({
   const steps = check?.steps ?? [];
   // What was wrong / what changed when written; else the issue's own detail under a plain heading.
   const told = !!(check?.problem || check?.change) || !task.detail;
-  const send = (e: FormEvent) => {
+  const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (line.trim()) onAnswer('back', line);
+    if (!line.trim() || busy) return;
+    setBusy(true);
+    setProblem('');
+    setProblem((await onBack(line, chips, setChips)) ?? '');
+    setBusy(false);
+  };
+  const addFiles = (files: File[]) => {
+    if (busy) return;
+    setProblem(files.length > MAX_ATTACHMENTS - chips.length ? t('messenger.limitFiles') : '');
+    setChips([...chips, ...files.slice(0, Math.max(0, MAX_ATTACHMENTS - chips.length)).map((file) => fileChip(file, crypto.randomUUID()))]);
+  };
+  // A picture pasted from the clipboard has no name of its own: it gets the composer's.
+  const paste = (e: ClipboardEvent<HTMLInputElement>) => {
+    if (!e.clipboardData.files.length) return;
+    e.preventDefault();
+    addFiles(
+      Array.from(e.clipboardData.files).map((file) =>
+        (!file.name || file.name === 'image.png' || file.name === 'blob') && file.type === 'image/png'
+          ? new File([file], t('messenger.pastedImage', { time: clock() }), { type: file.type })
+          : file,
+      ),
+    );
   };
   return (
+    <AttachmentGallery files={viewerFiles} ticketFor={ticketFor}>
     <article className="cf-pn cf-card" data-testid="confirm-card" data-task={task.id} aria-label={`${task.id} ${task.title}`}>
       <div className="cf-ctop">
         {device !== 'none' && (
@@ -302,7 +340,7 @@ function Card({
             </Slot>
           )}
           {task.note && (
-            <Slot label={t('confirm.note')} text={task.note} testId="confirm-note">
+            <Slot label={t('confirm.note')} text={task.note} testId="confirm-note" body={<NoteText note={task.note} project={task.project} />}>
               {noteBy && <By by={noteBy.by} at={noteBy.at} project={task.project} now={now} />}
             </Slot>
           )}
@@ -367,11 +405,41 @@ function Card({
                   placeholder={t('confirm.linePlaceholder')}
                   autoFocus
                   onChange={(e) => setLine(e.target.value)}
+                  onPaste={paste}
                 />
-                <Button size="md" variant="accent" type="submit" disabled={!line.trim()}>
-                  {t('confirm.send')}
+                <Button size="md" type="button" data-testid="confirm-attach" disabled={busy || chips.length >= MAX_ATTACHMENTS} onClick={() => picker.current?.click()}>
+                  <Icon name="paperclip" size={CONFIRM_ICON_PX} pixel={<span className="material-symbols-sharp" aria-hidden="true">attach_file</span>} />
+                  {t('messenger.attach')}
                 </Button>
+                <Button size="md" variant="accent" type="submit" data-testid="confirm-send" data-busy={busy} disabled={!line.trim() || busy}>
+                  {busy ? t('confirm.sendBusy') : t('confirm.send')}
+                </Button>
+                <input
+                  ref={picker}
+                  type="file"
+                  multiple
+                  hidden
+                  data-testid="confirm-file"
+                  aria-label={t('messenger.chooseFiles')}
+                  accept={ATTACH_ACCEPT}
+                  onChange={(e) => {
+                    if (e.target.files) addFiles(Array.from(e.target.files));
+                    e.target.value = '';
+                  }}
+                />
               </div>
+              {chips.length > 0 && (
+                <div className="cf-chips" data-testid="confirm-chips" aria-label={t('messenger.attachments')}>
+                  {chips.map((chip) => (
+                    <DraftChip key={chip.id} chip={chip} remove={() => !busy && setChips(chips.filter((item) => item.id !== chip.id))} />
+                  ))}
+                </div>
+              )}
+              {problem && (
+                <p className="cf-line-err" role="alert" data-testid="confirm-line-error">
+                  {problem}
+                </p>
+              )}
             </form>
           ) : (
             <button type="button" className="cf-fold" data-testid="confirm-fold" aria-expanded={false} onClick={() => setOpen(true)}>
@@ -383,6 +451,7 @@ function Card({
         </>
       )}
     </article>
+    </AttachmentGallery>
   );
 }
 
@@ -459,28 +528,59 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
     shownCard.current = currentId ? { id: currentId, at: clock() } : null;
   }, [currentId]);
   const tally = (a: ConfirmAnswer) => Object.values(answered).filter((x) => x === a).length;
+  // The queue as the last render saw it: a press that waited for an upload reads the note as it is then.
+  const latestQueue = useRef(queue);
+  useEffect(() => {
+    latestQueue.current = queue;
+  });
+  const stampNow = () => t('confirm.noteStamp', { time: hostDateTime(clock(), hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset()) });
   /** Answer issue `id`, the one on screen when the press began; any other press is dropped. */
-  const answer = (id: string, a: ConfirmAnswer, line = '') => {
+  const answer = (id: string, a: ConfirmAnswer) => {
     const task = queue.find((x) => x.id === id);
-    if (!task || given.current.has(id) || !pressAllowed(shownCard.current, id, clock(), CONFIRM_PRESS_GUARD_MS)) return;
-    const stamp = t('confirm.noteStamp', {
-      time: hostDateTime(clock(), hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset()),
-    });
-    const fields = answerEdit(a, line, stamp, task.note);
-    if (a === 'back' && !fields) return;
+    if (a === 'back' || !task || given.current.has(id) || !pressAllowed(shownCard.current, id, clock(), CONFIRM_PRESS_GUARD_MS)) return;
     given.current.add(id);
-    if (fields) transport.send({ type: 'taskEdit', id, fields });
-    if (a === 'back') {
-      // The Lead is named after its project; one the office does not show cannot be sent to. Only the fixed
-      // prefix, the id and the owner's own line go: nothing an agent wrote travels as the owner's words.
-      const lead = officeSnapshot?.orchestrators.find((o) => o.name === task.project && o.agentId != null);
-      if (lead && lead.agentId != null) {
-        const text = t('confirm.leadMessage', { id, line: line.trim() });
-        messengerSend((m) => transport.send(m), transport.state === 'connected', lead.agentId, lead.name, text);
-        agtyToast(lead.name, t('confirm.leadSending', { lead: lead.name }), 'info');
-      } else agtyToast(task.project, t('confirm.leadAway'), 'info');
-    }
+    if (a === 'done') transport.send({ type: 'taskEdit', id, fields: { status: 'done' } });
     setAnswered((cur) => ({ ...cur, [id]: a }));
+  };
+  /**
+   * 아직 이상해요: his line and files. The press holds (`given`) across the upload; the files go up first and a
+   * failed one stops it all (shown on its chip); one answer then carries the note and the Lead's message.
+   * Resolves to the problem the form must show, or null.
+   */
+  const answerBack = async (id: string, line: string, picked: AttachmentChip[], onChips: (chips: AttachmentChip[]) => void): Promise<string | null> => {
+    const task = queue.find((x) => x.id === id);
+    if (!task || !line.trim() || given.current.has(id) || !pressAllowed(shownCard.current, id, clock(), CONFIRM_PRESS_GUARD_MS)) return null;
+    const chips = retryable(picked);
+    if (chips.some((chip) => chip.state === 'failed')) {
+      onChips(chips);
+      return null;
+    }
+    if (chips.length && transport.state !== 'connected') return t('messenger.error.disconnectedSend');
+    given.current.add(id);
+    const batch = crypto.randomUUID();
+    const sent = chips.length
+      ? await uploadChips(chips, { upload: (chip, progress) => uploadAttachment(task.project, chip, batch, progress), onChange: onChips })
+      : { chips, ok: true };
+    const now = latestQueue.current.find((x) => x.id === id);
+    // Gone from the screen or from review while the files went up: nothing is sent to a card he no longer sees.
+    if (!sent.ok || !now || now.status !== 'review' || shownCard.current?.id !== id) {
+      given.current.delete(id);
+      return null;
+    }
+    // The Lead is named after its project; the fixed prefix, the id, his line and his own files are all that go.
+    const plan = backPlan(line, stampNow(), now.note ?? '', t('confirm.leadMessage', { id, line: line.trim() }), sent.chips);
+    if (!plan.ok) {
+      given.current.delete(id);
+      return plan.reason === 'long' ? t('confirm.noteTooLong', { max: TASK_NOTE_MAX }) : t('messenger.invalidFilename');
+    }
+    transport.send({ type: 'taskEdit', id, fields: plan.fields });
+    const lead = officeSnapshot?.orchestrators.find((o) => o.name === task.project && o.agentId != null);
+    if (lead && lead.agentId != null) {
+      messengerSend((m) => transport.send(m), transport.state === 'connected', lead.agentId, lead.name, plan.leadText);
+      agtyToast(lead.name, t('confirm.leadSending', { lead: lead.name }), 'info');
+    } else agtyToast(task.project, t('confirm.leadAway'), 'info');
+    setAnswered((cur) => ({ ...cur, [id]: 'back' }));
+    return null;
   };
   return (
     <div className="cf" data-testid="confirm-flow">
@@ -510,7 +610,8 @@ export function ConfirmFlow({ shown, onBack, now }: { shown: (task: BoardTask) =
             worktree={worktree}
             open={asking === current.id}
             setOpen={(on) => setAsking(on ? current.id : null)}
-            onAnswer={(a, line) => answer(current.id, a, line)}
+            onAnswer={(a) => answer(current.id, a)}
+            onBack={(line, chips, onChips) => answerBack(current.id, line, chips, onChips)}
           />
         ) : (
           <section className="cf-pn cf-card cf-finished" data-testid="confirm-finished">

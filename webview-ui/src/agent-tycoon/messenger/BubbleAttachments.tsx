@@ -121,6 +121,28 @@ export function sentFiles(item: ChatItem): ViewerFile[] {
   );
 }
 
+/** The blocks of an issue's note (`\n\n` apart) that end in `[첨부]` lines, as files. */
+export const noteFiles = (note: string): ViewerFile[] =>
+  note.split(/\n{2,}/).flatMap((block) => splitAttachmentText(block).attachments);
+
+/**
+ * An issue's note as stored: its `[첨부]` lines (his files, kept after his line and before the older note) are
+ * drawn as a message draws them, never as a raw path; a note with none stays plain text.
+ */
+export function NoteText({ note, project }: { note: string; project?: string }) {
+  const blocks = note.split(/\n{2,}/);
+  if (!noteFiles(note).length) return <>{note}</>;
+  return (
+    <>
+      {blocks.map((block, i) => (
+        <div key={i} className="mt-6 first:mt-0">
+          <BubbleAttachments text={block} project={project} />
+        </div>
+      ))}
+    </>
+  );
+}
+
 /** A message's attachments as thumbnails and file chips; a tap opens the app's own viewer. */
 export function BubbleAttachments(props: {
   text: string;

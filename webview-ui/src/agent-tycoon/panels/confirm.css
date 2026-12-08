@@ -410,6 +410,19 @@
   margin-top: calc(8px * var(--ui-scale));
   min-width: 0;
 }
+.cf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--ui-scale));
+  margin-top: calc(8px * var(--ui-scale));
+  min-width: 0;
+}
+.cf-line-err {
+  margin-top: calc(6px * var(--ui-scale));
+  font-size: var(--text-xs);
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
 .cf-input {
   flex: 1 1 auto;
   min-width: 0;

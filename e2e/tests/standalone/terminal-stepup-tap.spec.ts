@@ -5,6 +5,11 @@
  * device key cannot prove (/api/auth/me keyStepUp false), so the overlay asks for Face ID. The tap
  * must reach navigator.credentials.get inside the tap's own task (a stub records it), and a refused
  * sheet must show on the overlay, in both screen styles.
+ *
+ * Second round (12-08): the tap still focused the terminal behind the overlay and raised the iOS
+ * keyboard. The WebGL renderer's transparent link-layer canvas (z-index 2) painted above the overlay;
+ * the suite pins the DOM renderer, so this page un-pins it and the press runs over that layer (or a
+ * stand-in where WebGL2 is missing, see helpers/terminal.ts).
  */
 
 import type { Page } from '@playwright/test';
@@ -12,6 +17,7 @@ import type { Page } from '@playwright/test';
 import { expect, PHONE, test } from '../../fixtures/standalone';
 import { openConversation } from '../../helpers/messenger';
 import { ringOf } from '../../helpers/office';
+import { expectOnTop, layerInPane } from '../../helpers/terminal';
 
 // Shots go to this test's own output folder (test-results, git-ignored): the deploy gate runs this
 // spec in the main checkout, and writing agent-tycoon/artifacts there left tracked files changed.
@@ -45,6 +51,8 @@ test('the terminal Face ID tap opens the passkey sheet at once and shows its ref
       },
     });
   });
+  // The product's renderer: any value but 'dom' before the reload, so the suite's pin leaves it.
+  await page.evaluate(() => localStorage.setItem('agty.terminal-renderer', 'webgl'));
   // Routed sockets are the ones a page made after routing: load it again (the login cookie stays).
   await page.reload();
   const ring = await ringOf(page, 'alpha');
@@ -78,23 +86,30 @@ test('the terminal Face ID tap opens the passkey sheet at once and shows its ref
     timeout: 15_000,
   });
   await expect.poll(() => primed).toBeGreaterThan(0); // options ready before the tap
-  await page.screenshot({ path: shot('phone-overlay-modern.png') });
+  const layer = await layerInPane(page.getByTestId('terminal-pane').filter({ has: overlay }));
+  await page.screenshot({ path: shot(`phone-${layer}-overlay-modern.png`) });
 
   const face = overlay.getByRole('button', { name: 'Face ID로 확인' });
   const reprimed = page.waitForResponse('**/api/auth/passkeys/verify/options');
+  await expectOnTop(face);
   await face.tap();
   await expect.poll(() => sheets(page)).toEqual([true]);
+  // The tap stayed on the button: the terminal did not take the focus (that is the iOS keyboard).
+  expect(
+    await page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea')),
+  ).toBe(false);
   await expect(overlay).toContainText('패스키를 취소했어요');
-  await page.screenshot({ path: shot('phone-overlay-refused-modern.png') });
+  await page.screenshot({ path: shot(`phone-${layer}-refused-modern.png`) });
 
   // 픽셀 감성: the same tap, on the options fetched again after the refusal.
   await reprimed;
   await page.evaluate(() => document.documentElement.setAttribute('data-ui-theme', 'pixel'));
   await expect(face).toBeEnabled();
+  await expectOnTop(face);
   await face.tap();
   await expect.poll(() => sheets(page)).toEqual([true, true]);
   await expect(overlay).toContainText('패스키를 취소했어요');
-  await page.screenshot({ path: shot('phone-overlay-pixel.png') });
+  await page.screenshot({ path: shot(`phone-${layer}-refused-pixel.png`) });
   // The daemon stops before the page closes: the page asks /api/auth/me again and the route above would
   // fail the finished test (ECONNREFUSED).
   await page.unrouteAll({ behavior: 'ignoreErrors' });

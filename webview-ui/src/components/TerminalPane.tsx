@@ -371,9 +371,14 @@ export function TerminalPane({
     // not apply to viewport panning), and once Safari claims the gesture the
     // touchmove preventDefault (touchGesture.ts) arrives too late. All touch
     // scrolling here is synthesized into wheel events instead.
+    // isolate: the pane is its own stacking context, so xterm's inner layers
+    // (the WebGL addon's link-layer canvas at z-index 2, the copy pill at 10)
+    // never paint above what a caller lays over the pane (T-142: the step-up
+    // overlay's button sat under the transparent link layer, a tap focused
+    // the terminal and raised the keyboard instead).
     <div
       ref={hostRef}
-      className="relative overflow-hidden w-full h-full touch-none"
+      className="relative isolate overflow-hidden w-full h-full touch-none"
       style={
         {
           display: isActive ? '' : 'none',

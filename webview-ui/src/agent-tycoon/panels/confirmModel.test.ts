@@ -2,9 +2,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { BoardTask } from '../../../../core/src/messages.js';
+import type { AttachmentChip } from '../messenger/attachments.js';
 import {
   answerEdit,
   authorOf,
+  backPlan,
   confirmCount,
   confirmMerge,
   confirmPosition,
@@ -14,6 +16,7 @@ import {
   groupRows,
   lastWriter,
   pressAllowed,
+  retryable,
   reviewEntry,
 } from './confirmModel.js';
 
@@ -138,5 +141,66 @@ describe('who wrote what', () => {
     expect(reviewEntry({ history: [] })).toBeNull();
     expect(authorOf('gui:Chrome')).toEqual({ kind: 'owner', device: 'Chrome' });
     expect(authorOf('lead-p')).toEqual({ kind: 'name', name: 'lead-p' });
+  });
+});
+
+describe('still wrong with files (T-250)', () => {
+  const MARK = '[\ucca8\ubd80]';
+  const chip = (name: string, over: Partial<AttachmentChip> = {}): AttachmentChip => ({
+    id: name,
+    name,
+    size: 2048,
+    type: 'image/png',
+    state: 'ready',
+    progress: 100,
+    path: `/w/p/.agty-inbox/${name}`,
+    ...over,
+  });
+  const line = (name: string) => `${MARK} /w/p/.agty-inbox/${name} (image/png, 2 KB)`;
+
+  it('the note holds his stamp, line and the file lines in front of the old note; the Lead gets the same lines after its text', () => {
+    const plan = backPlan(' still cut ', '[s]', 'old note', 'LEAD still cut', [chip('a.png'), chip('b.png')]);
+    expect(plan).toEqual({
+      ok: true,
+      fields: { status: 'doing', note: `[s] still cut\n${line('a.png')}\n${line('b.png')}\n\nold note` },
+      leadText: `LEAD still cut\n${line('a.png')}\n${line('b.png')}`,
+    });
+  });
+
+  it('without files nothing about it changes', () => {
+    expect(backPlan('x', '[s]', 'old', 'LEAD x', [])).toEqual({ ok: true, fields: answerEdit('back', 'x', '[s]', 'old'), leadText: 'LEAD x' });
+  });
+
+  it('a file line that would break (a control character in a name) sends nothing', () => {
+    expect(backPlan('x', '[s]', '', 'LEAD x', [chip('a.png', { path: '/w/p/a\nb.png' })])).toEqual({ ok: false, reason: 'files' });
+  });
+
+  it('when his part alone does not fit the note nothing is sent; when only the old note does not, it loses its old end', () => {
+    const files = [chip('a.png')];
+    const mine = `[s] x\n${line('a.png')}`;
+    expect(backPlan('x', '[s]', 'old', 'L', files, mine.length - 1)).toEqual({ ok: false, reason: 'long' });
+    const fits = backPlan('x', '[s]', 'old note', 'L', files, mine.length + 4);
+    expect(fits.ok && fits.fields.note).toBe(`${mine}\n\nol`);
+    expect(fits.ok && fits.fields.note?.startsWith(mine)).toBe(true);
+  });
+
+  it('a cut inside an old file line drops that half line, never leaves half a path', () => {
+    const old = `kept\n${line('old.png')}`;
+    const note = answerEdit('back', 'x', '[s]', old, `[s] x\n\nkept\n${MARK} /w/p/.agty-inbox/ol`.length)!.note!;
+    expect(note).toBe('[s] x\n\nkept');
+    // a line that fits whole is kept
+    expect(answerEdit('back', 'x', '[s]', old, 1000)!.note).toBe(`[s] x\n\n${old}`);
+  });
+
+  it('a chip that failed only its upload is tried again; one that broke the rules stays failed', () => {
+    const png = new File(['x'], 'a.png', { type: 'image/png' });
+    const exe = new File(['x'], 'a.exe', { type: 'application/x-msdownload' });
+    const [up, rule] = retryable([
+      chip('a.png', { state: 'failed', error: 'Could not attach file (500)', file: png }),
+      chip('a.exe', { state: 'failed', error: 'This file type cannot be attached', file: exe }),
+    ]);
+    expect(up.state).toBe('pending');
+    expect(up.error).toBeUndefined();
+    expect(rule.state).toBe('failed');
   });
 });

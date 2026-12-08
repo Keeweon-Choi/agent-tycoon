@@ -37,6 +37,7 @@ import { Face } from '../devroom/WorktreeRail.js';
 import { timeAgo } from '../format.js';
 import { DataText, type IconName, PixelIcon, Stamp } from '../game/parts.js';
 import { hudGetSnapshot, minimizeWindow } from '../hud/hudStore.js';
+import { NoteText } from '../messenger/BubbleAttachments.js';
 import { useAgtyStore } from '../officeStore.js';
 import { openConfirm } from '../panels/confirmStore.js';
 import { codexStatus, jobStatus } from '../panels/jobs.js';
@@ -558,10 +559,10 @@ function TaskDetail({ item, now, readOnly }: { item: BoardItem; now: number; rea
     <div className="quest-detail text-xs min-w-0 break-words" data-testid="task-detail">
       {task?.detail && <p className="whitespace-pre-wrap">{task.detail}</p>}
       {task?.note && (
-        <p className="whitespace-pre-wrap">
+        <div className="whitespace-pre-wrap">
           <span className="text-text-muted">{t('tasks.note')} · </span>
-          {task.note}
-        </p>
+          <NoteText note={task.note} project={task.project} />
+        </div>
       )}
       {!task && item.tracked && <p className={muted}>{t('tasks.tracked.readOnly')}</p>}
       {item.tracked?.kind === 'doc' && item.project && !readOnly && (

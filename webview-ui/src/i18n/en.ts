@@ -3404,6 +3404,8 @@ export const en = {
   'confirm.foldHint': '· one line becomes the issue note and goes to the lead',
   'confirm.linePlaceholder': 'Say in one line what is wrong',
   'confirm.send': 'Send',
+  'confirm.sendBusy': 'Sending…',
+  'confirm.noteTooLong': 'Your line and its files are longer than an issue note can hold ({max} characters). Remove a file or shorten the line.',
   'confirm.leadMessage': '[check] {id}\nI tried it and it is still wrong: {line}',
   'confirm.leadSending': 'Sending to {lead}',
   'confirm.noteStamp': '[owner check · {time}]',

@@ -3370,6 +3370,8 @@ export const ko = {
   'confirm.foldHint': '· 한 줄 적으면 이슈 메모로 남고 리드에게 가요',
   'confirm.linePlaceholder': '무엇이 이상한지 한 줄로 적어 주세요',
   'confirm.send': '보내기',
+  'confirm.sendBusy': '보내는 중…',
+  'confirm.noteTooLong': '적은 글과 파일이 이슈 메모에 다 들어가지 않아요({max}자까지). 파일을 빼거나 글을 줄여 주세요.',
   'confirm.leadMessage': '[확인] {id}\n써 봤는데 아직 이상해요: {line}',
   'confirm.leadSending': '{lead}에게 보내는 중이에요',
   'confirm.noteStamp': '[사장님 확인 · {time}]',

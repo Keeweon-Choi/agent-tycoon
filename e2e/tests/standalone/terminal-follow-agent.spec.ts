@@ -14,6 +14,7 @@ import { openOfficeWindow } from '../../../server/src/agent-tycoon/testHome';
 import { expect, test } from '../../fixtures/standalone';
 import { openConversation } from '../../helpers/messenger';
 import { ringOf } from '../../helpers/office';
+import { expectOnTop, layerInPane } from '../../helpers/terminal';
 
 test.use({ standaloneOptions: { agents: [{ name: 'alpha' }] } });
 
@@ -106,6 +107,9 @@ test('an agent tab follows its agent to a new session and a press of 다시 연�
   const again = overlay.getByRole('button', { name: '다시 연결', exact: true });
   await expect(again).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: shot('refused-modern.png') });
+  // T-142: the press lands over a layer inside the pane (this spec keeps the DOM pin for .xterm-rows).
+  await layerInPane(pane);
+  await expectOnTop(again);
   const joinsBefore = (standalone.getHostLogs().match(new RegExp(`join ${id} `, 'g')) ?? []).length;
   const box = (await again.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);

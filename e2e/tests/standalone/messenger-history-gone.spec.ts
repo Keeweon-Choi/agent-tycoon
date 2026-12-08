@@ -116,9 +116,9 @@ test.describe('desktop', () => {
     await expectUncut(rowOf(contacts, page, 'alpha'));
     await expect(rowOf(contacts, page, 'quiet')).toContainText('대화 없음');
     await expect(rowOf(contacts, page, 'quiet')).not.toContainText(ROW);
-    // Item 5: what its folder still holds is its row's last message and time.
+    // Item 5: what its folder still holds is its row's last message and time (3 h old: a date before 03:00).
     await expect(rowOf(contacts, page, 'older')).toContainText(OLD[1]);
-    await expect(rowOf(contacts, page, 'older')).toContainText(/\d\d:\d\d/);
+    await expect(rowOf(contacts, page, 'older')).toContainText(/\d\d:\d\d|\d\d-\d\d/);
 
     const quiet = await openConversation(page, 'quiet');
     await expect(quiet.getByText('대화 기록이 없어요')).toBeVisible({ timeout: 15_000 });

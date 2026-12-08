@@ -5,10 +5,14 @@
  * merges it; it is confirmed and leaves the queue as done. The second has nothing written: its slots show
  * their quiet fallbacks and no merge sentence; 아직 이상해요 with one line puts it back to doing with that
  * line as its note and sends the project's Lead a message from the owner. On a phone the answers stay in a
- * bar above the dock while the card and the queue scroll.
+ * bar above the dock while the card and the queue scroll. T-250: 아직 이상해요 can carry a picture: it goes up
+ * with the answer (a failed upload sends and changes nothing and says why on its chip), rides the issue's note and
+ * the Lead's message as `[첨부]` lines, and the card shows it back as a chip, never as a raw path.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+
+import type { Locator, Page } from '@playwright/test';
 
 import { makeTempRepo } from '../../../server/src/agent-tycoon/engine/git/testRepo';
 import { REPO_ROOT } from '../../../server/src/agent-tycoon/testHome';
@@ -28,6 +32,33 @@ const shot = (name: string) => test.info().outputPath(name);
 const GUARD_MS = 700;
 /** Two pictures for the check, as a lead would leave them in the project (any two PNGs of the repository). */
 const PICTURES = ['agent-tycoon/artifacts/art-floor/05-floors-phone.png', 'agent-tycoon/artifacts/art-floor/04-floors-phone-open.png'];
+
+const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t250');
+const copyShots = (names: string[]) => {
+  fs.mkdirSync(ARTIFACTS, { recursive: true });
+  for (const name of names) fs.copyFileSync(shot(name), path.join(ARTIFACTS, name));
+};
+const PICTURE = { name: 'screen.png', mimeType: 'image/png', buffer: () => fs.readFileSync(path.join(REPO_ROOT, PICTURES[0])) };
+const EARLIER = '잘리던 곳을 고쳤어요';
+/** His line, then the file line (path, type, size) the messenger writes, then the older note. */
+const NOTE_WITH_FILE = new RegExp(`^\\[사장님 확인 · [^\\]]+\\] ${LINE}\n\\[첨부\\] /\\S+screen\\.png \\(image/png, \\d+ KB\\)\n\n${EARLIER}$`);
+
+/** The 현황판's 차례대로 확인하기 from the HUD (the window may be closed or showing another tab). */
+async function startConfirm(page: Page, count: number): Promise<{ win: Locator; flow: Locator; card: Locator }> {
+  const win = page.locator('[data-hud-window="office"]');
+  // After a reload the window may already be open and maximized (the HUD keeps both).
+  await win.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => undefined);
+  if (!(await win.isVisible())) await page.locator('[data-hud-id="icon:office"]').getByRole('button').click();
+  await expect(win).toBeVisible();
+  const maximize = win.getByRole('button', { name: '최대화', exact: true });
+  if (await maximize.count()) await maximize.click();
+  await win.getByRole('button', { name: '요약', exact: true }).click();
+  const entry = win.getByTestId('confirm-entry');
+  await expect(entry).toHaveAttribute('data-count', String(count), { timeout: 15_000 });
+  await entry.getByTestId('confirm-start').click();
+  const flow = win.getByTestId('confirm-flow');
+  return { win, flow, card: flow.getByTestId('confirm-card') };
+}
 
 async function agty(standalone: StandaloneSession, args: string[]) {
   const r = await standalone.agty(args);
@@ -205,6 +236,98 @@ test.describe('desktop', () => {
       repo.cleanup();
     }
   });
+
+  test('still wrong with a picture: it goes up with the answer, rides the note and the lead, and reads back as a chip @area:board', async ({
+    page,
+    standalone,
+  }) => {
+    test.slow();
+    await agty(standalone, ['task', 'add', FIRST, '--project', 'shop', '--status', 'doing']);
+    await agty(standalone, ['task', 'update', 'T-1', '--status', 'review', '--note', EARLIER]);
+    await expect(await ringOf(page, 'shop')).toHaveAttribute('data-ring', 'idle', { timeout: 45_000 });
+    const { win, flow, card } = await startConfirm(page, 1);
+    await expect(card).toHaveAttribute('data-task', 'T-1');
+
+    await card.getByTestId('confirm-no').click();
+    const input = card.getByRole('textbox', { name: '무엇이 이상한가요' });
+    await input.fill(LINE);
+    const chips = card.getByTestId('confirm-chips');
+    // A picture pasted into the line (as a browser delivers it) becomes a chip under the composer's pasted-image name
+    // and types nothing; its ✕ takes it away again.
+    await input.evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File(['x'], 'image.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect(chips.locator('.msg-chip')).toHaveCount(1);
+    await expect(chips).toContainText(/붙여넣은-이미지-\d+\.png/);
+    await expect(input).toHaveValue(LINE);
+    await chips.getByRole('button', { name: /첨부 제거$/ }).click();
+    await expect(chips).toHaveCount(0);
+    await card.getByTestId('confirm-file').setInputFiles({ ...PICTURE, buffer: PICTURE.buffer() });
+    await expect(chips).toContainText('screen.png');
+    await expect(chips.locator('img')).toBeVisible();
+    await page.screenshot({ path: shot('t250-form-desktop.png') });
+
+    // The upload fails: nothing is sent or changed, and the chip says why.
+    await page.route('**/agty/attach/**', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+    await page.waitForTimeout(GUARD_MS);
+    await card.getByTestId('confirm-send').click();
+    await expect(chips.getByRole('alert')).toContainText('500');
+    await expect(card.getByTestId('confirm-send')).toBeEnabled();
+    await expect(flow.getByTestId('confirm-finished')).toHaveCount(0);
+    const held = (await agty(standalone, ['task', 'show', 'T-1'])).task;
+    expect([held?.status, held?.note]).toEqual(['review', EARLIER]);
+    await page.screenshot({ path: shot('t250-form-failed-desktop.png') });
+
+    // Try again with the daemon reachable: one answer, with the file.
+    await page.unroute('**/agty/attach/**');
+    await card.getByTestId('confirm-send').click();
+    await expect(flow.getByTestId('confirm-finished')).toBeVisible({ timeout: 30_000 });
+    await expect
+      .poll(async () => {
+        const t = (await agty(standalone, ['task', 'show', 'T-1'])).task;
+        return [t?.status, NOTE_WITH_FILE.test(String(t?.note))];
+      })
+      .toEqual(['doing', true]);
+
+    // The Lead got his words and the picture as an attachment, and nothing an agent wrote.
+    await win.getByRole('button', { name: '현황판 닫기' }).click();
+    const conv = await openConversation(page, 'shop');
+    const sent = conv.locator('[data-from="boss"]', { hasText: LINE }).first();
+    await expect(sent).toBeVisible({ timeout: 15_000 });
+    await expect(sent).toContainText('T-1');
+    await expect(sent.locator('img')).toHaveCount(1, { timeout: 15_000 });
+    await expect(sent).not.toContainText('agty-inbox');
+    await expect(sent).not.toContainText(FIRST);
+
+    // The issue is waiting again: its card shows the note with the picture as a chip, never as a path.
+    await agty(standalone, ['task', 'update', 'T-1', '--status', 'review']);
+    await page.reload();
+    const again = await startConfirm(page, 1);
+    const noteSlot = again.card.getByTestId('confirm-note');
+    await expect(noteSlot).toContainText(EARLIER);
+    await expect(noteSlot.locator('img')).toHaveCount(1);
+    await expect.poll(() => noteSlot.locator('img').evaluate((i) => (i as HTMLImageElement).naturalWidth > 0)).toBe(true);
+    await expect(noteSlot).not.toContainText('agty-inbox');
+    await expect(noteSlot).not.toContainText('첨부');
+    await again.card.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: shot('t250-note-desktop.png') });
+
+    // The same in 픽셀 감성.
+    await page.evaluate(() => localStorage.setItem('agty.ui-theme', 'pixel'));
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-ui-theme', 'pixel');
+    const pixel = await startConfirm(page, 1);
+    await pixel.card.getByTestId('confirm-no').click();
+    await pixel.card.getByTestId('confirm-file').setInputFiles({ ...PICTURE, buffer: PICTURE.buffer() });
+    await expect(pixel.card.getByTestId('confirm-chips')).toContainText('screen.png');
+    await expect(pixel.card.getByTestId('confirm-note').locator('img')).toHaveCount(1);
+    await pixel.card.getByTestId('confirm-chips').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: shot('t250-form-pixel.png') });
+    await page.evaluate(() => localStorage.setItem('agty.ui-theme', 'modern'));
+    copyShots(['t250-form-desktop.png', 't250-form-failed-desktop.png', 't250-note-desktop.png', 't250-form-pixel.png']);
+  });
 });
 
 test.describe('phone', () => {
@@ -247,5 +370,42 @@ test.describe('phone', () => {
     await page.getByTestId('confirm-queue').scrollIntoViewIfNeeded();
     await expect(bar).toBeInViewport();
     await page.screenshot({ path: shot('confirm-phone-queue.png') });
+  });
+
+  test('on a phone a picture chip sits under the line and the answer stays on screen @area:board', async ({ page, standalone }) => {
+    test.slow();
+    await agty(standalone, ['task', 'add', FIRST, '--project', 'shop', '--status', 'doing']);
+    await agty(standalone, ['task', 'update', 'T-1', '--status', 'review', '--note', EARLIER]);
+    const open = async () => {
+      await page.locator('[data-dock="board"]').tap();
+      await page.getByTestId('confirm-entry').getByTestId('confirm-start').tap();
+      return page.getByTestId('confirm-card');
+    };
+    const card = await open();
+    await page.getByTestId('confirm-answers-bar').getByTestId('confirm-no').tap();
+    await card.getByRole('textbox', { name: '무엇이 이상한가요' }).fill(LINE);
+    await card.getByTestId('confirm-file').setInputFiles({ ...PICTURE, buffer: PICTURE.buffer() });
+    await expect(card.getByTestId('confirm-chips')).toContainText('screen.png');
+    await expect(card.getByTestId('confirm-send')).toBeInViewport();
+    await expect(card.getByTestId('confirm-attach')).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: shot('t250-form-phone.png') });
+    await page.waitForTimeout(GUARD_MS);
+    await card.getByTestId('confirm-send').tap();
+    await expect(page.getByTestId('confirm-finished')).toBeVisible({ timeout: 30_000 });
+    await expect
+      .poll(async () => NOTE_WITH_FILE.test(String((await agty(standalone, ['task', 'show', 'T-1'])).task?.note)))
+      .toBe(true);
+
+    await agty(standalone, ['task', 'update', 'T-1', '--status', 'review']);
+    await page.reload();
+    const again = await open();
+    const noteSlot = again.getByTestId('confirm-note');
+    await expect(noteSlot.locator('img')).toHaveCount(1);
+    await expect(noteSlot).not.toContainText('agty-inbox');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await noteSlot.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: shot('t250-note-phone.png') });
+    copyShots(['t250-form-phone.png', 't250-note-phone.png']);
   });
 });

@@ -5,6 +5,7 @@
  */
 import type { BoardTask, BoardTaskCheckDevice, RepoWorktree, TaskEditFields } from '../../../../core/src/messages.js';
 import { TASK_NOTE_MAX } from '../../constants.js';
+import { type AttachmentChip, composeAttachmentText, fileChip } from '../messenger/attachments.js';
 
 /** 확인했어요 · 아직 이상해요 · 나중에 (this visit only). */
 export type ConfirmAnswer = 'done' | 'back' | 'later';
@@ -81,6 +82,12 @@ export function groupRows(tasks: readonly BoardTask[], current: BoardTask | null
   return { rows: tasks.slice(0, max - 1), more: tasks.length - (max - 1) };
 }
 
+/** His part of the note: the stamp and his line, then the file lines. */
+const mineOf = (line: string, stamp: string, files: string): string => [`${stamp} ${line.trim()}`.trim(), files].filter(Boolean).join('\n');
+
+/** The mark that starts a file line in a message or a note (see `composeAttachmentText`). */
+const FILE_LINE = '[\ucca8\ubd80]';
+
 /**
  * What an answer changes on the Task, through the board's own `taskEdit`: 확인했어요 is done (the board's
  * move to 끝남); 아직 이상해요 goes back to doing (what sending review notes does) with the owner's line, behind
@@ -89,12 +96,45 @@ export function groupRows(tasks: readonly BoardTask[], current: BoardTask | null
  * ponytail: read, prepend, write: a note the lead writes at the same moment wins or loses whole; a
  * server-side append would close that if it shows.
  */
-export function answerEdit(answer: ConfirmAnswer, line = '', stamp = '', prev = '', max = TASK_NOTE_MAX): TaskEditFields | null {
+export function answerEdit(answer: ConfirmAnswer, line = '', stamp = '', prev = '', max = TASK_NOTE_MAX, files = ''): TaskEditFields | null {
   if (answer === 'done') return { status: 'done' };
   if (answer !== 'back' || !line.trim()) return null;
-  const mine = `${stamp} ${line.trim()}`.trim();
-  return { status: 'doing', note: (prev.trim() ? `${mine}\n\n${prev.trim()}` : mine).slice(0, max) };
+  const mine = mineOf(line, stamp, files);
+  const cut = (prev.trim() ? `${mine}\n\n${prev.trim()}` : mine).slice(0, max);
+  // A cut inside an old `[첨부]` line would leave half a path that reads as text: drop that half line.
+  const lastBreak = cut.lastIndexOf('\n');
+  const tail = cut.slice(lastBreak + 1);
+  const half = cut.length === max && lastBreak >= mine.length && tail.startsWith(FILE_LINE) && !tail.endsWith(' KB)');
+  return { status: 'doing', note: half ? cut.slice(0, lastBreak) : cut };
 }
+
+/** The files' own lines, as the note and the Lead's message carry them; null when a line would break. */
+export const fileLines = (chips: readonly AttachmentChip[]): string | null => composeAttachmentText('', [...chips]);
+
+/**
+ * 아직 이상해요 with files, once every file is up: the note edit (his stamp + line + the same file lines, in
+ * front of the old note) and the Lead's text (`message` + the file lines). `files`: a file line broke
+ * (a name with a control character), `long`: his own part alone does not fit the note: nothing is sent.
+ */
+export function backPlan(
+  line: string,
+  stamp: string,
+  prev: string,
+  message: string,
+  chips: readonly AttachmentChip[],
+  max = TASK_NOTE_MAX,
+): { ok: true; fields: TaskEditFields; leadText: string } | { ok: false; reason: 'files' | 'long' } {
+  const files = fileLines(chips);
+  const leadText = composeAttachmentText(message, [...chips]);
+  if (files === null || leadText === null) return { ok: false, reason: 'files' };
+  if (mineOf(line, stamp, files).length > max) return { ok: false, reason: 'long' };
+  const fields = answerEdit('back', line, stamp, prev, max, files);
+  return fields ? { ok: true, fields, leadText } : { ok: false, reason: 'long' };
+}
+
+/** A failed chip that only failed to upload is tried again; one that fails the type or size rules stays failed. */
+export const retryable = (chips: readonly AttachmentChip[]): AttachmentChip[] =>
+  chips.map((chip) => (chip.state === 'failed' && chip.file && !fileChip(chip.file, chip.id).error ? { ...chip, state: 'pending' as const, error: undefined } : chip));
 
 /**
  * What confirming does to the issue's worktree branch: the daemon merges a Task's worktree when it becomes
