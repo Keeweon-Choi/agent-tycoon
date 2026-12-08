@@ -190,8 +190,8 @@ async function main() {
     const side = await newPage({ viewport: { width: 1600, height: 1000 } });
     await side.getByRole('button', { name: /^메신저/ }).first().click();
     const messenger = side.getByRole('region', { name: '메신저', exact: true });
-    await messenger.getByTestId('workers-alpha').locator('summary').click({ timeout: 20_000 });
-    await messenger.getByRole('list', { name: '연락처' }).getByRole('button', { name: /^alpha-g1/ }).first().click({ timeout: 20_000 });
+    await messenger.getByTestId('runs-alpha').click({ timeout: 20_000 });
+    await messenger.getByTestId('runs-worker-alpha-g1').getByRole('button', { name: /^alpha-g1/ }).click({ timeout: 20_000 });
     const talk = messenger.getByRole('region', { name: 'alpha-g1 대화' });
     const box = talk.getByLabel('보낼 글');
     await box.fill('빌드 폴더 정리해 줘');
@@ -255,8 +255,8 @@ async function main() {
     const pixel = await newPage({ viewport: { width: 1600, height: 1000 } }, 'pixel');
     await pixel.getByRole('button', { name: /^메신저/ }).first().click();
     const pm = pixel.getByRole('region', { name: '메신저', exact: true });
-    await pm.getByTestId('workers-alpha').locator('summary').click({ timeout: 20_000 });
-    await pm.getByRole('list', { name: '연락처' }).getByRole('button', { name: /^alpha-g1/ }).first().click({ timeout: 20_000 });
+    await pm.getByTestId('runs-alpha').click({ timeout: 20_000 });
+    await pm.getByTestId('runs-worker-alpha-g1').getByRole('button', { name: /^alpha-g1/ }).click({ timeout: 20_000 });
     await pm.getByRole('region', { name: 'alpha-g1 대화' }).getByText('개발실에서 받은 말에 답해요.').first().waitFor({ timeout: 15_000 });
     await shot(pixel, '06-messenger-pixel');
     check(true, '픽셀 감성: the messenger shows the conversation');

@@ -66,6 +66,20 @@ export function paneTarget(
   return c ? { agentId: c.agentId } : null;
 }
 
+/** T-248: which conversation of a project draws its 맡긴 일 panel (one panel, never one per pane): the Lead's if it is
+ *  among `shown` (the conversation names on screen), else the active one if it is the project's, else the first of
+ *  the project's on screen; null when none of them is. `contacts`: who is a Worker (has a `project`). */
+export function panelOwner(
+  lead: string,
+  shown: readonly string[],
+  active: string | null,
+  contacts: readonly { name: string; project?: string }[],
+): string | null {
+  const mine = shown.filter((n) => n === lead || contacts.find((c) => c.name === n)?.project === lead);
+  if (mine.includes(lead)) return lead;
+  return active !== null && mine.includes(active) ? active : (mine[0] ?? null);
+}
+
 /** The open conversations (each one chatView) with every lead in `keep` among them; when that
  *  makes too many, the oldest not kept give way. Unchanged: the same array. */
 export function keepOpen(open: number[], keep: number[], max: number): number[] {

@@ -109,6 +109,42 @@ describe('questionText', () => {
     const long = questionText([{ kind: 'assistant', text: 'One. Two. Three. Four. Should I deploy?' }]);
     expect(long).toBe('\u2026Three. Four. Should I deploy?');
   });
+
+  it('uses a tag at the end of the final paragraph', () => {
+    const text = 'Completed the draft.\n\nShould I send it now? ⟨q:send-draft⟩';
+    expect(questionText([{ kind: 'assistant', text }])).toBe('Should I send it now? ⟨q:send-draft⟩');
+  });
+
+  it('uses the final tagged question line instead of later file details', () => {
+    const text = [
+      'Finished the notes.',
+      '',
+      '- Check the first mockup.',
+      '- Tell me what to change in the fifth mockup? ⟨q:notice-ui-5⟩.',
+      '',
+      '**Files**',
+      '- src/mocks/fifth.ts',
+      '- src/mocks/palette.ts',
+    ].join('\n');
+    expect(questionText([{ kind: 'assistant', text }])).toBe('Tell me what to change in the fifth mockup? ⟨q:notice-ui-5⟩');
+  });
+
+  it('lists several tagged questions', () => {
+    const text = '1. Should I add the banner? ⟨q:banner-add⟩\n2. Should I keep the badge? ⟨q:badge-keep⟩';
+    expect(questionText([{ kind: 'assistant', text }])).toBe(
+      '- Should I add the banner? ⟨q:banner-add⟩\n- Should I keep the badge? ⟨q:badge-keep⟩',
+    );
+  });
+
+  it('falls back to the final paragraph when tags are only code examples', () => {
+    const text = 'Use `⟨q:inline-example⟩`.\n\n```\n⟨q:fence-example⟩\n```\n\nLast paragraph stays.';
+    expect(questionText([{ kind: 'assistant', text }])).toBe('Last paragraph stays.');
+  });
+
+  it('keeps the question and tag when it trims a long tagged line', () => {
+    const text = 'First detail. Second detail. Third detail. Fourth detail. Should I keep the blue mockup? ⟨q:blue-mockup⟩';
+    expect(questionText([{ kind: 'assistant', text }])).toBe('…Fourth detail. Should I keep the blue mockup? ⟨q:blue-mockup⟩');
+  });
 });
 
 it('gameMessenger.css animates only under :root[data-game-motion=on]', () => {

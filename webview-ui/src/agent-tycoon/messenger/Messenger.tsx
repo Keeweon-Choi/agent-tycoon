@@ -2,19 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { MessengerContact } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
-import { MESSENGER_SPLIT_MIN_PX, MSG_DELIVERED_BADGE_MS } from '../../constants.js';
+import { MESSENGER_SPLIT_MIN_PX } from '../../constants.js';
 import { t } from '../../i18n/index.js';
-import { PixelIcon } from '../game/parts.js';
 import { usePageStyle } from '../hud/hudStore.js';
 import { Icon } from '../icons/Icon.js';
-import { useAgtyStore } from '../officeStore.js';
 import { serverLine } from '../serverText.js';
-import { WaitMark } from '../WaitMark.js';
 import { useNow } from '../workbench/workbenchStore.js';
 import { AllSearchResults } from './AllSearchResults.js';
 import { useChatView } from './chatView.js';
+import { ContactRow } from './ContactRow.js';
 import { Conversation } from './conversation/Conversation.js';
-import { EmptyRowText } from './conversation/HistoryGone.js';
 import { shownName } from './goneNames.js';
 import { LeadRunsLine } from './LeadRunsPanel.js';
 import { MessengerLooks } from './looksContext.js';
@@ -23,11 +20,8 @@ import {
   closeMessenger,
   closeMessengerPane,
   closeRoomTab,
-  contactKey,
   conversationSections,
   focusMessengerPane,
-  heldNote,
-  openMessenger,
   roomKey,
   setMessengerLayout,
   setMessengerWide,
@@ -38,7 +32,7 @@ import {
   useMessenger,
 } from './messengerStore.js';
 import { PANE_LAYOUTS, panesShown, paneTarget } from './panes.js';
-import { clock, type MessengerProps, Mug, PinButton, senderLabel, StateDot } from './parts.js';
+import type { MessengerProps } from './parts.js';
 import { GroupRooms, RoomConversation, RoomRow } from './rooms/GroupRooms.js';
 import { keepPlacesOf } from './useKeepPlace.js';
 
@@ -272,9 +266,8 @@ function Pane({
   );
 }
 
-function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) {
+function Contacts({ getAppearance }: Omit<MessengerProps, 'mobile'>) {
   const m = useMessenger();
-  const { officeReadOnly, officeSnapshot } = useAgtyStore();
   const now = useNow(); // the runs' 오늘 (LeadRunsLine)
   // FEAT-MESSENGER-GPT-LOOK: the list's find field keeps the rooms and people whose name holds the words.
   const [findText, setFindText] = useState('');
@@ -295,85 +288,14 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
   );
   if (!all.length && !m.rooms.length && !allPinned.length)
     return <p className="text-sm text-text-muted p-12">{t('messenger.noLeads')}</p>;
-  const row = (c: MessengerContact, nested = false) => {
-    const unread = unreadCount(c.replies, m.read[c.name]);
-    // MSG-HOLD2: edits left held show here too, so a forgotten one cannot hide in its chat.
-    const heldEdits =
-      officeSnapshot?.orchestrators.find((o) => o.agentId === c.agentId)?.heldEdits ?? 0;
-    const on = m.active === c.agentId;
-    return (
-      <li key={c.agentId} className="msg-row flex items-stretch" data-on={on || undefined}>
-        <button
-          type="button"
-          className={`flex-1 min-w-0 flex items-center gap-10 ${nested ? 'pl-20 pr-8' : 'px-8'} py-6 text-left`}
-          aria-current={on || undefined}
-          aria-label={`${shownName(c.name)}${unread ? t('messenger.unread', { count: unread }) : ''}`}
-          onClick={() => openMessenger(c.agentId)}
-        >
-          <span className="shrink-0 flex">
-            <Mug agentId={c.agentId} getAppearance={getAppearance} />
-          </span>
-          <span className="flex-1 min-w-0">
-            <span className="flex items-center gap-4 min-w-0">
-              <StateDot agentId={c.agentId} statusFor={statusFor} />
-              <strong className="text-sm truncate">{shownName(c.name)}</strong>
-              <WaitMark agentId={c.agentId} />
-              <RowTime lastAt={c.lastAt} delivered={m.delivered[c.agentId]} />
-            </span>
-            <span className="flex items-center gap-4 min-w-0">
-              <span
-                className={`text-xs truncate flex-1 min-w-0 ${c.held ? 'text-accent-text' : 'msg-row-sub text-text-muted'}`}
-              >
-                {c.held
-                  ? heldNote()
-                  : c.preview
-                    ? `${senderLabel(c)}${serverLine(c.preview)}`
-                    : <EmptyRowText historyGone={c.historyGone} />}
-              </span>
-              {heldEdits > 0 && (
-                <span
-                  className="shrink-0 text-2xs px-4 border border-accent text-accent-text"
-                  data-testid="held-edits"
-                >
-                  {t('messenger.heldEdits', { count: heldEdits })}
-                </span>
-              )}
-              {unread > 0 && (
-                <span className="msg-count ui-notch text-2xs">{unread > 99 ? '99+' : unread}</span>
-              )}
-            </span>
-          </span>
-        </button>
-        <PinButton
-          id={contactKey(c)}
-          pinned={m.pinned.includes(contactKey(c))}
-          readOnly={officeReadOnly}
-          className=""
-        />
-      </li>
-    );
-  };
-  // A Lead's row and, D3 (F-7), its project's Workers (an advanced chat) collapsed under it, wherever it stands;
-  // then (T-240) one closed line for the sub-agents it handed work to, which opens them beside its conversation.
-  const withWorkers = (c: MessengerContact) => {
-    const team = workers[c.name];
-    return [
-      row(c),
-      ...(team
-        ? [
-            <li key={`workers:${c.name}`}>
-              <details data-testid={`workers-${c.name}`} open={find ? true : undefined}>
-                <summary className="mx-8 pl-20 pr-8 py-4 text-xs text-text-muted cursor-pointer hover:text-text">
-                  {t('messenger.workers', { count: team.length })}
-                </summary>
-                <ul>{team.map((w) => row(w, true))}</ul>
-              </details>
-            </li>,
-          ]
-        : []),
-      ...(c.project ? [] : [<LeadRunsLine key={`runs:${c.name}`} lead={c.name} agentId={c.agentId} now={now} />]),
-    ];
-  };
+  // A Lead's row and, T-248 (D3 F-7 before it), one closed line for what it handed work to: its Workers and the
+  // sub-agents and Codex tasks it started, which opens them beside its conversation. Only a find that names a Worker
+  // lists that Worker as a row under its Lead.
+  const withWorkers = (c: MessengerContact) => [
+    <ContactRow key={c.agentId} c={c} />,
+    ...(find ? (workers[c.name] ?? []).filter(named) : []).map((w) => <ContactRow key={w.agentId} c={w} nested />),
+    ...(c.project ? [] : [<LeadRunsLine key={`runs:${c.name}`} lead={c.name} agentId={c.agentId} now={now} />]),
+  ];
   return (
     <>
       <div className="shrink-0 px-8 pt-8 pb-4">
@@ -432,27 +354,6 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
     </div>
     </>
   );
-}
-
-/** A row's time, or (GAME-UI-1 G1, 04) ✓ 전달됨 popping in for MSG_DELIVERED_BADGE_MS after a confirmed
- *  delivery, then the time again (one timer, no polling). */
-function RowTime({ lastAt, delivered }: { lastAt?: number; delivered?: number }) {
-  const [shownFor, setShownFor] = useState<number | undefined>(undefined);
-  useEffect(() => {
-    const left = delivered === undefined ? 0 : delivered + MSG_DELIVERED_BADGE_MS - Date.now();
-    if (left <= 0) return;
-    setShownFor(delivered);
-    const id = window.setTimeout(() => setShownFor(undefined), left);
-    return () => window.clearTimeout(id);
-  }, [delivered]);
-  if (shownFor !== undefined && shownFor === delivered)
-    return (
-      <span className="mail-badge ml-auto shrink-0 text-2xs" data-testid="delivered-badge">
-        <PixelIcon name="check" size={12} />
-        {t('game.msg.delivered')}
-      </span>
-    );
-  return lastAt ? <span className="ml-auto shrink-0 text-2xs text-text-muted">{clock(lastAt)}</span> : null;
 }
 
 /** The open tab is in sight: the row scrolls sideways, and a tab can open beyond its end. */

@@ -133,6 +133,22 @@ describe('Codex tasks among them', () => {
     expect(m.foldHead(r)).toBeNull();
   });
 
+  it('the list line and the head button: runs and Workers are counted apart (T-248)', () => {
+    const running = m.leadRuns([run('a', NOW - MIN), run('b', NOW - MIN)], 'alpha', DAY);
+    const ended = m.leadRuns([done('c', NOW - MIN)], 'alpha', DAY);
+    const none = m.leadRuns([], 'alpha', DAY);
+    expect(m.lineHead(running, 2)).toBe('Handed over \u00b7 2 running \u00b7 Workers 2');
+    expect(m.lineHead(running, 0)).toBe('Handed over \u00b7 2 running');
+    expect(m.lineHead(ended, 2)).toBe('Handed over \u00b7 1 today \u00b7 Workers 2');
+    expect(m.lineHead(ended, 0)).toBe('Handed over \u00b7 1 today');
+    expect(m.lineHead(none, 2)).toBe('Handed over \u00b7 Workers 2');
+    expect(m.lineHead(none, 0)).toBeNull();
+    // The head button has no room for the count.
+    expect(m.foldHead(none, 2)).toBe('Handed over');
+    expect(m.foldHead(running, 2)).toBe('Handed over \u00b7 2 running');
+    expect(m.foldHead(none)).toBeNull();
+  });
+
   it.each<[CodexTask, string]>([
     [task('x', NOW - 12 * MIN), 'Running 12 min'],
     [task('x', NOW - MIN, { state: 'limit', resetAt: iso(NOW + 90 * MIN) }), 'Waiting for limit \u00b7 Resets in 1 hr 30 min'],

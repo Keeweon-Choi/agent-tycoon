@@ -5,7 +5,10 @@
  * bottom on a phone. Its list is what runs now, then what ended today (leadRuns, the 현황판's own count and
  * midnight); a row turns the panel into that run's conversation (RunConversation), ‹ 맡긴 일 back.
  * Nothing is read for the list.
+ * T-248: a Lead's Workers are in it too, as a first group of the people's own rows (ContactRow), so they are told
+ * apart from the runs, which are pieces of work.
  */
+import type { MessengerContact } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
 import { t } from '../../i18n/index.js';
 import { openTimelineToday } from '../game/openJobs.js';
@@ -13,9 +16,10 @@ import { Icon } from '../icons/Icon.js';
 import { useAgtyStore } from '../officeStore.js';
 import { hostMidnight } from '../panels/timeline.js';
 import { useNow } from '../workbench/workbenchStore.js';
+import { ContactRow } from './ContactRow.js';
 import { SenderFace } from './Faces.js';
-import { foldHead, type LeadRun, type LeadRuns, leadRuns, runName, runWho } from './leadRuns.js';
-import { closeRunPanel, openMessenger, openRunPanel, useMessenger } from './messengerStore.js';
+import { foldHead, type LeadRun, type LeadRuns, leadRuns, lineHead, runName, runWho } from './leadRuns.js';
+import { closeRunPanel, conversationSections, openMessenger, openRunPanel, unreadCount, useMessenger } from './messengerStore.js';
 import { RunConversation, RunStateMark } from './RunConversation.js';
 
 function useLeadRuns(lead: string, now: number): LeadRuns {
@@ -23,19 +27,31 @@ function useLeadRuns(lead: string, now: number): LeadRuns {
   return leadRuns(subagentRuns, lead, hostMidnight(now, hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset()), codexTasks?.tasks);
 }
 
+/** The Workers of the project `lead` leads, pinned first (the list's own order). */
+function useLeadWorkers(lead: string): MessengerContact[] {
+  const m = useMessenger();
+  return conversationSections(m.contacts, m.rooms, m.pinned).workers[lead] ?? [];
+}
+
 const LiveDot = () => <span className="runs-live-dot" aria-hidden="true" />;
 
 /** Under a Lead's row in the list: the one closed line; it opens the Lead's conversation with the panel open. */
 export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: number; now: number }) {
   const runs = useLeadRuns(lead, now);
-  const head = foldHead(runs);
+  const m = useMessenger();
+  const team = useLeadWorkers(lead);
+  const head = lineHead(runs, team.length);
   if (head === null) return null;
+  // Where the owner is: one of this Lead's Workers is open. Their new words are not hidden by the closed line.
+  const here = team.some((w) => w.agentId === m.active);
+  const unread = team.reduce((sum, w) => sum + unreadCount(w.replies, m.read[w.name]), 0);
   return (
     <li>
       <button
         type="button"
-        className="runs-line flex items-center gap-6 ml-8 pl-52 pr-8 py-4 text-xs text-left pointer-coarse:min-h-44"
+        className="runs-line flex items-center gap-6 mx-8 pl-52 pr-8 py-4 text-xs text-left pointer-coarse:min-h-44"
         data-live={runs.running.length > 0 || undefined}
+        aria-current={here || undefined}
         data-testid={`runs-${lead}`}
         onClick={() => {
           openMessenger(agentId);
@@ -43,7 +59,8 @@ export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: nu
         }}
       >
         {runs.running.length > 0 && <LiveDot />}
-        {head}
+        <span className="flex-1 min-w-0 truncate">{head}</span>
+        {unread > 0 && <span className="msg-count ui-notch text-2xs">{unread > 99 ? '99+' : unread}</span>}
       </button>
     </li>
   );
@@ -53,7 +70,7 @@ export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: nu
 export function LeadRunsButton({ lead }: { lead: string }) {
   const runs = useLeadRuns(lead, useNow());
   const open = useMessenger().runPanel[lead] !== undefined;
-  const head = foldHead(runs);
+  const head = foldHead(runs, useLeadWorkers(lead).length);
   if (head === null) return null;
   return (
     <button
@@ -75,8 +92,9 @@ export function LeadRunsPanel({ lead, phone }: { lead: string; phone: boolean })
   const now = useNow();
   const runs = useLeadRuns(lead, now);
   const { tempStaff } = useAgtyStore();
+  const team = useLeadWorkers(lead);
   // Closed, or nothing left to list (a new day) with no run chosen.
-  if (chosen === undefined || (chosen === null && foldHead(runs) === null)) return null;
+  if (chosen === undefined || (chosen === null && foldHead(runs, team.length) === null)) return null;
   const close = () => closeRunPanel(lead);
   const row = (r: LeadRun) => {
     const title = runName(r, r.execution);
@@ -140,8 +158,29 @@ export function LeadRunsPanel({ lead, phone }: { lead: string; phone: boolean })
           <RunConversation key={chosen} execution={chosen} />
         ) : (
           <div className="min-h-0 overflow-y-auto px-8 pt-8 pb-12 flex flex-col gap-2" data-testid="runs-list">
+            {team.length > 0 && (
+              <section aria-label={t('msgRun.panelWorkers')} data-testid="runs-workers">
+                <h3 className="runs-group flex items-center gap-7 h-32 px-8 text-sm">
+                  <strong>{t('msgRun.panelWorkers')}</strong>
+                  <span className="text-text-muted tabular-nums">{team.length}</span>
+                </h3>
+                <ul className="runs-people">
+                  {team.map((w) => (
+                    <ContactRow
+                      key={w.agentId}
+                      c={w}
+                      testId={`runs-worker-${w.name}`}
+                      onOpen={() => {
+                        if (phone) closeRunPanel(lead); // the sheet gives way to the conversation
+                        openMessenger(w.agentId);
+                      }}
+                    />
+                  ))}
+                </ul>
+              </section>
+            )}
             {runs.running.length > 0 && (
-              <section aria-label={t('msgRun.panelRunning')}>
+              <section aria-label={t('msgRun.panelRunning')} className={team.length > 0 ? 'mt-6' : undefined}>
                 <h3 className="runs-group flex items-center gap-7 h-32 px-8 text-sm">
                   <LiveDot />
                   <strong>{t('msgRun.panelRunning')}</strong>

@@ -65,10 +65,17 @@ function recordOf(source: Extract<RunSource, { kind: 'subagent' | 'codex' }>): P
   return { task: source.task, finished: kind === 'done', ...((kind === 'failed' || kind === 'stopped') && { outcome: kind }) };
 }
 
-/** The closed fold's one line; null: no fold. */
-export function foldHead({ running, today }: LeadRuns): string | null {
+/** The head button's words; null: nothing to show. T-248: a Lead with Workers and no run is just `맡긴 일`. */
+export function foldHead({ running, today }: LeadRuns, workers = 0): string | null {
   if (running.length) return t('msgRun.foldRunning', { count: running.length });
-  return today.length ? t('msgRun.foldToday', { count: today.length }) : null;
+  if (today.length) return t('msgRun.foldToday', { count: today.length });
+  return workers > 0 ? t('msgRun.panelTitle') : null;
+}
+
+/** The list line's words: the head's, then the Workers apart (a working Worker is not a run). */
+export function lineHead(runs: LeadRuns, workers: number): string | null {
+  const head = foldHead(runs, workers);
+  return head !== null && workers > 0 ? `${head} \u00b7 ${t('msgRun.workers', { count: workers })}` : head;
 }
 
 /** What it was asked to do, as the Lead described it; without that, what it is and when it began. */

@@ -235,29 +235,35 @@ async function main() {
     await page.waitForTimeout(800);
     await page.screenshot({ path: path.join(OUT, 'office-three-characters.png') });
 
-    // The messenger: the project's chat, its Workers collapsed under it (F-7).
+    // The messenger: the project's chat; its Workers are in the one 맡긴 일 line under it (T-248).
     await page.getByRole('button', { name: /^메신저/ }).click();
     const messenger = page.getByRole('region', { name: '메신저', exact: true });
     const contacts = messenger.getByRole('list', { name: '연락처' });
-    const contact = (n: string) => contacts.getByRole('button', { name: new RegExp(`^${n}( 안 읽음 \\d+)?$`) });
+    const line = messenger.getByTestId('runs-alpha');
+    // A Worker's row stands in the panel the line opens; the list has the Lead's.
+    const contact = (n: string) =>
+      (n === 'alpha' ? contacts : messenger.getByTestId(`runs-worker-${n}`)).getByRole('button', { name: new RegExp(`^${n}( 안 읽음 \\d+)?$`) });
+    const press = async (n: string) => {
+      if (n !== 'alpha' && !(await contact(n).isVisible())) await line.click();
+      await contact(n).click();
+    };
     await contact('alpha').waitFor();
-    const group = messenger.getByTestId('workers-alpha');
-    await group.waitFor();
+    await line.waitFor();
     check(
-      (await group.evaluate((el) => (el as HTMLDetailsElement).open)) === false &&
-        !(await contact('alpha-a').isVisible()) &&
-        (await group.locator('summary').innerText()).includes('Worker 2명'),
-      'the messenger lists the project; its two Workers sit collapsed under it',
+      (await messenger.getByTestId('workers-alpha').count()) === 0 &&
+        !(await contacts.getByRole('button', { name: /^alpha-a/ }).isVisible()) &&
+        (await line.innerText()).includes('Worker 2명'),
+      'the messenger lists the project; its two Workers are in the 맡긴 일 line under it',
     );
     await page.screenshot({ path: path.join(OUT, 'messenger-workers-collapsed.png') });
-    await group.locator('summary').click();
+    await line.click();
     await contact('alpha-b').waitFor();
-    check(await contact('alpha-a').isVisible(), 'opening the Worker group shows alpha-a and alpha-b');
+    check(await contact('alpha-a').isVisible(), 'opening the line shows alpha-a and alpha-b in the panel');
     await page.screenshot({ path: path.join(OUT, 'messenger-workers-open.png') });
 
     const conv = (n: string) => messenger.getByRole('region', { name: `${n} 대화` });
     const sendDm = async (n: string, text: string) => {
-      await contact(n).click();
+      await press(n);
       const box = conv(n).getByRole('textbox', { name: '보낼 글' });
       await box.fill(text);
       await box.press('Enter');
@@ -314,11 +320,12 @@ async function main() {
     const phonePage: Page = await phone.newPage();
     await phonePage.goto(await daemon.loginUrl());
     await phonePage.getByRole('button', { name: /^메신저/ }).click();
-    await phonePage.getByTestId('workers-alpha').waitFor();
-    await phonePage.getByTestId('workers-alpha').locator('summary').click();
+    await phonePage.getByTestId('runs-alpha').waitFor();
+    await phonePage.getByTestId('runs-alpha').click();
+    await phonePage.getByTestId('runs-worker-alpha-a').waitFor();
     await phonePage.waitForTimeout(500);
     await phonePage.screenshot({ path: path.join(OUT, 'phone-messenger-workers.png') });
-    check(true, 'phone: the Worker group opens in the messenger list');
+    check(true, 'phone: the 맡긴 일 line opens the sheet with the Workers');
     await phone.close();
     await context.close();
 

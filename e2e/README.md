@@ -166,9 +166,9 @@ This section is auto-generated. Do not edit between the markers; CI fails on dri
 - `e2e/standalone/messenger-list-last-message.spec.ts:39` — a stopped agent keeps its last message and time in the list, which is ordered by it
 - `e2e/standalone/messenger-list-last-message.spec.ts:116` — a long tool run and the boss's waiting message keep a working agent's row in the order of last messages (a working agent)
 - `e2e/standalone/messenger-list-last-message.spec.ts:192` — is listed under 즐겨찾기 on top; the others stay newest first, and unpinned it goes back by time (a pinned conversation)
-- `e2e/standalone/messenger-subagent-runs.spec.ts:282` — a Lead's sub-agents open in a panel beside its conversation (desktop)
-- `e2e/standalone/messenger-subagent-runs.spec.ts:372` — the owner writes to a sub-agent through its Lead and sees it passed on (desktop)
-- `e2e/standalone/messenger-subagent-runs.spec.ts:441` — the owner writes straight to a running sub-agent and sees it arrive; to an ended one, through its Lead (T-241 desktop)
+- `e2e/standalone/messenger-subagent-runs.spec.ts:285` — a Lead's sub-agents open in a panel beside its conversation (desktop)
+- `e2e/standalone/messenger-subagent-runs.spec.ts:426` — the owner writes to a sub-agent through its Lead and sees it passed on (desktop)
+- `e2e/standalone/messenger-subagent-runs.spec.ts:495` — the owner writes straight to a running sub-agent and sees it arrive; to an ended one, through its Lead (T-241 desktop)
 - `e2e/standalone/messenger-tab-scroll-kept.spec.ts:68` — a conversation scrolled up keeps its place across tabs, the dock and split layouts
 - `e2e/standalone/messenger-tab-scroll-kept.spec.ts:147` — a group room scrolled up keeps its place across tabs and split layouts
 - `e2e/standalone/messenger-wake-resting.spec.ts:46` — a resting conversation wakes with one tap and is sent nothing (desktop)
@@ -218,7 +218,7 @@ This section is auto-generated. Do not edit between the markers; CI fails on dri
 
 - `e2e/standalone/messenger-history-gone.spec.ts:162` — the pane says the past conversation is no longer here, each sentence on one line (on a 360 px phone)
 - `e2e/standalone/messenger-list-last-message.spec.ts:218` — the phone list has the same 즐겨찾기 head on top (a pinned conversation › on the phone)
-- `e2e/standalone/messenger-subagent-runs.spec.ts:491` — on a phone a Lead's sub-agents come up in a sheet over its conversation (phone)
+- `e2e/standalone/messenger-subagent-runs.spec.ts:545` — on a phone a Lead's sub-agents come up in a sheet over its conversation (phone)
 - `e2e/standalone/phone-dock-pages.spec.ts:88` — the phone Dock shows one page at a time, keeps the conversation, answers a permission and Back stays in the app
 
 ### `@area:board` (5 tests)

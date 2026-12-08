@@ -18,6 +18,7 @@ import {
   closePane,
   emptyPanes,
   keepOpen,
+  panelOwner,
   type PaneState,
   paneTarget,
   parsePanes,
@@ -102,6 +103,20 @@ beforeEach(() => {
     setItem: (k: string, v: string) => stored.set(k, v),
   });
   messengerResetForTests();
+});
+
+describe('the pane that draws a project panel (T-248)', () => {
+  const people = [{ name: 'alpha' }, { name: 'alpha-a', project: 'alpha' }, { name: 'alpha-b', project: 'alpha' }, { name: 'beta' }];
+  it("the Lead's own conversation, wherever it stands", () => {
+    expect(panelOwner('alpha', ['alpha-a', 'alpha'], 'alpha-a', people)).toBe('alpha');
+  });
+  it('else the active one of the project', () => {
+    expect(panelOwner('alpha', ['alpha-a', 'alpha-b', 'beta'], 'alpha-b', people)).toBe('alpha-b');
+  });
+  it('else the first of the project on screen; none on screen: nobody', () => {
+    expect(panelOwner('alpha', ['beta', 'alpha-b', 'alpha-a'], 'beta', people)).toBe('alpha-b');
+    expect(panelOwner('alpha', ['beta'], 'beta', people)).toBeNull();
+  });
 });
 
 describe('panes in the messenger store', () => {

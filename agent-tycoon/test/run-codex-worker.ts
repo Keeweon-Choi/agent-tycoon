@@ -343,10 +343,9 @@ async function main() {
     // The messenger: no input for a Codex Worker, one line why.
     await desk.getByRole('button', { name: /^메신저/ }).click();
     const messenger = desk.getByRole('region', { name: '메신저', exact: true });
-    const contact = messenger.getByRole('list', { name: '연락처' }).getByRole('button', { name: /^alpha-w1/ });
-    // Workers sit folded under their project.
-    await messenger.getByTestId('workers-alpha').locator('summary').click({ timeout: 20_000 });
-    await contact.first().click({ timeout: 20_000 });
+    // Workers are in the 맡긴 일 panel of their project's line.
+    await messenger.getByTestId('runs-alpha').click({ timeout: 20_000 });
+    await messenger.getByTestId('runs-worker-alpha-w1').getByRole('button', { name: /^alpha-w1/ }).click({ timeout: 20_000 });
     await messenger.getByTestId('no-direct-chat').waitFor({ timeout: 20_000 });
     check((await messenger.getByLabel('보낼 글').count()) === 0, 'the messenger: no input for alpha-w1, one line why');
     await shot(desk, 'messenger-codex-no-chat');

@@ -9,6 +9,8 @@
  * into this test's temp HOME beside alpha's transcript, as Claude Code does. A Codex task of alpha's that ended
  * today is a row among them and reads the same way, without a composer: its record and output are written into
  * the temp HOME as the engine and Codex write them (no codex runs).
+ * T-248: a Lead's Workers are in the same line (맡긴 일 · 1 실행 중 · Worker 1명) and the panel's first group, as the
+ * list's own rows; pressing one opens its conversation with the panel still open (a phone's sheet closes).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +36,7 @@ import {
 } from '../../helpers/team';
 
 const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t240');
+const T248 = path.join(__dirname, '../../../agent-tycoon/artifacts/t248');
 const RUNNING = { id: 'toolu_e2erunning', desc: '메신저 목록 다시 그리기', prompt: '메신저 목록을 새로 그려 줘. 안 읽은 표시는 건드리지 마.' };
 const ENDED = { id: 'toolu_e2eended', desc: '어젯밤 로그 조사', prompt: '어젯밤 로그에서 실패한 배포를 찾아 줘.' };
 const SAYS = '목록을 그리는 곳을 먼저 읽고 있어요.';
@@ -289,9 +292,11 @@ test.describe('desktop', () => {
     const messenger = await openMessenger(page);
     await page.getByTestId('hud-title-messenger').getByRole('button', { name: '최대화' }).click();
     const line = lineOf(messenger);
-    await expect(line).toHaveText('맡긴 일 · 1 실행 중', { timeout: 20_000 });
-    await expect(messenger.getByTestId('workers-alpha')).toBeVisible();
+    await expect(line).toHaveText('맡긴 일 · 1 실행 중 · Worker 1명', { timeout: 20_000 });
+    await expect(messenger.getByTestId('workers-alpha')).toHaveCount(0); // the Workers' own fold is gone (T-248)
     await expect(messenger.getByTestId('run-tab')).toHaveCount(0); // no run tabs any more
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(T248, 'desktop-list.png') });
     await line.click();
     const conv = messenger.getByRole('region', { name: 'alpha 대화' });
     const button = conv.getByTestId('runs-open');
@@ -312,6 +317,37 @@ test.describe('desktop', () => {
     expect(convBox.width).toBeGreaterThanOrEqual(360);
     await page.mouse.move(720, 10);
     await page.screenshot({ path: path.join(ARTIFACTS, 'panel-list-desktop.png') });
+    await page.screenshot({ path: path.join(T248, 'desktop-panel.png') });
+
+    // T-248: the Worker is the first group, a person's row above the runs; pressing it opens its conversation
+    // with the panel still open, its row and the list's line marked, the head's button there.
+    const workers = panel.getByTestId('runs-workers');
+    await expect(workers.locator('h3')).toHaveText('Worker1');
+    const person = panel.getByTestId('runs-worker-alpha-worker');
+    await expect(person).toContainText('alpha-worker');
+    expect((await person.boundingBox())!.y).toBeLessThan((await rows.first().boundingBox())!.y);
+    await expect(line).not.toHaveAttribute('aria-current');
+    await person.getByRole('button', { name: 'alpha-worker' }).click();
+    const workerConv = messenger.getByRole('region', { name: 'alpha-worker 대화' });
+    await expect(workerConv).toBeVisible();
+    await expect(workerConv.getByTestId('runs-open')).toHaveText('맡긴 일 · 1 실행 중');
+    await expect(panel).toBeVisible();
+    await expect(rows).toHaveCount(6);
+    await expect(person.getByRole('button', { name: 'alpha-worker' })).toHaveAttribute('aria-current', 'true');
+    await expect(line).toHaveAttribute('aria-current', 'true');
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(T248, 'desktop-worker-open.png') });
+    await line.click(); // back on alpha: the same panel
+    await expect(messenger.getByRole('region', { name: 'alpha 대화' }).getByTestId('runs-open')).toHaveAttribute('aria-expanded', 'true');
+    await expect(rows).toHaveCount(6);
+    await expect(line).not.toHaveAttribute('aria-current');
+
+    // The find field names the Worker: its row stands under alpha again (the list's, not the panel's).
+    await messenger.getByRole('searchbox', { name: '대화 목록에서 찾기' }).fill('alpha-wor');
+    const listed = messenger.getByRole('list', { name: '연락처' });
+    await expect(listed.getByRole('button', { name: 'alpha-worker' })).toBeVisible();
+    await messenger.getByRole('searchbox', { name: '대화 목록에서 찾기' }).fill('');
+    await expect(listed.getByRole('button', { name: 'alpha-worker' })).toHaveCount(0);
 
     await rows.first().click();
     const pane = panel.getByTestId('run-conversation');
@@ -351,6 +387,22 @@ test.describe('desktop', () => {
     const [paneBox, coverBox] = [(await first.getByRole('region', { name: 'alpha 대화' }).boundingBox())!, (await first.getByTestId('lead-runs-panel').boundingBox())!];
     expect(Math.abs(coverBox.x - paneBox.x)).toBeLessThanOrEqual(1);
     expect(coverBox.width).toBeGreaterThanOrEqual(paneBox.width - 1);
+
+    // T-248: alpha-worker in the other pane: one panel in the page, alpha's, and the Worker's conversation is not covered.
+    const find = messenger.getByRole('searchbox', { name: '대화 목록에서 찾기' });
+    await find.fill('alpha-wor');
+    await messenger.getByTestId('split-pane-1').click(); // the focus goes to the empty pane
+    await messenger.getByRole('list', { name: '연락처' }).getByRole('button', { name: 'alpha-worker' }).click();
+    const second = messenger.getByTestId('split-pane-1');
+    await expect(second.getByRole('region', { name: 'alpha-worker 대화' })).toBeVisible();
+    await expect(second.getByRole('textbox', { name: '보낼 글' })).toBeVisible();
+    await expect(second.getByTestId('runs-open')).toBeVisible(); // its head's button still opens the same panel
+    await expect(page.getByTestId('lead-runs-panel')).toHaveCount(1);
+    await expect(first.getByTestId('lead-runs-panel')).toBeVisible();
+    await expect(second.getByTestId('lead-runs-panel')).toHaveCount(0);
+    await find.fill('');
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(T248, 'desktop-split.png') });
     await messenger.getByTestId('split-layout-1').click();
 
     await more.click();
@@ -367,6 +419,8 @@ test.describe('desktop', () => {
     await expect(rowOf(again, RUNNING.desc)).toBeVisible({ timeout: 15_000 });
     await page.mouse.move(720, 10);
     await page.screenshot({ path: path.join(ARTIFACTS, 'panel-pixel.png') });
+    await expect(panelOf(again).getByTestId('runs-worker-alpha-worker')).toBeVisible();
+    await page.screenshot({ path: path.join(T248, 'desktop-pixel.png') });
   });
 
   test('the owner writes to a sub-agent through its Lead and sees it passed on @area:messenger', async ({ page, standalone }) => {
@@ -491,10 +545,12 @@ test.describe('phone', () => {
   test("on a phone a Lead's sub-agents come up in a sheet over its conversation @area:mobile", async ({ page, standalone }) => {
     test.slow();
     expect(standalone.port).not.toBe(18240);
+    const made = await standalone.agty(['worker', 'add', 'alpha', 'alpha-worker']);
+    expect(made.code, made.stderr).toBe(0);
     await handOver(page, standalone);
     const messenger = await openMessenger(page);
     await messenger.getByRole('button', { name: '‹ 목록' }).tap();
-    await expect(lineOf(messenger)).toHaveText('맡긴 일 · 1 실행 중', { timeout: 20_000 });
+    await expect(lineOf(messenger)).toHaveText('맡긴 일 · 1 실행 중 · Worker 1명', { timeout: 20_000 });
     await lineOf(messenger).tap();
     const panel = panelOf(messenger);
     const rows = panel.getByTestId('run-row');
@@ -503,6 +559,7 @@ test.describe('phone', () => {
     await expect(messenger.getByRole('region', { name: 'alpha 대화' }).getByTestId('runs-open')).toBeVisible();
     await expect(page.getByTestId('update-notice')).toHaveCount(0, { timeout: 40_000 }); // it lies over the tabs, and leaves by itself
     await page.screenshot({ path: path.join(ARTIFACTS, 'panel-list-phone.png') });
+    await page.screenshot({ path: path.join(T248, 'phone-sheet.png') });
 
     await rows.first().tap();
     const pane = panel.getByTestId('run-conversation');
@@ -527,5 +584,11 @@ test.describe('phone', () => {
     await expectCodex(pane, (l) => l.tap());
     await panel.getByRole('button', { name: '맡긴 일 닫기' }).tap();
     await expect(panel).toHaveCount(0);
+
+    // T-248: a Worker's row in the sheet opens its conversation, and the sheet gives way to it.
+    await messenger.getByRole('region', { name: 'alpha 대화' }).getByTestId('runs-open').tap();
+    await panel.getByTestId('runs-worker-alpha-worker').getByRole('button', { name: 'alpha-worker' }).tap();
+    await expect(panel).toHaveCount(0);
+    await expect(messenger.getByRole('region', { name: 'alpha-worker 대화' }).getByTestId('runs-open')).toBeVisible();
   });
 });

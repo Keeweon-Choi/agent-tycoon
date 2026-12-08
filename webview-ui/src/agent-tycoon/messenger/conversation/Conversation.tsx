@@ -58,6 +58,7 @@ import {
   startsEarlierSession,
   useMessenger,
 } from '../messengerStore.js';
+import { panelOwner, panesShown } from '../panes.js';
 import {
   dayLabel,
   type MessengerProps,
@@ -240,9 +241,15 @@ export function Conversation({
   // T-0111: one line to start with, growing with the text up to 8 lines (a third of the
   // screen on a phone), then scrolling inside; empty after sending, it shrinks back.
   const phone = useIsMobile();
-  // T-240: a Lead's own conversation (not a Worker's, not inside a 개발실 pane) has the 맡긴 일 button and panel.
-  const lead = !pane && !!contact && !contact.project;
-  const runsOpen = lead && m.runPanel[name] !== undefined;
+  // T-240: a Lead's own conversation (not inside a 개발실 pane) has the 맡긴 일 button and panel. T-248: so has a
+  // Worker's whose Lead has a conversation here, for its Lead's name (the panel stays open from one to the next).
+  const lead =
+    !pane && contact ? (contact.project ? (m.contacts.some((c) => !c.project && c.name === contact.project) ? contact.project : null) : contact.name) : null;
+  // Split view (MSG-SPLIT): the project's panel is drawn by one of its conversations on screen, not by each.
+  const shownKeys = panesShown(m.split, m.splitWide) > 1 ? m.split.panes.slice(0, m.split.layout) : [name];
+  const activeName = m.contacts.find((c) => c.agentId === m.active)?.name ?? null;
+  const drawn = lead !== null && panelOwner(lead, shownKeys.filter((k): k is string => k !== null), activeName, m.contacts) === name;
+  const runsOpen = drawn && m.runPanel[lead] !== undefined;
   const [composerFocused, setComposerFocused] = useState(false);
   // A press inside the footer (chip, 첨부, 보내기, padding) blurs the box, but the box must
   // not shrink under the pointer: the layout shifts and the click misses. Once pressed in,
@@ -606,7 +613,7 @@ export function Conversation({
             className="msg-head-tools ml-auto shrink-0 flex items-center gap-10"
             data-touch-compact={phone || undefined}
           >
-            {lead && !phone && <LeadRunsButton lead={name} />}
+            {lead !== null && !phone && <LeadRunsButton lead={lead} />}
             {/* GAME-UI-1 G1 (01): 타자 효과 켬 / 끔 (this browser; a phone keeps its header for the name). */}
             {!phone && (
               <button
@@ -680,7 +687,7 @@ export function Conversation({
             {onClose && <PaneClose onClose={onClose} />}
           </span>
           {/* A phone's first row has no room left: the button stands right of the state line. */}
-          {lead && phone && <LeadRunsButton lead={name} />}
+          {lead !== null && phone && <LeadRunsButton lead={lead} />}
         </header>
         )}
         {searchOpen && (
@@ -1364,7 +1371,7 @@ export function Conversation({
         {sideShown && sideAvailable && (
           <SideQuestion agentId={agentId} name={shown} phone={phone} working={typing} canForward={canSend && !store.officeReadOnly} />
         )}
-        {phone && lead && <LeadRunsPanel lead={name} phone />}
+        {phone && drawn && <LeadRunsPanel lead={lead} phone />}
         </div>
         <Modal isOpen={askDelete} onClose={() => setAskDelete(false)} title={shown} zIndex={62}>
           <div className="px-10 pb-8" role="alertdialog" aria-label={t('projectData.deleteConversationQuestion')}>
@@ -1400,7 +1407,7 @@ export function Conversation({
           />
         )}
       </section>
-      {!phone && lead && <LeadRunsPanel lead={name} phone={false} />}
+      {!phone && drawn && <LeadRunsPanel lead={lead} phone={false} />}
       </div>
     </AttachmentGallery>
   );

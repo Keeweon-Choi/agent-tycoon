@@ -1087,6 +1087,21 @@
 .runs-line:hover {
   color: var(--color-text);
 }
+/* T-248: one of the Lead's Workers is open: the closed line is where the owner is, as a chosen row is. */
+.runs-line[aria-current] {
+  border-radius: var(--ui-r-card);
+  background: var(--msg-row-on);
+  color: var(--color-devroom-mine-text);
+}
+.runs-line[aria-current] .msg-count {
+  background: var(--color-devroom-title);
+  border-color: var(--color-devroom-title);
+  color: var(--msg-row-on);
+}
+/* The Workers in the panel are the list's own rows: the panel's padding is their margin. */
+.runs-people .msg-row {
+  margin: 0 0 2px;
+}
 .runs-group {
   color: var(--color-text-muted);
   list-style: none;

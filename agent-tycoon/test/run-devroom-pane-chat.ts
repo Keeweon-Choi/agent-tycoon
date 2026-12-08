@@ -204,10 +204,9 @@ async function main() {
     const messenger = side.getByRole('region', { name: '메신저', exact: true });
     const contacts = messenger.getByRole('list', { name: '연락처' });
     await contacts.getByRole('button', { name: /^shop-web/ }).first().waitFor({ timeout: 20_000 });
-    // F-7: a project's Workers sit collapsed under it.
-    const group = messenger.getByTestId('workers-shop-web');
-    if (await group.count()) if (!(await group.evaluate((el) => (el as HTMLDetailsElement).open))) await group.locator('summary').click();
-    await contacts.getByRole('button', { name: /^web-worker/ }).first().click();
+    // T-248: a project's Workers are in the panel its 맡긴 일 line opens.
+    await messenger.getByTestId('runs-shop-web').click();
+    await messenger.getByTestId('runs-worker-web-worker').getByRole('button', { name: /^web-worker/ }).click();
     const msgCard = messenger.getByRole('region', { name: 'web-worker 대화' }).getByTestId('permission-card');
     await msgCard.waitFor({ timeout: 20_000 });
     check(true, 'the messenger shows the same card');

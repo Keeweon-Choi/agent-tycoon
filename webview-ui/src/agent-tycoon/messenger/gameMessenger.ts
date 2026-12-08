@@ -9,6 +9,7 @@
  */
 import { useSyncExternalStore } from 'react';
 
+import { askedParts } from '../../../../core/src/agent-tycoon/questionTag.js';
 import type { ChatItem } from '../../../../core/src/messages.js';
 import { MSG_QUESTION_SENTENCES, MSG_TYPE_MAX_MS, MSG_TYPE_SENTENCE_MS, MSG_TYPE_TICK_MS } from '../../constants.js';
 import { splitSentences } from './sentences.js';
@@ -58,12 +59,19 @@ export function skipsTyping(e: Pick<KeyboardEvent, 'key' | 'target' | 'ctrlKey' 
 /** The first `count` characters (code points, so an emoji is never split). */
 export const typedSlice = (text: string, count: number): string => Array.from(text).slice(0, count).join('');
 
-/** A question wait's request: the lead's last words, their last paragraph, its last MSG_QUESTION_SENTENCES sentences. */
+/** Cut a request to its last MSG_QUESTION_SENTENCES sentences, keeping its end visible. */
+function cutQuestionText(text: string): string {
+  const sentences = splitSentences(text);
+  return sentences.length > MSG_QUESTION_SENTENCES ? `\u2026${sentences.slice(-MSG_QUESTION_SENTENCES).join('').trim()}` : text;
+}
+
+/** A question wait's request: tagged asking lines, or otherwise the lead's final paragraph, each cut at its end. */
 export function questionText(items: readonly Pick<ChatItem, 'kind' | 'text'>[] | undefined): string {
   const last = [...(items ?? [])].reverse().find((i) => i.kind === 'assistant')?.text.trim() ?? '';
+  const parts = askedParts(last).map(cutQuestionText);
+  if (parts.length) return parts.length === 1 ? parts[0] : parts.map((part) => `- ${part}`).join('\n');
   const para = last.split(/\n\s*\n/).at(-1)?.trim() ?? '';
-  const sentences = splitSentences(para);
-  return sentences.length > MSG_QUESTION_SENTENCES ? `\u2026${sentences.slice(-MSG_QUESTION_SENTENCES).join('').trim()}` : para;
+  return cutQuestionText(para);
 }
 
 /** A folded quest: what was asked, the answer and when (the stamp's words come from `allow`). */
