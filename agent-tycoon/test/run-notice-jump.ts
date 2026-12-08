@@ -134,12 +134,10 @@ async function main() {
       say('alpha', 'user', `<task-notification>\n<summary>${task}</summary>\n<status>completed</status>\n</task-notification>`);
       await wait(1_200);
       say('alpha', 'assistant', reply);
-      const bell = page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]');
-      await bell.waitFor({ timeout: 20_000 });
-      await tap(bell);
-      const items = page.getByTestId('notice-item').filter({ hasText: 'alpha' });
+      // T-242: the toast is the notice (the 알림 window lists who waits, not notices).
+      const items = page.getByTestId('notice-toast').filter({ hasText: 'alpha' });
       for (const end = Date.now() + 20_000; !(await items.filter({ hasText: 'THE-REPLY' }).count()); await wait(300))
-        if (Date.now() > end) throw new Error(`${label}: no reply notice in the bell`);
+        if (Date.now() > end) throw new Error(`${label}: no reply toast`);
       await page.screenshot({ path: path.join(OUT, `${label}-1-bell.png`) });
       await tap(items.filter({ hasText: 'THE-REPLY' }).first());
       await conv('alpha').getByText(reply).waitFor({ timeout: 15_000 });

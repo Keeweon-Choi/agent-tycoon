@@ -135,13 +135,13 @@ function measureHeads(): { problems: string[]; count: number } {
   return { problems, count: heads.length };
 }
 
-/** In the page: the 열기 / 읽음 buttons of the 알림 cards, whole and uncovered. */
+/** In the page: the 알림 window's buttons (허용, 거부, 보내기, 답하기, the gear, the bottom line; T-242), whole and uncovered. */
 function measureNotices(): { problems: string[]; count: number } {
   const problems: string[] = [];
   const TOL = 1;
   let count = 0;
-  for (const b of document.querySelectorAll('.nc-card .nc-act button')) {
-    if (getComputedStyle(b).visibility === 'hidden') continue; // held back by the card cut at the list's edge
+  for (const b of document.querySelectorAll('[data-testid="notice-panel"] button')) {
+    if (getComputedStyle(b).visibility === 'hidden') continue;
     const r = b.getBoundingClientRect();
     const label = (b.textContent ?? '').replace(/north_east|check/g, '').trim();
     let visible = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
@@ -431,13 +431,13 @@ async function main() {
         await crop('band-mine', scroll);
       }
       if (!touch) {
-        // the notifications' panel open too (it holds the cards with 열기 / 읽음)
+        // the 알림 window open too (who waits, with their buttons)
         const toggle = page.getByTestId('cc-seg-notices');
         if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
         await wait(300);
         const notices = await page.evaluate(measureNotices);
         problems.push(...notices.problems);
-        facts += ` · ${notices.count} 열기/읽음 buttons drawn`;
+        facts += ` · ${notices.count} 알림 window buttons drawn`;
       }
       await page.screenshot({ path: tag('scene') });
       console.log(`${scene.name}: ${problems.length} problems; ${facts}`);

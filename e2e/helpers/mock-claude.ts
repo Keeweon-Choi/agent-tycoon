@@ -24,6 +24,8 @@ export interface ClaudeMockEmitHookAction {
   kind: 'emitHook';
   atMs: number;
   payload: Record<string, unknown>;
+  /** T-242: a PermissionRequest that does not hold the turn (asked alongside the next one). */
+  noWait?: true;
 }
 
 export interface ClaudeMockWriteJsonAction {
@@ -89,11 +91,12 @@ class TimedScenarioStepBuilder {
     return this.scenario;
   }
 
-  emitHook(payload: Record<string, unknown>): ClaudeMockScenarioBuilder {
+  emitHook(payload: Record<string, unknown>, opts: { noWait?: true } = {}): ClaudeMockScenarioBuilder {
     this.scenario.pushAction({
       kind: 'emitHook',
       atMs: this.atMs,
       payload,
+      ...opts,
     });
     return this.scenario;
   }

@@ -12,7 +12,7 @@
 import * as fs from 'fs';
 
 import { plainText } from '../../../core/src/agent-tycoon/plainText.js';
-import { stripQuestionTags } from '../../../core/src/agent-tycoon/questionTag.js';
+import { cutAsked, stripQuestionTags, whatItAsks } from '../../../core/src/agent-tycoon/questionTag.js';
 import { koText, refused } from '../../../core/src/agent-tycoon/serverText.js';
 import type {
   ChatItem,
@@ -28,6 +28,7 @@ import { chatFiles, chatHistory, chatSearch, type HistoryCursor } from './transc
 import {
   CHAT_TAIL_BYTES,
   type LineOptions,
+  QUESTION_TOOL,
   type RoomRef,
   type RoomReply,
   RoomTurnFilter,
@@ -37,6 +38,8 @@ import {
 export const MAX_OPEN_PER_CLIENT = 4;
 export const MAX_TAILS = 12;
 const PREVIEW_MAX = 80;
+/** T-242: a question's words in the notice window (about four lines of its bubble). */
+export const QUESTION_WORDS_MAX = 240;
 const REPLIES_MAX = 50;
 /** T-185: the boss's message times a contact carries (the 타임라인's 사장님 row). */
 const OWNER_AT_MAX = 50;
@@ -66,6 +69,8 @@ export interface Lead {
   permission?: MessengerContact['permission'];
   /** T-229: its recorded session's transcript is not on disk (MessengerContact.historyGone). */
   historyGone?: boolean;
+  /** T-242: it waits on the owner's answer: a turn that ended asking, or the question tool open. */
+  question?: 'text' | 'tool';
 }
 
 const VIDEO_LINE = /^\[첨부\] [^\n]+ \(video\/[^(),]+, \d+ KB\)$/gm;
@@ -73,6 +78,26 @@ const VIDEO_LINE = /^\[첨부\] [^\n]+ \(video\/[^(),]+, \d+ KB\)$/gm;
 /** A message's text for a list or a notice: each video's `[첨부]` line reads "[동영상]", not its path. */
 export function listedText(text: string): string {
   return stripQuestionTags(text).replace(VIDEO_LINE, koText('attachment_video_label'));
+}
+
+/** T-242: what a text that ends asking asks (core whatItAsks, the card's answer too), one plain line per
+ *  line (question tags stripped), about QUESTION_WORDS_MAX characters: the asking line kept (its front
+ *  cut when it alone is longer), the lines after it cut at the tail. */
+export function questionWords(text: string): string {
+  const asked = whatItAsks(text).split('\n').map(plainText).filter(Boolean).join('\n');
+  const chars = (s: string) => Array.from(s).length;
+  return cutAsked(asked, QUESTION_WORDS_MAX, chars, (line, max) => `…${Array.from(line).slice(1 - max).join('').trimStart()}`);
+}
+
+/** T-242: the question lead `kind` waits on, from its newest items: the asking text (or the question
+ *  tool's call) and that record's time. */
+function questionOf(items: ChatItem[], kind: 'text' | 'tool'): MessengerContact['question'] {
+  const asked = [...items]
+    .reverse()
+    .find((i) => (kind === 'tool' ? i.kind === 'tool' && i.toolName === QUESTION_TOOL : i.kind === 'assistant'));
+  if (!asked) return undefined;
+  const text = kind === 'tool' ? plainText(asked.desc ?? '') : questionWords(asked.text);
+  return { text, at: asked.at, ...(kind === 'tool' && { tool: true }) };
 }
 
 /** A contact's summary of its conversation so far. */
@@ -123,6 +148,8 @@ export function contactOf(
     if (last.fromName) c.lastFromName = last.fromName;
   }
   if (!items) return c;
+  const question = lead.question && questionOf(items, lead.question);
+  if (question) c.question = question;
   c.replies = items
     .filter((i) => i.kind === 'assistant')
     .slice(-REPLIES_MAX)

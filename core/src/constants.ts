@@ -44,6 +44,8 @@ export const TRANSPORT_STATE_DISCONNECTED = 'disconnected';
 export const NOTICE_COOLDOWN_MS = 5 * 60_000;
 /** The longest task title or activity line a turn-end notice names (characters). */
 export const NOTICE_WHAT_MAX = 40;
+/** T-242: the tagged parts a question's words are read from (askedParts): more never fit a card or the window. */
+export const ASKED_PARTS_MAX = 12;
 /** Web Push: a repeated question or permission ask is never held back for 5 minutes (it replaces the one shown, same tag). */
 export const PUSH_ATTENTION_COOLDOWN_MS = 60_000;
 /** U-49: a device counts as looking only through a page that reported "showing" this recently (the page repeats it

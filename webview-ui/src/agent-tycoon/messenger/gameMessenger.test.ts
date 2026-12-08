@@ -141,6 +141,11 @@ describe('questionText', () => {
     expect(questionText([{ kind: 'assistant', text }])).toBe('Last paragraph stays.');
   });
 
+  it('shows the question line and the list under it, never only the list (T-242)', () => {
+    const text = 'I made two.\n\nWhich one?\n\n- red\n- blue';
+    expect(questionText([{ kind: 'assistant', text }])).toBe('Which one?\n\n- red\n- blue');
+  });
+
   it('keeps the question and tag when it trims a long tagged line', () => {
     const text = 'First detail. Second detail. Third detail. Fourth detail. Should I keep the blue mockup? ⟨q:blue-mockup⟩';
     expect(questionText([{ kind: 'assistant', text }])).toBe('…Fourth detail. Should I keep the blue mockup? ⟨q:blue-mockup⟩');

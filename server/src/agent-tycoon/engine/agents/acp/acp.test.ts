@@ -69,7 +69,7 @@ const got = (method: string) => log().filter((l) => l.got?.method === method);
 
 function make(
   scenario: Record<string, unknown>,
-  ask: (name: string, ask: AcpAsk, signal: AbortSignal) => Promise<string | false | null> = () => Promise.resolve(null),
+  ask: (name: string, ask: AcpAsk, signal: AbortSignal) => Promise<string | null> = () => Promise.resolve(null),
   preset = PRESET,
   extra: Partial<AcpAgentOptions> = {},
 ) {
@@ -320,17 +320,6 @@ describe('a permission request', () => {
     expect(signal!.aborted).toBe(true);
     expect(log().filter((l) => l.answer)).toHaveLength(0);
     expect(lines.some((l) => l.includes('ended'))).toBe(true);
-  });
-
-  it('a request whose card a newer one took is answered cancelled at once: the turn goes on', async () => {
-    const two = { turns: [[asking.turns[0]![0]!, asking.turns[0]![0]!, { say: 'done' }]] };
-    let n = 0;
-    const { a } = make(two, () => Promise.resolve(++n === 1 ? false : OPTIONS[0]!.optionId));
-    await a.start(project(), { token: () => null });
-    await a.deliver(project(), 'clean up');
-    await until('the turn ends', () => live(a).status === 'idle');
-    const answers = log().filter((l) => l.answer);
-    expect(answers.map((l) => l.answer.result.outcome.outcome)).toEqual(['cancelled', 'selected']);
   });
 
   it(`at most ACP_ASKS_MAX requests stay open per session; one more is cancelled at once`, async () => {

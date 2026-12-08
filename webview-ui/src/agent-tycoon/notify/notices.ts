@@ -47,6 +47,7 @@ import { canPreviewHere } from '../devroom/previewHost.js';
 import { employeeName } from '../employees.js';
 import { engineGetSnapshot } from '../engineStore.js';
 import { lastWorkOf } from '../ez/visuals.js';
+import { hudGetSnapshot, noticesExpanded } from '../hud/hudStore.js';
 import { type CharacterKind, characterKind, characterName } from '../kinds.js';
 import {
   type LeadReply,
@@ -116,14 +117,11 @@ export function waitingNoticeCause(msg: { awaitingInput?: boolean; question?: bo
 
 const SETTINGS_KEY = 'agty.notice-settings';
 const LIST_KEY = 'agty.notices';
-const CLEARED_AT_KEY = 'agty.notices-cleared-at';
 /** Per host: the end time of the newest feed event already turned into (or judged not) a notice. */
 const FEED_SEEN_KEY = 'agty.notice-feed-seen';
 
 export interface NoticeSnapshot {
   items: Notice[];
-  /** Feed events at or before this time are hidden for this browser. */
-  clearedAt: number | null;
   toast: Notice | null;
   settings: NoticeSettings;
   /** Web Push for this device, as the daemon last said (part B). */
@@ -158,14 +156,9 @@ const loadItems = (): Notice[] => {
   const items = load<unknown>(LIST_KEY, []);
   return Array.isArray(items) ? (items as Notice[]).slice(0, NOTICE_LIST_MAX) : [];
 };
-const loadClearedAt = (): number | null => {
-  const clearedAt = load<unknown>(CLEARED_AT_KEY, null);
-  return typeof clearedAt === 'number' && Number.isFinite(clearedAt) ? clearedAt : null;
-};
 
 let snapshot: NoticeSnapshot = {
   items: loadItems(),
-  clearedAt: loadClearedAt(),
   toast: null,
   settings: loadSettings(),
   push: null,
@@ -188,6 +181,10 @@ const feedSeen = new Map<string, number>(
     Number.isFinite(v),
   ),
 );
+/** T-242: the events that arrived in the mark's own second (the feed's times are whole seconds, so two
+ *  jobs ending in one second share one): another event of that second is news too. In memory only: after
+ *  a reload that second is history, as before. */
+const feedSeenNow = new Map<string, { at: number; keys: Set<string> }>();
 /** The host whose feed is arriving; null before any hostInfo (every event is then news). */
 let feedHost: string | null = null;
 
@@ -200,7 +197,6 @@ const subscribe = (l: () => void) => {
 function set(next: Partial<NoticeSnapshot>): void {
   snapshot = { ...snapshot, ...next };
   if (next.items) save(LIST_KEY, snapshot.items);
-  if (next.clearedAt !== undefined) save(CLEARED_AT_KEY, next.clearedAt);
   listeners.forEach((l) => l());
 }
 
@@ -217,18 +213,17 @@ export function syncNoticesFromStorage(): void {
   setSoundVolume(settings.volume);
   for (const [host, at] of Object.entries(load<Record<string, number>>(FEED_SEEN_KEY, {})))
     if (Number.isFinite(at)) feedSeen.set(host, Math.max(at, feedSeen.get(host) ?? 0));
-  snapshot = { ...snapshot, settings, items: loadItems(), clearedAt: loadClearedAt() };
+  snapshot = { ...snapshot, settings, items: loadItems() };
   listeners.forEach((l) => l());
 }
 if (typeof window !== 'undefined')
   window.addEventListener('storage', (e) => {
-    if (e.key === null || [SETTINGS_KEY, LIST_KEY, CLEARED_AT_KEY, FEED_SEEN_KEY].includes(e.key))
+    if (e.key === null || [SETTINGS_KEY, LIST_KEY, FEED_SEEN_KEY].includes(e.key))
       syncNoticesFromStorage();
   });
 
 export const noticeSnapshot = () => snapshot;
 export const useNotices = () => useSyncExternalStore(subscribe, noticeSnapshot);
-export const unreadCount = (items: Notice[]) => items.filter((n) => !n.read).length;
 
 /** The app's office, for names, kinds and what is selected. */
 export function bindNoticeOffice(getOfficeState: (() => OfficeState) | null): void {
@@ -265,17 +260,6 @@ export function markReadFor(t: NoticeTarget): void {
   };
   if (snapshot.items.some((n) => !n.read && same(n)))
     set({ items: snapshot.items.map((n) => (!n.read && same(n) ? { ...n, read: true } : n)) });
-}
-
-/** 모두 읽음. */
-export function markAllRead(): void {
-  if (snapshot.items.some((n) => !n.read))
-    set({ items: snapshot.items.map((n) => (n.read ? n : { ...n, read: true })) });
-}
-
-/** Hide all notices and feed events seen by this browser so far. */
-export function clearAll(now = Date.now()): void {
-  set({ items: [], clearedAt: now });
 }
 
 /** pushState from the daemon. */
@@ -355,28 +339,16 @@ function targetOf(cause: NoticeCause, agentId: number | null, itemId?: string): 
   return noticeTarget({ cause, agentId, lead, background: !!orch?.bg?.id, itemId });
 }
 
-/**
- * FIX-PERM-RESTART (owner 11-06 20:07): a 허락을 기다려요 of an engine lead whose wait is over (its
- * contact carries no permission card now: answered, or gone with a restart). Its conversation would
- * show nothing to answer, so the notice says so and offers the terminal. Other leads: unknown (false).
- */
-export function permissionOver(
-  n: Notice,
-  orchestrators: ReadonlyArray<{ name: string; provider?: string }>,
-  contacts: ReadonlyArray<{ name: string; permission?: unknown }>,
-): boolean {
-  if (n.cause !== 'permission' || n.target?.open !== 'chat') return false;
-  const lead = n.target.lead;
-  const contact = contacts.find((c) => c.name === lead);
-  return orchestrators.some((o) => o.name === lead && o.provider === 'engine') && !!contact && !contact.permission;
-}
-
 /** Where a notice goes: its own target, else (older lists) its character. */
 export const noticeGoesTo = (n: Notice): NoticeTarget =>
   n.target ?? (n.agentId === null ? { open: 'office' } : { open: 'agent', agentId: n.agentId });
 
 /** A push's url (`?open=…`, `?agent=`) as a target: what the page was opened for. */
 export const targetFromUrl = (search: string): NoticeTarget | null => parseNoticeUrl(search);
+
+/** A finished job's or run's ref, from its notice's target (the targets that carry one). */
+const jobRef = (target: NoticeTarget | undefined): string | null =>
+  target && target.open !== 'chat' && 'id' in target ? target.id : null;
 
 function deliver(
   cause: NoticeCause,
@@ -408,10 +380,16 @@ function deliver(
     last,
     looking,
   );
-  if (verdict === 'off' || verdict === 'cooldown') return;
+  // T-242: every job end is recorded (the 알림 window's bottom line counts them); the cooldown
+  // only keeps a second one of the same agent from alerting (no toast, sound or pulse).
+  const unsounded = verdict === 'cooldown' && cause === 'job';
+  if (verdict === 'off' || (verdict === 'cooldown' && !unsounded)) return;
   // The other tab of this browser made this notice a moment ago (the lists are shared through
   // storage, the cooldowns are not): one event, one line. ponytail: not for a room's, whose posts
   // are told apart by a key the list does not keep (a twin there stays).
+  // T-242: a job end's ref tells two ends apart (the same command run twice has the same words); words
+  // only when it has none.
+  const ref = jobRef(target);
   if (
     !foldKey &&
     snapshot.items.some(
@@ -419,6 +397,7 @@ function deliver(
         n.cause === cause &&
         n.agentId === agentId &&
         n.name === name &&
+        (cause !== 'job' || (ref ? jobRef(n.target) === ref : n.text === text)) && // two ends are two
         Math.abs(now - n.at) < NOTICE_TWIN_MS,
     )
   )
@@ -444,13 +423,14 @@ function deliver(
     return;
   }
   const items = [notice, ...snapshot.items].slice(0, NOTICE_LIST_MAX);
-  if (verdict === 'quiet') {
+  if (verdict === 'quiet' || unsounded) {
     set({ items });
     return;
   }
   if (agentId !== null) pulses.set(agentId, now);
   if (snapshot.settings.sound) void SOUND[KIND_OF[cause]]();
-  set({ items, toast: notice });
+  // T-242: no toast over the 알림 window (it shows who waits already); the sound and the list stay.
+  set({ items, toast: noticesExpanded(hudGetSnapshot()) ? snapshot.toast : notice });
 }
 
 /** ROOM-NOTICE: when a member's text reply to a post got its notice (its later turn end adds none). */
@@ -556,7 +536,11 @@ export function agtyNoticeEvent(ev: OfficeEvent, now = Date.now()): void {
   const at = Math.min(now, Date.parse(ev.ts) || now);
   const seen = feedHost === null ? undefined : feedSeen.get(feedHost);
   if (feedHost !== null && seen !== undefined) {
-    if (at <= seen) return;
+    const key = `${ev.kind}|${ev.ts}|${ev.summary}|${ev.ref ?? ''}`;
+    const same = feedSeenNow.get(feedHost);
+    if (at < seen || (at === seen && (same?.at !== at || same.keys.has(key)))) return;
+    if (same?.at === at) same.keys.add(key);
+    else feedSeenNow.set(feedHost, { at, keys: new Set([key]) });
     feedSeen.set(feedHost, at);
     save(FEED_SEEN_KEY, Object.fromEntries(feedSeen));
   }
@@ -633,7 +617,7 @@ onConversationRead((c) => {
 
 /** Test helper. */
 export function noticesResetForTests(): void {
-  snapshot = { items: [], clearedAt: null, toast: null, settings: DEFAULT_SETTINGS, push: null };
+  snapshot = { items: [], toast: null, settings: DEFAULT_SETTINGS, push: null };
   last.clear();
   pulses.clear();
   replies.clear();
@@ -641,5 +625,6 @@ export function noticesResetForTests(): void {
   roomReplied.clear();
   office = null;
   feedSeen.clear();
+  feedSeenNow.clear();
   feedHost = null;
 }

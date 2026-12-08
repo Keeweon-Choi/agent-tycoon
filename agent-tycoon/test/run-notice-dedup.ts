@@ -213,25 +213,17 @@ async function main() {
       await until(`${label}: the job toast`, async () => (await toasts()).includes('job'));
       check((await toasts()).length === 2, `${label}: the job made one more toast, at its end`);
 
-      // 3. The bell list.
-      const bell = page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]');
-      await tap(bell);
-      const items = page.getByTestId('notice-item');
-      await until(`${label}: the rows`, async () => (await items.count()) >= 2);
-      await wait(500);
-      const rows = await items.allInnerTexts();
+      // 3. The stored notices (T-242: the 알림 window lists who waits; the store keeps the notices).
+      type Kept = { cause: string; text: string };
+      const rows = await page.evaluate(() => JSON.parse(localStorage.getItem('agty.notices') ?? '[]') as Kept[]);
       console.log(`${label} rows: ${JSON.stringify(rows)}`);
-      await shot('2-bell');
       check(
-        rows.filter((r) => r.includes('DEDUP-REPLY')).length === 1,
-        `${label}: one row for the reply turn`,
+        rows.filter((r) => r.cause === 'reply' && r.text.includes('DEDUP-REPLY')).length === 1,
+        `${label}: one notice for the reply turn`,
       );
-      check(!rows.some((r) => r.includes('🔔')), `${label}: no 🔔 turn-end row beside it`);
-      check(!rows.some((r) => r.includes('시작했어요')), `${label}: no row for the job's start`);
-      check(
-        rows.filter((r) => r.includes('🏁')).length === 1,
-        `${label}: one row for the job's end`,
-      );
+      check(!rows.some((r) => r.cause === 'turnEnd'), `${label}: no turn-end notice beside it`);
+      check(!rows.some((r) => r.text.includes('시작했어요')), `${label}: no notice for the job's start`);
+      check(rows.filter((r) => r.cause === 'job').length === 1, `${label}: one notice for the job's end`);
       await ctx.close();
     };
     await run('desktop', { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }, (l) =>

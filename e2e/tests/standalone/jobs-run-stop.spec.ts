@@ -1,6 +1,6 @@
 /**
  * T-99 flow 9: a job an agent started from its folder shows on the 현황판, reads its log and
- * stops on the user's word. The jobs are started with the fixture's `agty()` in alpha's folder,
+ * stops on the user's word; the 알림 window's bottom line counts the ended jobs (T-242). The jobs are started with the fixture's `agty()` in alpha's folder,
  * as the agent's own shell would (lead decision 2: no `.run` verb in the mock).
  */
 import { openOfficeWindow } from '../../../server/src/agent-tycoon/testHome';
@@ -62,8 +62,16 @@ test('a job an agent started shows its progress and log, and stops when asked @a
   await expect(failed).toContainText(/실패 · /);
   await expect(failed).not.toContainText('종료 코드');
 
+  // T-242: nobody waits, and the 알림 window's bottom line counts both ended jobs, the failed one named
+  // (the stop came inside the notice cooldown: it alerts nothing, but it is counted).
   await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').first().click();
-  const notices = page.getByTestId('notice-list');
-  await expect(notices.getByText(`${DESC}이 멈췄어요`).first()).toBeVisible();
-  await expect(notices.getByText('echo 작업이 실패했어요').first()).toBeVisible();
+  await expect(page.getByTestId('notice-who-empty')).toHaveText('기다리는 사람이 없어요');
+  const ended = page.getByTestId('notice-who-ended');
+  await expect(ended).toContainText(/끝난 작업\s*2/);
+  await expect(ended).toContainText(/실패\s*1\s*echo 작업/);
+  // Pressing it opens the 현황판 and reads them: the line goes.
+  await ended.click();
+  await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').first().click();
+  await expect(page.getByTestId('notice-who-empty')).toBeVisible();
+  await expect(ended).toHaveCount(0);
 });

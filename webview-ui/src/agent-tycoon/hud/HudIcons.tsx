@@ -14,7 +14,7 @@ import { t } from '../../i18n/index.js';
 import { HeatGauge } from '../game/GameHud.js';
 import { GameOptions } from '../GameOptions.js';
 import { useUnreadTotal } from '../messenger/messengerStore.js';
-import { unreadCount, useNotices } from '../notify/notices.js';
+import { bellOf, useWhoWaits } from '../notify/whoWaits.js';
 import { panelAvailable, useAgtyStore } from '../officeStore.js';
 import { toastSlot } from '../toastSlot.js';
 import { measurePanels, setFixedPanels, setPanelSlot } from './fixedPanels.js';
@@ -87,11 +87,12 @@ function DockButton({
 }
 
 /** An icon's count (unread, waiting), in its top-right corner. */
-export function Badge({ count, testId }: { count: number; testId?: string }) {
+export function Badge({ count, testId, wait }: { count: number; testId?: string; /** T-242: people who wait (amber). */ wait?: boolean }) {
   if (count <= 0) return null;
   return (
     <span
       data-testid={testId}
+      data-tone={wait ? 'wait' : undefined}
       className="absolute -top-6 -right-6 min-w-16 px-2 ui-badge ui-notch text-2xs leading-[14px] text-center"
     >
       {count > 99 ? '99+' : count}
@@ -115,7 +116,8 @@ export function Dock({
   const store = useAgtyStore();
   const hud = useHud();
   const messages = useUnreadTotal();
-  const notices = unreadCount(useNotices().items);
+  const bell = bellOf(useWhoWaits());
+  const notices = bell.count;
   const maxed = anyMaximized(hud);
   // Over a maximized window the dock folds to its handle; the handle unfolds it until the window goes.
   const [peek, setPeek] = useState(false);
@@ -148,7 +150,8 @@ export function Dock({
             <button
               type="button"
               className="px-6 h-24 ui-badge text-2xs"
-              aria-label={t('hud.unreadNotices', { count: notices })}
+              data-tone="wait"
+              aria-label={bell.words}
               title={t('hud.notices')}
               data-testid="hud-dock-notices"
               onClick={() => pressIcon('notices')}

@@ -166,10 +166,10 @@ async function main() {
       const conv = messenger.getByRole('region', { name: 'alpha 대화' });
       const workbench = page.locator('[aria-label="현황판 화면"]');
 
-      // 1. A notice opens the messenger, and it stays (10-24: it closed at once).
+      // 1. A notice opens the messenger, and it stays (10-24: it closed at once). T-242: the toast is the notice
+      //    (the 알림 tab lists who waits).
       turnEnd();
-      await tap('notices');
-      const item = page.locator('[data-testid="notice-item"]:not([disabled])').first();
+      const item = page.getByTestId('notice-toast');
       await item.waitFor({ timeout: 15_000 });
       await shot('1-notices');
       await item.tap();
@@ -260,22 +260,15 @@ async function main() {
       await page.waitForTimeout(500);
       check((await state('messenger')) === 'front' && (await sameAsLeft(conv, top)), `desktop: the next press restores the same conversation, draft and scroll (${top})`);
 
-      // NOTICE-STACK (10-25): a notice opening the messenger leaves the notice window open, behind it.
+      // T-242 (was NOTICE-STACK): with the 알림 window in front, a turn end shows no toast over it.
       await win('messenger').getByRole('button', { name: '메신저 닫기' }).click(); // only the x closes
       await page.waitForTimeout(300);
       check((await state('messenger')) === 'closed', 'desktop: the x closes the messenger (gray)');
       turnEnd();
       check((await state('notices')) === 'front', 'desktop: with the messenger closed, the notices behind it are in front');
-      await page.waitForTimeout(400);
-      const item = win('notices').locator('[data-testid="notice-item"]:not([disabled])').first();
-      await item.waitFor({ timeout: 15_000 });
-      await item.click();
       await page.waitForTimeout(1500);
-      check(
-        (await state('messenger')) === 'front' && (await win('messenger').isVisible()) && (await state('notices')) === 'behind' && (await win('notices').isVisible()),
-        `desktop: a notice opens the messenger on top and the notice window stays open (messenger ${await state('messenger')}, notices ${await state('notices')})`,
-      );
-      await shot('3-notice-to-messenger');
+      check((await page.getByTestId('notice-toast').count()) === 0, 'desktop: no toast over the open 알림 window');
+      await shot('3-no-toast-over-notices');
       check((await page.evaluate(() => history.length)) === entries, 'desktop: no history entry pushed for windows (Back is not taken)');
       await ctx.close();
     }

@@ -76,10 +76,11 @@ test('a permission card is answered with 허용 and 거부, never with keys @are
 
   await expect(ring).toHaveAttribute('data-ring', 'permission', { timeout: 15_000 });
   await expect(page.getByTestId('party-waiting')).toHaveAttribute('data-count', '1');
+  // T-242: the 알림 window lists alpha as waiting for permission.
   await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').first().click();
   await expect(
     page
-      .getByTestId('notice-item')
+      .getByTestId('notice-who-open-row')
       .filter({ hasText: '허락을 기다려요' })
       .filter({ hasText: 'alpha' })
       .first(),

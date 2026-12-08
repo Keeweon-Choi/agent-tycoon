@@ -105,7 +105,7 @@ const LEFT: Record<string, string> = {
     'the onboarding step that installs Claude hooks (data adapter, G17)',
   'agent-tycoon/modelBadges.ts': 'parses a Claude model id (data adapter)',
   'agent-tycoon/characters/compose.ts': "an office orchestrator's hook provider (data adapter)",
-  'agent-tycoon/notify/newsList.ts': "the notice target open: 'codex' (G8, the run shape step)",
+  'agent-tycoon/notify/whoWaits.ts': "the notice target open: 'codex' of the notices window's bottom line (was newsList.ts; G8, the run shape step)",
   'agent-tycoon/staff.ts': "the temporary character kind 'codex' (G1, the run shape step)",
   'agent-tycoon/taskboard/taskBoardState.ts': 'the task board (another task; G9)',
   'agent-tycoon/taskboard/TaskBoard.tsx': 'the task board (another task; G9)',

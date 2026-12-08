@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { MessengerContact } from '../../../core/src/messages.js';
 import type { Lead } from './conversations.js';
-import { Conversations, listedText, MAX_OPEN_PER_CLIENT, MAX_TAILS } from './conversations.js';
+import { Conversations, listedText, MAX_OPEN_PER_CLIENT, MAX_TAILS, QUESTION_WORDS_MAX, questionWords } from './conversations.js';
 import { TurnLedger } from './engine/turnLedger.js';
 import { RosterStore } from './roster.js';
 
@@ -543,5 +543,80 @@ describe('C3: a turn answering a room post counts for the room, never for the DM
 describe('MSGQ: question tags stay out of list and notice lines', () => {
   it('a listed line has no tag', () => {
     expect(listedText('Merge now? \u27e8q:merge-order\u27e9')).toBe('Merge now? ');
+  });
+});
+
+describe('T-242: the question a lead waits on', () => {
+  const report = [
+    'I ran the tests and fixed **two** of them.',
+    '',
+    'The other two fail on time zones. Shall I fix them today, or look tomorrow? \u27e8q:tz-fix\u27e9',
+  ].join('\n');
+
+  it('its words are the end of the asking text: the last paragraph, plain, without its tag; a long one cut at the front', () => {
+    expect(questionWords(report)).toBe('The other two fail on time zones. Shall I fix them today, or look tomorrow?');
+    const long = questionWords(`${'word '.repeat(200)}ending?`);
+    expect(Array.from(long)).toHaveLength(QUESTION_WORDS_MAX);
+    expect(long.startsWith('\u2026')).toBe(true);
+    expect(long.endsWith('ending?')).toBe(true);
+  });
+
+  it('a question with a list under it keeps the question line first, one plain line per line; code after it is not the question', () => {
+    expect(questionWords('I made three.\n\nWhich **one**?\n- red\n- blue\n- green')).toBe('Which one?\n· red\n· blue\n· green'); // plainText draws a list mark as a dot
+    expect(questionWords('Shall I apply it?\n```\nx = 1\n```')).toMatch(/^Shall I apply it\?\n/);
+    const many = questionWords(`Which one?\n${Array.from({ length: 40 }, (_, i) => `- option ${i} with some words`).join('\n')}`);
+    expect(many.startsWith('Which one?\n')).toBe(true);
+    expect(many.endsWith('\n\u2026')).toBe(true);
+  });
+
+  it("a lead that asks carries the words and the asking record's time, the same for a daemon started again", () => {
+    const t = setup(1);
+    fs.appendFileSync(t.leads[0].transcript!, line('assistant', report, 3));
+    t.conv.poll();
+    expect(t.contacts()[0].question).toBeUndefined(); // the lead does not wait (yet)
+    t.leads[0].question = 'text';
+    t.conv.republish();
+    const at = Date.UTC(2026, 9, 22, 1, 0, 3);
+    expect(t.contacts()[0].question).toEqual({
+      text: 'The other two fail on time zones. Shall I fix them today, or look tomorrow?',
+      at,
+    });
+    // A restart: questions.json gives the question back (question.ts), the transcript its time.
+    let again: MessengerContact[] = [];
+    const conv = new Conversations(() => t.leads, (c) => (again = c), () => undefined);
+    conv.poll();
+    expect(again[0].question).toEqual(t.contacts()[0].question);
+    expect(t.contacts()[0].preview).toBe('I ran the tests and fixed two of them.'); // the list keeps its first line
+  });
+
+  it("a question asked with the question tool: the tool's own question, marked", () => {
+    const t = setup(1);
+    fs.appendFileSync(
+      t.leads[0].transcript!,
+      `${JSON.stringify({
+        type: 'assistant',
+        uuid: 'a0000009',
+        timestamp: new Date(Date.UTC(2026, 9, 22, 1, 0, 9)).toISOString(),
+        message: {
+          content: [
+            { type: 'text', text: 'Before I go on:' },
+            {
+              type: 'tool_use',
+              id: 'toolu_q',
+              name: 'AskUserQuestion',
+              input: { questions: [{ question: 'Which **colour** for the new button?', header: 'Colour', options: [] }] },
+            },
+          ],
+        },
+      })}\n`,
+    );
+    t.leads[0].question = 'tool';
+    t.conv.poll();
+    t.conv.republish();
+    expect(t.contacts()[0].question).toEqual({
+      text: 'Which colour for the new button?',
+      at: Date.UTC(2026, 9, 22, 1, 0, 9),
+      tool: true,
+    });
   });
 });

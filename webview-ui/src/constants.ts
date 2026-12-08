@@ -334,8 +334,16 @@ export const NOTICE_TWIN_MS = 5_000;
 export const NOTICE_PULSE_PERIOD_MS = 1_000;
 export const NOTICE_PULSE_COLOR = '#ffd84a';
 export const NOTICE_DEFAULT_VOLUME = 0.8;
-/** NOTICE-B: the sender's face in a 알림 row (inside a 2px frame, so the slot is 36). */
-export const NOTICE_FACE_PX = 32;
+/** T-242: a waiting person's face in the 알림 window (its frame makes the slot 40). */
+export const NOTICE_FACE_PX = 38;
+/** T-242: the 알림 window opens everyone who waits up to this many; past it, one at a time (a queue). */
+export const NOTICE_OPEN_ALL_MAX = 3;
+/** T-242: an answer's quiet line stays this long; the person's next request comes after it. */
+export const NOTICE_DONE_MS = 1_500;
+/** T-242: the answer buttons of a request just shown ignore presses this long (a second press never answers one unread). */
+export const NOTICE_ANSWER_GUARD_MS = 700;
+/** T-242: a question's bubble shows about four lines: its end within this many width units (a wide letter counts 2). */
+export const NOTICE_QUESTION_UNITS = 130;
 
 // ── The lobby board (agty T-0046) ─────────────────────────
 /** The board's furniture type (server/src/agent-tycoon/layout.ts BOARD_TYPE). */
@@ -1939,8 +1947,6 @@ export const USAGE_URGENT_LEFT_PCT = 10;
 export const AGENT_UPDATE_RESULT_MS = 60_000;
 /** AGENT-LATEST: the usage panel's ↻ asks the daemon for the newest CLI versions at most this often (the daemon throttles the same). */
 export const AGENT_LATEST_ASK_GAP_MS = 30_000;
-/** The open control center's latest news rows (모두 보기 opens the notification panel). */
-export const CC_NEWS_ROWS = 3;
 /** An agent logo's brand colour (Simple Icons 16.36.0's hex, agent-tycoon/icons/agentLogos.ts); black or white marks have none. */
 export const AGENT_LOGO_COLOR = { claude: '#D97757', gemini: '#8E75B2' } as const;
 /** An agent without a logo: its initial on a hue made from its id (0..359, controlCenter.css --mark-hue). */

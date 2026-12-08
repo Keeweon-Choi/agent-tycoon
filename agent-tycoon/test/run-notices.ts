@@ -4,7 +4,7 @@
  * engine project `veteran` and a Claude session `lead` whose transcript we
  * append to.
  * - a turn end of `lead`: the chime, a toast naming it, a pulse on the canvas,
- *   the bell's unread count; a tap on the toast has the camera follow it;
+ *   an unread notice in the store; a tap on the toast has the camera follow it;
  * - a job that ended (the engine's events.jsonl): its own notice;
  * - the settings: a kind switched off and the sound muted, kept over a reload;
  * - on the phone: the toast's tap leaves the 현황판 page for the office;
@@ -13,9 +13,9 @@
  *   away, gets lead's turn end encrypted (decrypted here: title, body, id,
  *   url only), its service worker shows it, the url opens the office at lead,
  *   a 410 removes the subscription; an iPhone browser gets the Home-Screen hint.
- * - T-0070: no 소식 tab; a feed event (a compaction) is a line of the 알림 list under
- *   전체 without raising the unread count; 확인 필요 shows a permission notice and hides
- *   it; the same list on the phone. Screenshots go to agent-tycoon/artifacts/t0070/ too.
+ * - T-242: the 알림 window lists who waits (a permission ask of lead) and its bottom line counts
+ *   the finished jobs not looked at; a feed event (a compaction) makes no toast and no unread notice;
+ *   the page fits the phone. Screenshots go to agent-tycoon/artifacts/t0070/ too.
  * Hangul from Malgun Gothic and emoji from Segoe UI Emoji (Windows fonts, read
  * only). Screenshots go to agent-tycoon/artifacts/t0039/.
  *
@@ -227,11 +227,9 @@ function leadMessage(transcript: string, text: string): void {
 // On the PC the 알림 list is the control center's notification panel; its notifications target folds it.
 const closeModal = (p: Page) => p.getByTestId('cc-seg-notices').click();
 const toast = (p: Page) => p.locator('[data-testid="notice-toast"]');
-// The PC's count is on the bottom-left bar (and the open panel's headline, "새 알림 N"), the phone's on its Dock.
-const unread = async (p: Page) => {
-  const badge = p.locator('[data-testid="cc-seg-notices"] .cc-count, [data-testid="notice-unread"]').first();
-  return (await badge.count()) ? Number(/\d+/.exec((await badge.textContent()) ?? '')?.[0] ?? 0) : 0;
-};
+// T-242: the bell counts who waits; the notices' read marks are the store's (the 알림 window's bottom line reads them).
+const unread = (p: Page) =>
+  p.evaluate(() => (JSON.parse(localStorage.getItem('agty.notices') ?? '[]') as { read: boolean }[]).filter((n) => !n.read).length);
 const sounds = (p: Page) =>
   p.evaluate(() => (window.__agentTycoonTestHooks?.playedSounds ?? []).map((s) => s.kind));
 const followed = (p: Page) =>
@@ -245,7 +243,7 @@ const followed = (p: Page) =>
 const modalOverLabels = (p: Page) =>
   p.evaluate(() => {
     const modal = document
-      .querySelector<HTMLElement>('[data-testid="notice-view-toggle"]')!
+      .querySelector<HTMLElement>('[data-testid="notice-who-back"]')!
       .closest<HTMLElement>('[data-testid="cc-notice-pop"], .overflow-y-auto')!;
     const m = modal.getBoundingClientRect();
     const real = document.querySelector<HTMLElement>('[data-testid="agent-overlay"]');
@@ -391,7 +389,7 @@ async function main() {
     }
     await shot(page, 'desktop-toast');
     check((await sounds(page)).includes('done'), 'desktop: the turn-end chime played');
-    check((await unread(page)) === 1, 'desktop: the bell counts 1 unread');
+    check((await unread(page)) === 1, 'desktop: the store keeps 1 unread notice');
     const leadId = Number(await toast(page).getAttribute('data-agent-id'));
     // 2. Tap the toast: the camera follows lead.
     await toast(page).click();
@@ -430,47 +428,21 @@ async function main() {
       `desktop: a job end has its own notice and sound ("${await toast(page).textContent()}")`,
     );
 
-    // 3b. T-0043: opening the bell reads nothing; a click on the job's notice
-    // reads it and opens the 작업실 at that job's card.
+    // 3b. T-242: opening the 알림 window reads nothing; its bottom line counts the job end, and a press on it
+    // opens the 현황판 and reads it.
     check((await unread(page)) === 1, 'desktop: the clicked turn end is read, the job end not');
     await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    check((await unread(page)) === 1, 'desktop: opening the bell reads nothing');
-    await page
-      .locator('[data-testid="notice-item"]')
-      .filter({ hasText: '작업이 끝났어요' })
-      .click();
-    const card = page.locator(`[data-job-ref="${jobId}"]`);
-    await card.waitFor();
-    await until(
-      'desktop: the job card is marked',
-      async () => (await card.getAttribute('data-focused')) === 'true',
-    );
-    // UI-C1: the 작업실, on the job's project, Task tab; the card is drawn there.
-    const bench = page.locator('[data-hud-window="office"]');
-    check(
-      (await bench.getByRole('combobox', { name: '개발 프로젝트' }).inputValue()) === 'veteran' &&
-        (await bench.getByRole('button', { name: '이슈', exact: true }).getAttribute('aria-pressed')) === 'true' &&
-        (await bench.locator(`[data-job-ref="${jobId}"]`).count()) === 1 &&
-        (await unread(page)) === 0,
-      'desktop: a click on the job notice opens the 작업실 (veteran, Task) at its card (pid 4242) and reads it',
-    );
+    check((await unread(page)) === 1, 'desktop: opening the 알림 window reads nothing');
+    const ended = page.getByTestId('notice-who-ended');
+    await ended.waitFor({ timeout: 10_000 });
+    check(/끝난 작업/.test((await ended.textContent()) ?? ''), `desktop: the bottom line counts the job end ("${await ended.textContent()}")`);
+    await shot(page, 'desktop-bell');
+    await ended.click();
+    await page.locator('[data-hud-window="office"]').waitFor();
+    check((await unread(page)) === 0, 'desktop: a press on the bottom line opens the 현황판 and reads the job end');
     await shot(page, 'desktop-job-card');
 
-    // 4. The bell's list: both, newest first.
-    await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    const lines = await page.locator('[data-testid="notice-item"]').allTextContents();
-    check(
-      lines.length === 2 &&
-        lines[0].includes('작업이 끝났어요') &&
-        // The card shows the name apart from the title (no "lead ·" in front of it any more).
-        lines[1].includes('일을 마쳤어요') &&
-        lines[1].includes('lead'),
-      `desktop: the bell lists the notices (${lines.join(' | ')})`,
-    );
-    await shot(page, 'desktop-bell');
-
-    // 4b. T-0070: the 소식 tab is gone; its events are lines of this list.
-    await closeModal(page);
+    // 4. T-0070: the 소식 tab is gone; a feed event is no notice (no toast, nothing unread).
     check(
       (await page.getByRole('button', { name: '소식', exact: true }).count()) === 0,
       'desktop: there is no 소식 tab',
@@ -486,68 +458,26 @@ async function main() {
         count: 3,
       }) + '\n',
     );
-    await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    const compaction = page
-      .locator('[data-testid="news-event"]')
-      .filter({ hasText: '휴식 3회' });
-    await compaction.waitFor({ timeout: 15_000 });
+    await page.waitForTimeout(3_000);
     check(
       (await unread(page)) === unreadBefore && (await toast(page).count()) === 0,
-      `desktop: the compaction is listed under 전체, unread stays ${unreadBefore}, no toast`,
+      `desktop: the compaction makes no notice, unread stays ${unreadBefore}, no toast`,
     );
-    check(
-      (await page.locator('[data-testid="notice-filter-all"]').getAttribute('aria-pressed')) ===
-        'true',
-      'desktop: the filter row starts on 전체',
-    );
-    await shot(page, 'desktop-bell');
-    await page.screenshot({ path: path.join(OUT70, 'desktop-news-all.png') });
-    await compaction.click();
-    await page.locator('[data-testid="news-detail"]').waitFor();
-    check((await unread(page)) === unreadBefore, 'desktop: a tap on an event only expands it');
-    await closeModal(page);
-    // A permission ask of lead (7 s heuristic timer): a notice; 확인 필요 shows it, not the event.
+    // A permission ask of lead (7 s heuristic timer).
     const askId = leadAsk(transcript);
     await page.waitForTimeout(10_000);
+    // T-242: the 알림 window lists lead as waiting for permission.
     await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    const asked = page
-      .locator('[data-testid="notice-item"]')
-      .filter({ hasText: '허락을 기다려요' });
+    const asked = page.getByTestId('notice-who-open-row').filter({ hasText: '허락을 기다려요' }).filter({ hasText: 'lead' });
     await asked.waitFor({ timeout: 10_000 });
-    await page.locator('[data-testid="notice-filter-attention"]').click();
-    check(
-      (await asked.count()) === 1 && (await compaction.count()) === 0,
-      'desktop: 확인 필요 shows the permission notice and hides the compaction event',
-    );
+    check((await asked.count()) === 1, 'desktop: the 알림 window lists lead waiting for permission');
     await page.screenshot({ path: path.join(OUT70, 'desktop-news-attention.png') });
-    await page.locator('[data-testid="notice-filter-job"]').click();
-    check(
-      (await page
-        .locator('[data-testid="notice-item"]')
-        .filter({ hasText: '작업이 끝났어요' })
-        .count()) === 1 && (await asked.count()) === 0,
-      'desktop: 작업 shows the job end, not the ask',
-    );
-    await page.locator('[data-testid="notice-filter-chat"]').click();
-    check(
-      (await page
-        .locator('[data-testid="notice-item"]')
-        .filter({ hasText: '일을 마쳤어요' })
-        .count()) === 1 && (await page.locator('[data-testid="notice-item"]').count()) === 1,
-      'desktop: 대화 shows the turn end only',
-    );
-    await page.locator('[data-testid="notice-filter-all"]').click();
-    check(
-      (await compaction.count()) === 1 && (await asked.count()) === 1,
-      'desktop: 전체 shows both again',
-    );
-    await page.locator('[data-testid="notice-mark-all"]').click(); // the ask was unread (a notice)
     await closeModal(page);
     leadAnswer(transcript, askId);
     await page.waitForTimeout(500);
     await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
     // 5. Settings: turn ends off, sound off.
-    await page.locator('[data-testid="notice-view-toggle"]').click();
+    await page.locator('[data-testid="notice-who-settings"]').click();
     await page.getByRole('button', { name: '일을 마쳤을 때' }).click();
     await page.getByRole('button', { name: '소리', exact: true }).click();
     await shot(page, 'desktop-settings');
@@ -557,16 +487,16 @@ async function main() {
       'desktop: a label over the modal stays under it (elementFromPoint at its middle is the modal)',
     );
     await closeModal(page);
-    check((await unread(page)) === 0, 'desktop: nothing unread after the clicks');
     // A reload: the switches stay (localStorage); the cooldown starts over.
     await page.reload();
     await ready(page);
     await page.waitForTimeout(1_500);
     const before = (await sounds(page)).length;
+    const unreadNow = await unread(page); // the permission ask's notice stays unread (no 모두 읽음 since T-242)
     leadTurn(transcript);
     await page.waitForTimeout(4_000);
     check(
-      (await toast(page).count()) === 0 && (await unread(page)) === 0,
+      (await toast(page).count()) === 0 && (await unread(page)) === unreadNow,
       'desktop: with turn ends off, a turn end makes no toast and no line',
     );
     fs.appendFileSync(
@@ -586,7 +516,7 @@ async function main() {
     );
     // Back on, for the phone.
     await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    await page.locator('[data-testid="notice-view-toggle"]').click();
+    await page.locator('[data-testid="notice-who-settings"]').click();
     await page.getByRole('button', { name: '일을 마쳤을 때' }).click();
     await page.getByRole('button', { name: '소리', exact: true }).click();
     await closeModal(page);
@@ -622,35 +552,16 @@ async function main() {
     await shot(phone, 'phone-after-tap');
     await phone.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').tap();
     await shot(phone, 'phone-bell');
-    // T-0070: the same list on the phone, inside the screen, filters and all.
-    await phone
-      .locator('[data-testid="news-event"]')
-      .filter({ hasText: '휴식 3회' })
-      .waitFor({ timeout: 15_000 });
+    // T-242: the 알림 page fits the phone.
+    await phone.getByTestId('notice-panel').waitFor({ timeout: 15_000 });
     check(
       await phone.evaluate(() => {
-        const list = document.querySelector<HTMLElement>('[data-testid="notice-list"]')!;
-        return (
-          document.documentElement.scrollWidth <= window.innerWidth &&
-          list.getBoundingClientRect().right <= window.innerWidth
-        );
+        const panel = document.querySelector<HTMLElement>('[data-testid="notice-panel"]')!;
+        return document.documentElement.scrollWidth <= window.innerWidth && panel.getBoundingClientRect().right <= window.innerWidth;
       }),
-      'phone: the 알림 list (with the compaction event) fits the screen',
+      'phone: the 알림 page fits the screen',
     );
     await phone.screenshot({ path: path.join(OUT70, 'phone-news-all.png') });
-    // T-68: the category chips sit in a sheet behind the filter button.
-    await phone.locator('[data-testid="notice-filters-toggle"]').tap();
-    await phone.locator('[data-testid="notice-filter-attention"]').tap();
-    await phone.locator('[data-testid="notice-filter-sheet-close"]').tap();
-    // The failed job (exit 1, pid 4243) is a 확인 필요 event; the compaction is not.
-    check(
-      (await phone.locator('[data-testid="news-event"]').filter({ hasText: '휴식' }).count()) ===
-        0 &&
-        (await phone.locator('[data-testid="news-event"]').filter({ hasText: '실패' }).count()) >=
-          1,
-      'phone: 확인 필요 hides the compaction event and keeps the failed job',
-    );
-    await phone.screenshot({ path: path.join(OUT70, 'phone-news-attention.png') });
     void desk;
 
     // 7. Web Push (part B). A laptop: its own login, notification permission,
@@ -693,7 +604,7 @@ async function main() {
     );
     await ready(lap, await started.loginUrl());
     await lap.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    await lap.locator('[data-testid="notice-view-toggle"]').click();
+    await lap.locator('[data-testid="notice-who-settings"]').click();
     const pushButton = lap.getByRole('button', { name: '알림 받기' });
     await pushButton.click();
     await until(
@@ -898,7 +809,7 @@ async function main() {
     await ios.goto(`http://127.0.0.1:${port}/`);
     await ready(ios);
     await ios.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').tap();
-    await ios.locator('[data-testid="notice-view-toggle"]').tap();
+    await ios.locator('[data-testid="notice-who-settings"]').tap();
     await ios.locator('[data-testid="push-row"]').scrollIntoViewIfNeeded();
     const hint = (await ios.locator('[data-testid="push-hint"]').textContent()) ?? '';
     check(hint.includes('홈 화면'), `iPhone browser: a hint instead of push ("${hint}")`);

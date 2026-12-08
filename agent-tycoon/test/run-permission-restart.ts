@@ -5,12 +5,12 @@
  * a dialog the hook does not decide stays up in its terminal, as Claude's own does), headless
  * Chromium without GPU.
  *
- *   a. alpha asks a permission; the bell's 허락을 기다려요 opens the messenger on its card;
+ *   a. alpha asks a permission; its name in the 알림 window (T-242) opens the messenger on its card;
  *      While the page's link is down the card's buttons are off, with the reason;
  *   b. the daemon restarts while it is pending: the hook asks the new daemon again, the card is
  *      back (the notice opens it) and 허용 there is the hook's decision;
  *   c. a dialog only the terminal holds (the hook gave up): the card says so and offers
- *      터미널에서 보기; answered in the terminal, the card goes and the old notice says it no longer waits.
+ *      터미널에서 보기; answered in the terminal, the card goes and the 알림 window says nobody waits.
  * Screenshots: agent-tycoon/artifacts/fix-permission-after-restart/. `--observe`: record, never stop on a check.
  *
  *   taskset -c 8,9 nice -n 10 npx tsx agent-tycoon/test/run-permission-restart.ts <port 19230-19239> [--observe]
@@ -156,7 +156,8 @@ async function main() {
     const minimizeMessenger = () =>
       page.locator('[data-hud-window="messenger"]').getByRole('button', { name: '최소화' }).click();
     const bell = page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]');
-    const permNotice = () => page.getByTestId('notice-item').filter({ hasText: '허락' }).filter({ hasText: 'alpha' }).first();
+    // T-242: alpha's row in the 알림 window (its name opens the conversation).
+    const permNotice = () => page.getByTestId('notice-who-open-row').filter({ hasText: '허락' }).filter({ hasText: 'alpha' }).first();
     const openBell = async () => {
       await bell.first().click();
       await permNotice().waitFor({ timeout: 20_000 });
@@ -169,7 +170,7 @@ async function main() {
     await minimizeMessenger();
     await openBell();
     await shot('a1-bell-pending');
-    await permNotice().click();
+    await permNotice().getByTestId('notice-who-name').click();
     const landed = await permCard.waitFor({ timeout: 10_000 }).then(() => true, () => false);
     check(landed, 'a: the notice opens the messenger on the pending card');
     check(landed && (await permCard.getByRole('button', { name: '허용', exact: true }).isVisible()), 'a: the card has 허용');
@@ -194,7 +195,7 @@ async function main() {
     check(terminals()[0]?.pid === term.pid, 'b: the agent lives on in the host');
     await openBell();
     await shot('b1-bell-after-restart');
-    await permNotice().click();
+    await permNotice().getByTestId('notice-who-name').click();
     await openConv();
     const back = await permCard.waitFor({ timeout: 20_000 }).then(() => true, () => false);
     await shot('b2-after-restart-opened');
@@ -232,11 +233,11 @@ async function main() {
     await permCard.waitFor({ state: 'detached', timeout: 15_000 }).then(() => check(true, 'c: answered in the terminal, the card goes'), () => check(false, 'c: answered in the terminal, the card goes'));
     client.dispose();
     await minimizeMessenger();
-    await openBell();
-    await page.waitForTimeout(500);
-    const said = await permNotice().innerText();
-    check(/더 기다리지 않아요/.test(said), `c: the old notice says it no longer waits (${said.replaceAll('\n', ' / ')})`);
-    await shot('c2-notice-no-longer-waits');
+    await bell.first().click();
+    // T-242: the window lists who waits; once the terminal answered, nobody does.
+    const said = await page.getByTestId('notice-who-empty').innerText({ timeout: 15_000 }).catch(() => '');
+    check(/기다리는 사람이 없어요/.test(said), `c: the 알림 window says nobody waits (${said})`);
+    await shot('c2-nobody-waits');
 
     clearTimeout(deadline);
     console.log(failures.length ? 'observed run done' : 'all checks passed');

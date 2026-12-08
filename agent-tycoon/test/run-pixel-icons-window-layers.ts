@@ -88,7 +88,7 @@ async function pass(page: Page, theme: 'pixel' | 'modern') {
     `${theme}: the style is on`,
   );
 
-  // 1. Icons in the notification list.
+  // 1. Icons in the 알림 window.
   await page.locator('[data-testid="cc-seg-notices"]').first().click();
   await page.locator('[data-testid="cc-notice-pop"]').waitFor();
   await page.evaluate(() => document.fonts.ready);
@@ -110,8 +110,8 @@ async function pass(page: Page, theme: 'pixel' | 'modern') {
     };
   });
   console.log(`${theme} icons`, JSON.stringify(icons));
-  if (theme === 'pixel') {
-    check(icons.spans > 0, 'pixel: the notification list has Material Symbols icons');
+  // T-242: the 알림 window draws its icons with <Icon> (svg); any Material Symbols span left must use the icon face.
+  if (theme === 'pixel' && icons.spans > 0) {
     check(icons.loaded, 'pixel: the icon face is loaded (document.fonts)');
     check(
       icons.family.includes('Material Symbols Sharp'),

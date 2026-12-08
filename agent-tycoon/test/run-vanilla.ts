@@ -261,8 +261,8 @@ async function main() {
     await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
     await page.waitForTimeout(300);
     check(
-      (await page.getByText('아직 알림이 없어요', { exact: false }).count()) === 1,
-      '알림: empty, no error',
+      (await page.getByTestId('notice-who-empty').count()) === 1, // T-242: 기다리는 사람이 없어요
+      '알림: nobody waits, no error',
     );
     await shot(page, 'vanilla-panel-feed');
     await page.getByTestId('cc-seg-notices').click();

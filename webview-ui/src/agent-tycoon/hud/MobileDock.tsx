@@ -7,7 +7,7 @@ import { type ReactNode, useEffect, useRef } from 'react';
 
 import { t } from '../../i18n/index.js';
 import { useUnreadTotal } from '../messenger/messengerStore.js';
-import { unreadCount, useNotices } from '../notify/notices.js';
+import { bellOf, useWhoWaits } from '../notify/whoWaits.js';
 import { panelAvailable, useAgtyStore } from '../officeStore.js';
 import {
   BellGlyph,
@@ -31,6 +31,8 @@ interface Item {
   ariaLabel?: string;
   badge?: number;
   badgeTestId?: string;
+  /** T-242: the badge counts people who wait (amber). */
+  badgeWait?: boolean;
   glyph: ReactNode;
 }
 
@@ -46,7 +48,7 @@ export function MobileDock({
 }) {
   const store = useAgtyStore();
   const messages = useUnreadTotal();
-  const notices = unreadCount(useNotices().items);
+  const bell = bellOf(useWhoWaits());
   const nav = useRef<HTMLElement>(null);
   // UI-DASH: seven tabs fit from 360 px at 44 px each (7x44 + 6x4 gaps + 2x4 sides = 340), none cut
   // at the edge. A wider set would scroll sideways: the current page's button stays in view.
@@ -78,9 +80,10 @@ export function MobileDock({
       hudId: 'notices',
       name: t('hud.notices'),
       label: t('phoneText.dock.notices'),
-      ariaLabel: notices ? t('hud.unreadNotices', { count: notices }) : undefined,
-      badge: notices,
-      badgeTestId: 'notice-unread',
+      ariaLabel: bell.count ? bell.words : undefined,
+      badge: bell.count,
+      badgeTestId: 'notice-waiting',
+      badgeWait: true,
       glyph: <BellGlyph />,
     },
     { screen: 'devroom', hudId: 'devroom', name: t('hud.devroom'), label: t('phoneText.dock.devroom'), glyph: <CommandGlyph /> },
@@ -129,7 +132,7 @@ export function MobileDock({
             >
               {item.glyph}
               <span className="max-w-full truncate px-2 text-2xs leading-none">{item.label}</span>
-              <Badge count={item.badge ?? 0} testId={item.badgeTestId} />
+              <Badge count={item.badge ?? 0} testId={item.badgeTestId} wait={item.badgeWait} />
             </button>
           </span>
         );

@@ -117,13 +117,6 @@
   background: hsl(var(--mark-hue) var(--agent-mark-s) var(--agent-mark-l));
   color: var(--color-text);
 }
-.cc-dot {
-  flex: 0 0 7px;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--ui-r-pill);
-  background: var(--color-accent-text);
-}
 .cc-btn {
   display: inline-grid;
   place-items: center;
@@ -151,7 +144,6 @@
   .cc-menu > button:hover {
     border-color: var(--color-accent);
   }
-  .cc-news:hover,
   .cc-head-btn:hover {
     background: var(--hud-tile);
   }
@@ -219,10 +211,25 @@
   box-shadow: var(--bevel);
   white-space: nowrap;
 }
+.cc-wait {
+  color: var(--color-devroom-conf);
+}
+.cc-count.cc-count-wait {
+  background: var(--color-status-permission);
+  color: var(--color-bg);
+  font-weight: var(--ui-weight-strong);
+}
 .cc-seg[data-on] {
   background: var(--color-active-bg);
   border-color: var(--glow-in);
   box-shadow: var(--bevel-in);
+}
+/* T-242: someone waits: the bell's tile in the amber of waiting, its count an amber pill;
+   after [data-on], so the open window keeps the amber (as the mockups) */
+.cc-seg[data-waiting],
+.cc-card[data-waiting] {
+  border-color: var(--color-devroom-conf-line);
+  background: var(--color-devroom-conf-bg);
 }
 .cc-seg-usage {
   flex-direction: column;
@@ -538,12 +545,14 @@ button.cc-card[data-on],
   max-height: 250px;
 }
 
-/* ── the notification panel, over the folded tile: 80 % of its old 760 x 720 (owner 11-06 16:15) ── */
+/* ── T-242: the 알림 window over the folded tile, "who waits for me": 372 wide, up to about 70 % of the screen ── */
 .cc-pop-notices {
   flex: 0 1 auto;
-  width: 608px;
-  height: 576px;
-  padding: 10px;
+  width: 372px;
+  max-height: 70vh;
+  overflow: hidden;
+  border-color: var(--window-line);
+  box-shadow: var(--bevel), var(--shadow-pixel-4), var(--shadow-wide);
 }
 
 /* ── open: the whole control center (500 wide) ── */
@@ -585,15 +594,14 @@ button.cc-card[data-on],
 :root[data-ui-theme='modern'] .cc-box {
   border-color: var(--color-devroom-card-line);
 }
-.cc-news {
+/* T-242: who waits first, under the open control center's 알림 head */
+.cc-bell-line {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
   height: 32px;
-  padding: 0;
-  border: 0;
-  background: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .cc-pair {
   display: flex;
@@ -725,9 +733,6 @@ button.cc-card[data-on],
 :root:not([data-ui-theme='modern']) .cc-count {
   min-width: 22px;
   height: 22px;
-}
-:root:not([data-ui-theme='modern']) .cc-dot {
-  background: var(--color-accent-text);
 }
 :root:not([data-ui-theme='modern']) .cc-line {
   height: 38px;

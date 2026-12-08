@@ -175,6 +175,7 @@
   --color-devroom-accent-line: #9d87ff;
   --color-devroom-ctx: #dad8e2;
   --color-devroom-confirm-bg: rgba(204, 167, 0, 0.08);
+  --color-devroom-confirm-line: rgba(204, 167, 0, 0.24); /* T-242: the 알림 window's amber zone (status-permission at 24 %) */
   --color-devroom-banner-bg: rgba(204, 167, 0, 0.1);
   --color-devroom-table: #202032;
   --color-devroom-th: #2a2a3a;
@@ -351,6 +352,7 @@
   --shadow-pixel-1: 1px 1px 0 var(--shadow-ink);
   --shadow-pixel-3: 3px 3px 0 var(--shadow-ink);
   --shadow-pixel-4: 4px 4px 0 var(--shadow-ink);
+  --shadow-wide: 0 0 0 transparent; /* T-242: a floating window's wide soft shadow over a bright scene (모던 only) */
 }
 :root[data-ui-theme='modern'] {
   --pixel-font-stack: 'Galmuri11 ASCII', 'FS Pixel Sans', 'Galmuri11', sans-serif;
@@ -399,6 +401,7 @@
   --shadow-pixel-1: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-pixel-3: 0 6px 16px rgba(0, 0, 0, 0.38);
   --shadow-pixel-4: 0 14px 36px rgba(0, 0, 0, 0.5);
+  --shadow-wide: 0 30px 80px rgba(10, 10, 30, 0.35);
   /* A flat head, one step above the body, as the mockups' windows draw it. */
   --head-step-1: var(--surface-head);
   --head-step-2: var(--surface-head);
@@ -455,6 +458,8 @@
   --radius-ui-pill: var(--ui-r-pill);
   /* DEVROOM-SUBVIEW: a sub-agent's transcript reads like a terminal; Galmuri draws the Hangul a mono face lacks. */
   --font-transcript: ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Galmuri11', monospace;
+  /* T-242: Pretendard draws at 70% of the size it is given (size-adjust above); a face without it scales by this */
+  --ui-face-adjust: 0.7;
 
   /* Text sizes (pixel-art scale, base = 22px) */
   --text-*: initial;
@@ -956,6 +961,12 @@
     border: var(--ui-bw) solid var(--color-devroom-bad);
     border-radius: var(--ui-r-pill);
     color: var(--color-text);
+  }
+  /* T-242: the bell's count of people who wait for the owner: the amber of waiting. */
+  .ui-badge[data-tone='wait'] {
+    background: var(--color-status-permission);
+    border-color: var(--color-devroom-conf);
+    color: var(--color-bg);
   }
 
   /* A list row: a hover band, the chosen row framed. */

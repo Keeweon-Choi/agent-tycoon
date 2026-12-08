@@ -266,21 +266,10 @@ async function main() {
     await shot(page, 'desktop-jobs-stopped');
     rss.viewing = rssMb(server.pid!);
 
-    // T-0070: the events are in the 알림 list now (the 소식 tab is gone).
+    // T-242: the 알림 window lists who waits; its bottom line counts the finished jobs not looked at yet.
     await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    const feedList = page.getByTestId('notice-list');
-    // NOTICE-DEDUP (9b64fd70) and 52479a46: the list holds no start row and no sent message.
-    for (const text of [
-      `${DESC}을 멈추는 중이에요`,
-      `${DESC}이 멈췄어요`,
-      'echo 작업이 실패했어요',
-    ])
-      await feedList.getByText(text, { exact: false }).first().waitFor({ timeout: 10_000 });
-    check(
-      (await feedList.getByText(`${DESC}을 시작했어요`).count()) === 0 &&
-        (await feedList.getByText('alpha → alpha 메시지 (inbox)').count()) === 0,
-      'the 알림 list shows job stop and job_end, and neither the job start nor the send',
-    );
+    const ended = (await page.getByTestId('notice-who-ended').textContent({ timeout: 10_000 }).catch(() => '')) ?? '';
+    check(/끝난 작업/.test(ended) && /실패/.test(ended), `the 알림 window's bottom line counts the ended jobs and the failed one (${ended})`);
     await shot(page, 'desktop-feed');
     await page.getByTestId('cc-seg-notices').click();
 

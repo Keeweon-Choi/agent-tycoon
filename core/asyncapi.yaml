@@ -5853,6 +5853,33 @@ components:
           type: array
           items:
             type: number
+        question:
+          $ref: '#/components/schemas/QuestionWait'
+
+    QuestionWait:
+      description: |
+        T-242: the lead waits on the owner's answer to a question (a main turn
+        that ended asking, or the question tool open): what it asks and since
+        when. `text` is what the asking text asks (core whatItAsks: its tagged
+        lines, else from its last line that ends with a question mark to the
+        end, else its last paragraph), one plain line per line, question tags
+        stripped, about 240 characters: the first line (the one that asks) kept,
+        the lines after it cut at the tail with an ellipsis; or the question
+        tool's own question; `at` is that
+        transcript record's time (ms), so it is the same after a page reload and
+        after a daemon restart (the question itself comes back from
+        questions.json). `tool`: asked with the question tool (its choices are
+        made in the conversation). Absent while the lead asks nothing.
+      type: object
+      additionalProperties: false
+      required: [text, at]
+      properties:
+        text:
+          type: string
+        at:
+          type: number
+        tool:
+          type: boolean
 
     MessengerRoomReply:
       description: |
@@ -6028,6 +6055,20 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PermissionOption'
+        since:
+          description: |
+            T-242: when this daemon first saw the request (ms, its clock): the
+            same after a page reload. A daemon restart forgets it: the request
+            seen again then (a PERM-PROMPT wait found again, a hook that asks
+            again) starts from that moment.
+          type: number
+        more:
+          description: |
+            T-242: how many more requests of this agent (its own and its
+            sub-agents') wait behind this one, the oldest shown first; absent
+            when none. When the shown one is answered or goes, the next oldest
+            becomes the card.
+          type: integer
 
     PermissionOption:
       description: |

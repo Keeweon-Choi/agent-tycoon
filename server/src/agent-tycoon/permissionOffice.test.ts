@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentRuntime } from '../agentRuntime.js';
 import { AgentStateStore } from '../agentStateStore.js';
-import { PTY_PERMISSION_WAIT_MS } from '../constants.js';
+import { PERMISSION_CARD_GAP_MS, PTY_PERMISSION_WAIT_MS } from '../constants.js';
 import { claudeProvider } from '../providers/hook/claude/claude.js';
 import { ChatManager } from './chat.js';
 import type { Lead } from './conversations.js';
@@ -38,6 +38,9 @@ const toolUse = (id: string, input: Record<string, unknown>) =>
     type: 'assistant',
     message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] },
   })}\n`;
+
+/** T-242: the daemon's gap after an answer, in real time (these tests drive a real office). */
+const gapOver = () => new Promise((r) => setTimeout(r, PERMISSION_CARD_GAP_MS + 50));
 
 /** An office with the engine project `alpha` running in the fake claude. */
 async function start() {
@@ -161,7 +164,7 @@ describe('PERM-PROMPT through the office', () => {
     t.store.broadcast({ type: 'agentToolPermission', id: t.agentId });
     await vi.waitFor(() => expect(t.card()).toBeDefined(), 10_000);
     // Nobody views the conversation: the transcript card, and no attach was spent reading the screen.
-    expect(t.card()).toEqual({ toolId: 'toolu_perm', tool: 'Bash', detail: 'Clean the marks' });
+    expect(t.card()).toEqual({ toolId: 'toolu_perm', tool: 'Bash', detail: 'Clean the marks', since: expect.any(Number) });
     expect(t.reads.some((l) => l.startsWith('permission dialog in'))).toBe(false);
     // Our own notice: the lead's permission bubble (the push and the 🔐 notice ride on it).
     expect(
@@ -280,12 +283,13 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
     // Allow.
     let decided = ask('alpha', call);
     await vi.waitFor(() => expect(t.card()).toBeDefined());
-    expect(t.card()).toEqual({ toolId: expect.stringMatching(/^hook:/), tool: 'Bash', detail: 'Clean the build\nrm -rf build' });
+    expect(t.card()).toEqual({ toolId: expect.stringMatching(/^hook:/), tool: 'Bash', detail: 'Clean the build\nrm -rf build', since: expect.any(Number) });
     expect(t.broadcasts.some((m) => m.type === 'agentToolPermission' && m.id === t.agentId)).toBe(true);
     expect(await t.answer(true, t.card()!.toolId)).toMatchObject({ ok: true, result: 'answered' });
     expect(await decided).toBe('allow');
     expect(t.card()).toBeUndefined();
     expect(t.answers()).toBe(''); // nothing typed into a terminal
+    await gapOver(); // T-242: no card right after an answer
     // Deny.
     decided = ask('alpha', call);
     await vi.waitFor(() => expect(t.card()).toBeDefined());
@@ -296,6 +300,7 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
     );
     expect(await decided).toBe('deny');
     expect(t.card()).toBeUndefined();
+    await gapOver();
     // Nobody answers in time: no decision, the card goes.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -329,7 +334,7 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
     const clears = () => t.broadcasts.filter((m) => m.type === 'agentToolPermissionClear' && m.id === t.agentId).length;
     // After our restart, before the hook asks again: the terminal's dialog alone.
     terminal(true);
-    expect(t.card()).toEqual({ toolId: '' });
+    expect(t.card()).toEqual({ toolId: '', since: expect.any(Number) });
     expect(asks()).toBe(1);
     // The hook asks again: its card, answerable, the bubble already up.
     const call = { tool: 'Bash', input: { command: 'rm -rf build' } };
@@ -338,7 +343,7 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
     expect(asks()).toBe(1);
     // Its time runs out (waitMs): Claude shows its own dialog; the same card, answered only there.
     expect(await decided).toBeNull();
-    expect(t.card()).toEqual({ toolId: '', tool: 'Bash', detail: 'rm -rf build' });
+    expect(t.card()).toEqual({ toolId: '', tool: 'Bash', detail: 'rm -rf build', since: expect.any(Number) });
     expect(clears()).toBe(0);
     // Answered in the terminal: the card and the bubble go.
     terminal(false);
@@ -353,8 +358,8 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
     inner.permission.syncPty();
     expect(t.card()).toBeUndefined();
     terminal(false);
-    terminal(true); // a later dialog is a new wait
-    expect(t.card()).toEqual({ toolId: '' });
+    terminal(true); // a later dialog is a new wait: its card once the gap after the answer is over
+    await vi.waitFor(() => expect(t.card()).toEqual({ toolId: '', since: expect.any(Number) }), { timeout: PERMISSION_CARD_GAP_MS * 2 });
   }, 90_000);
 });
 
@@ -392,6 +397,7 @@ describe('ACP-1: an ACP agent asks through session/request_permission', () => {
     expect(t.card()).toBeUndefined();
     // A second press finds nothing (exactly once).
     expect(await t.answer(true, first)).toMatchObject({ ok: true, result: 'gone' });
+    await gapOver(); // T-242: no card right after an answer
     // No timeout for an ACP card; the turn stopped or the pipe closed (the signal) ends it with none.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let late: Promise<string | false | null>;

@@ -14,11 +14,10 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { createPortal } from 'react-dom';
 
 import { compareVersions } from '../../../../core/src/agent-tycoon/versionCompare.js';
-import { CC_BAR_SEGMENTS, CC_FOLDED_AGENTS, CC_NEWS_ROWS, MEMBER_SHEET_Z } from '../../constants.js';
+import { CC_BAR_SEGMENTS, CC_FOLDED_AGENTS, MEMBER_SHEET_Z } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { writeClipboardText } from '../../terminal/clipboard.js';
 import { AddDeviceButton } from '../auth/AddDevice.js';
-import { ago } from '../auth/authApi.js';
 import { SecurityButton } from '../auth/SecurityPanel.js';
 import { capsOf, cliLatestOf, cliVersionOf, meteredTag, noLimitsText, staleSessions } from '../engine.js';
 import { useEngineStore } from '../engineStore.js';
@@ -30,9 +29,7 @@ import { openJobs } from '../game/openJobs.js';
 import { PixelIcon, SegBar } from '../game/parts.js';
 import { HostClock } from '../HostClock.js';
 import { AgentMark } from '../icons/AgentMark.js';
-import { bodyOf, mergeNews, type NewsItem } from '../notify/newsList.js';
-import type { OpenTarget } from '../notify/NoticeLayer.js';
-import { markRead, unreadCount, useNotices } from '../notify/notices.js';
+import { bellOf, useWhoWaits } from '../notify/whoWaits.js';
 import { useAgtyStore } from '../officeStore.js';
 import { runningCount } from '../panels/runsModel.js';
 import { openSettings } from '../settingsOpen.js';
@@ -281,27 +278,6 @@ const Box = ({ children, className = '', testId }: { children: ReactNode; classN
   </div>
 );
 
-/** The latest news while the panel is open (its "3분 전" ticks as the notification panel's does). */
-function NewsRows({ news, onPress }: { news: NewsItem[]; onPress: (item: NewsItem) => void }) {
-  const now = useNow();
-  if (!news.length) return <p className="cc-muted cc-news">{t('controlCenter.noNews')}</p>;
-  return news.slice(0, CC_NEWS_ROWS).map((item) => <NewsRow key={item.id} item={item} now={now} onPress={onPress} />);
-}
-
-function NewsRow({ item, now, onPress }: { item: NewsItem; now: number; onPress: (item: NewsItem) => void }) {
-  const unread = item.notice !== undefined && !item.notice.read;
-  return (
-    <button type="button" className="cc-news" onClick={() => onPress(item)} data-testid="cc-news">
-      <Mark name={item.name} />
-      <span className="cc-ell">
-        <strong className="cc-strong">{item.name}</strong> {bodyOf(item)}
-      </span>
-      <span className="cc-muted cc-nowrap">{ago(item.at, now)}</span>
-      {unread && <span className="cc-dot" aria-hidden="true" />}
-    </button>
-  );
-}
-
 /** 기기 추가 · 보안 · 범례 · 설정: the ≡ menu's four entries. A tile's own click opens its dialog (they portal, so keep this
  *  mounted); `onPick` folds the summary on the way (capture runs first). `list` is the popover's column. */
 function MenuTiles({ onPick, list = false }: { onPick: () => void; list?: boolean }) {
@@ -331,19 +307,21 @@ function MenuTiles({ onPick, list = false }: { onPick: () => void; list?: boolea
   );
 }
 
-/** The bell with its unread count and the latest line: the notifications target of every summary style. */
-function NoticeLine({ unread, latest }: { unread: number; latest: NewsItem | undefined }) {
+/** T-242: the bell, the notifications target of every summary style: how many wait for the owner and who first. */
+function NoticeLine({ bell }: { bell: { count: number; words: string } }) {
   return (
     <>
-      <span className="cc-accent">
+      <span className={bell.count ? 'cc-wait' : 'cc-muted'}>
         <PixelIcon name="bell" />
       </span>
-      {unread > 0 && (
-        <span className="cc-count" title={t('noticeB.unread', { count: unread })}>
-          {unread}
+      {bell.count > 0 && (
+        <span className="cc-count cc-count-wait" data-testid="cc-bell-count">
+          {bell.count}
         </span>
       )}
-      <span className="cc-ell cc-muted">{latest ? `${latest.name} ${bodyOf(latest)}` : t('controlCenter.noNews')}</span>
+      <span className={`cc-ell ${bell.count ? '' : 'cc-muted'}`} data-testid="cc-bell-words">
+        {bell.words}
+      </span>
     </>
   );
 }
@@ -351,17 +329,13 @@ function NoticeLine({ unread, latest }: { unread: number; latest: NewsItem | und
 export function ControlCenter({
   ids,
   notices,
-  onOpenNotice,
 }: {
   /** The party's agents: 실행 중 counts the ones working. */
   ids: readonly number[];
-  /** The notification panel (NoticePanel), opened from the notifications target. */
+  /** The notification window (NoticeWindow), opened from the notifications target. */
   notices: ReactNode;
-  /** Where a news row goes (the app's notice opener). */
-  onOpenNotice: OpenTarget;
 }) {
-  const { items, clearedAt } = useNotices();
-  const { events, usageState, officeJobs, codexTasks, subagentRuns } = useAgtyStore();
+  const { usageState, officeJobs, codexTasks, subagentRuns } = useAgtyStore();
   const reasons = useWaitReasons();
   const looks = useGameLooks();
   const [local, setLocal] = useState<CcLocal>(null);
@@ -375,8 +349,7 @@ export function ControlCenter({
   const root = useRef<HTMLElement>(null);
   const pixel = useUiTheme() === 'pixel';
 
-  const news = useMemo(() => mergeNews(items, events, clearedAt), [items, events, clearedAt]);
-  const unread = unreadCount(items);
+  const bell = bellOf(useWhoWaits());
   const view = useMemo(() => usageView(usageState?.providers ?? []), [usageState]);
   const folded = closest(view, CC_FOLDED_AGENTS);
   // 카드 쌓기 lists every agent, the closest to its limit first, the ones without a figure last.
@@ -414,14 +387,6 @@ export function ControlCenter({
     };
   }, [local, noticesOpen]);
 
-  const openNews = (item: NewsItem) => {
-    if (item.notice) markRead(item.notice.id);
-    if (item.target && item.target.open !== 'office') {
-      show(null);
-      onOpenNotice(item.target);
-    } else show('notices');
-  };
-  const latest = news[0];
   const running = (
     <>
       <strong className="cc-num">{working}</strong>
@@ -490,12 +455,12 @@ export function ControlCenter({
                   <PixelIcon name="bell" />
                 </span>
                 <strong className="cc-strong">{t('notice.title')}</strong>
-                {unread > 0 && <span className="cc-count">{unread}</span>}
+                {bell.count > 0 && <span className="cc-count cc-count-wait">{bell.count}</span>}
                 <span className="cc-grow" />
                 <span className="cc-muted">{t('controlCenter.seeAll')}</span>
                 <PixelIcon name="right" />
               </button>
-              {part === 'all' && <NewsRows news={news} onPress={openNews} />}
+              <p className="cc-muted cc-bell-line">{bell.words}</p>
             </Box>
             <Box>
               <UsageHead count={view.length} />
@@ -551,10 +516,11 @@ export function ControlCenter({
               data-on={part === 'notices' || undefined}
               aria-expanded={part === 'notices'}
               title={t('controlCenter.noticesOpen')}
+              data-waiting={bell.count > 0 || undefined}
               data-testid="cc-seg-notices"
               onClick={() => press('notices')}
             >
-              <NoticeLine unread={unread} latest={latest} />
+              <NoticeLine bell={bell} />
             </button>
             <button
               type="button"
@@ -624,11 +590,12 @@ export function ControlCenter({
                 data-on={part === 'notices' || undefined}
                 aria-expanded={part === 'notices'}
                 title={t('controlCenter.noticesOpen')}
+                data-waiting={bell.count > 0 || undefined}
                 data-testid="cc-seg-notices"
                 onClick={() => press('notices')}
               >
                 <strong className="cc-strong cc-nowrap">{t('notice.title')}</strong>
-                <NoticeLine unread={unread} latest={latest} />
+                <NoticeLine bell={bell} />
                 <PixelIcon name="up" />
               </button>
               <div className="cc-cards-usage" data-testid="cc-seg-usage">
@@ -703,10 +670,11 @@ export function ControlCenter({
                 data-on={part === 'notices' || undefined}
                 aria-expanded={part === 'notices'}
                 title={t('controlCenter.noticesOpen')}
+                data-waiting={bell.count > 0 || undefined}
                 data-testid="cc-seg-notices"
                 onClick={() => press('notices')}
               >
-                <NoticeLine unread={unread} latest={latest} />
+                <NoticeLine bell={bell} />
               </button>
               <button
                 type="button"

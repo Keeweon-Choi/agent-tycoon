@@ -150,7 +150,7 @@ async function main() {
   const shot = (page: Page, name: string) =>
     page.screenshot({ path: path.join(OUT, `${name}.png`) });
   const asked = (p: Page) =>
-    p.locator('[data-testid="notice-item"]').filter({ hasText: '허락을 기다려요' });
+    p.locator('[data-testid="notice-who-open-row"]').filter({ hasText: '허락을 기다려요' }); // T-242: the 알림 window's person
   const open = async (page: Page, touch: boolean) => {
     const tap = (l: Locator) => (touch ? l.tap() : l.click());
     await page.getByRole('button', { name: /^메신저/ }).waitFor();
@@ -193,7 +193,7 @@ async function main() {
     // Past the page's resync quiet (RESYNC_QUIET_MS): a notice in it is history, not news.
     await page.waitForTimeout(4_000);
     ask('toolu_perm1', 'Clean the marks', 'rm -f $M/*\necho cleaned');
-    // The 🔐 notice (the bell's list, as run-notices checks a permission ask), naming alpha.
+    // T-242: the 알림 window lists alpha as waiting for permission.
     await until(
       'the daemon confirmed the wait',
       () => daemon.log.join('').includes('"alpha" waits on a permission dialog'),

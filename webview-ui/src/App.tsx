@@ -44,9 +44,10 @@ import { uploadsInFlight } from './agent-tycoon/messenger/attachments.js';
 import { Messenger } from './agent-tycoon/messenger/Messenger.js';
 import { messengerGetSnapshot } from './agent-tycoon/messenger/messengerStore.js';
 import { installAgtyMock, isAgtyMock } from './agent-tycoon/mock.js';
-import { NoticePanel, NoticeToast } from './agent-tycoon/notify/NoticeLayer.js';
+import { NoticeToast } from './agent-tycoon/notify/NoticeLayer.js';
 import { NoticePhonePage } from './agent-tycoon/notify/NoticePhonePage.js';
 import type { NoticeTarget } from './agent-tycoon/notify/notices.js';
+import { NoticeWindow } from './agent-tycoon/notify/NoticeWindow.js';
 import { openTarget } from './agent-tycoon/notify/openTarget.js';
 import { PushBanner } from './agent-tycoon/notify/PushBanner.js';
 import { selectOrOpenInfo } from './agent-tycoon/offDuty.js';
@@ -1177,8 +1178,7 @@ function App() {
           <RegionBoundary region="hud" className="absolute left-8 bottom-8 z-30">
             <ControlCenter
               ids={agtyCards.cardIds}
-              onOpenNotice={openNotice}
-              notices={<NoticePanel getOfficeState={getOfficeState} onOpen={openNotice} onClose={closeNotices} inWindow />}
+              notices={<NoticeWindow onClose={closeNotices} />}
             />
           </RegionBoundary>
         </HudLayer>
@@ -1244,11 +1244,7 @@ function App() {
                     </RegionBoundary>
                   )}
                   {agtyMode && hud.open.notices && (
-                    <NoticePhonePage
-                      getOfficeState={getOfficeState}
-                      onOpen={openNotice}
-                      onClose={closeNotices}
-                    />
+                    <NoticePhonePage onClose={closeNotices} />
                   )}
                   {agtyMode && <WorkSheet mobile />}
                 </div>

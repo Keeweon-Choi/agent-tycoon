@@ -34,6 +34,7 @@ import type {
   HostInfo,
   HwSample,
   ListFolders,
+  MessengerContact,
   OfficeJob,
   OfficeSnapshot,
 } from '../../../core/src/messages.js';
@@ -181,7 +182,7 @@ import { Street, streetAgents } from './street.js';
 import { TempStaff } from './tempStaff.js';
 import { TrackingFeed } from './tracking/feed.js';
 import { leadHistoryHop, olderLeft } from './transcriptHistory.js';
-import { senderAlias } from './transcriptView.js';
+import { QUESTION_TOOL, senderAlias } from './transcriptView.js';
 import { managedInstall, registerUpdateRoutes, UpdateNotice } from './updateNotice.js';
 import { claudeUsageProbe, type EarlyUsageReset, UsageSource } from './usage.js';
 import { WorktreeWho } from './worktreeWho.js';
@@ -1031,6 +1032,20 @@ export class Office {
     );
     // A turn can end within one poll: the contacts say which room it is in the moment it starts.
     this.turnLedger.onChange = () => this.conversations.republish();
+    // T-242: a question starts or ends (a turn that ended asking, the question tool opened or done):
+    // the contacts carry its words and time (the digest drops an unchanged list).
+    opts.store.on('broadcast', (m) => {
+      const asking = () =>
+        (this.latest.get('messengerContacts')?.msg as { contacts?: MessengerContact[] } | undefined)?.contacts?.some(
+          (c) => c.agentId === m.id && c.question?.tool,
+        );
+      if (
+        m.type === 'agentStatus' ||
+        (m.type === 'agentToolStart' && m.toolName === QUESTION_TOOL) ||
+        ((m.type === 'agentToolDone' || m.type === 'agentToolsClear') && asking())
+      )
+        this.conversations.republish();
+    });
     this.rooms = new OfficeRooms({
       opts,
       groupStore: this.groupStore,
@@ -2746,6 +2761,14 @@ export class Office {
       const agentId = this.binder.idOf(a.key);
       if (agentId === null) continue;
       const permission = this.permission.cardFor(agentId);
+      const state = this.opts.store.get(agentId);
+      const question = !state
+        ? undefined
+        : [...state.activeToolNames.values()].includes(QUESTION_TOOL)
+          ? ('tool' as const)
+          : state.questionOffset !== undefined
+            ? ('text' as const)
+            : undefined;
       // D3: a Worker is listed under its project (a Lead's project is its own name).
       const project = a.key.startsWith('engine:') ? this.engine?.projectOf(a.name) : null;
       const resting = a.transcript ? null : this.restingTranscript(a);
@@ -2765,6 +2788,7 @@ export class Office {
             ...(this.messenger.pickerUp(a.name) && { picker: true }),
           }),
         ...(permission && { permission }),
+        ...(question && { question }),
       });
     }
     return [...out, ...gone];

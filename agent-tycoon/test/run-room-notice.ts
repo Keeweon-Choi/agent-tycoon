@@ -287,13 +287,16 @@ async function main() {
     const toast = page.locator('[role="status"][data-cause]');
     const sawToast = await toast.first().waitFor({ timeout: 30_000 }).then(() => true, () => false);
     if (sawToast) await page.screenshot({ path: path.join(OUT, 'desktop-toast.png') });
-    const items = page.locator('[data-testid="notice-item"]');
-    await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    for (const end = Date.now() + 30_000; (await items.count()) < 2; await wait(300))
-      if (Date.now() > end) throw new Error(`bell has ${await items.count()} notices, not 2`);
-    const texts = await items.allInnerTexts();
-    console.log(`bell: ${JSON.stringify(texts)}`);
-    await page.screenshot({ path: path.join(OUT, 'desktop-bell.png') });
+    // T-242: the 알림 window lists who waits; the notices are read from the store (name · text).
+    type Kept = { name: string; text: string };
+    const stored = (p: typeof page) =>
+      p.evaluate(() =>
+        (JSON.parse(localStorage.getItem('agty.notices') ?? '[]') as Kept[]).map((n) => `${n.name} ${n.text}`),
+      );
+    for (const end = Date.now() + 30_000; (await stored(page)).length < 2; await wait(300))
+      if (Date.now() > end) throw new Error(`the store has ${(await stored(page)).length} notices, not 2`);
+    const texts = await stored(page);
+    console.log(`notices: ${JSON.stringify(texts)}`);
     check(
       texts.length === 2 &&
         ['alpha', 'beta'].every((m) =>
@@ -302,7 +305,7 @@ async function main() {
               t.includes(`출시팀 · ${m}`) && t.includes(fixture.replies[m]),
           ),
         ),
-      'desktop bell: two notices, "출시팀 · <member>" each with what that member wrote (no generic room line)',
+      'desktop: two notices, "출시팀 · <member>" each with what that member wrote (no generic room line)',
     );
     const toasts = await page.evaluate(() => (window as unknown as { __toasts: string[] }).__toasts);
     console.log(`toasts: ${JSON.stringify(toasts)}`);
@@ -312,15 +315,12 @@ async function main() {
     );
     check(
       !texts.some((t) => t.includes('단톡방에 답이 왔어요')),
-      'desktop bell: no "a reply arrived in the room" line',
+      'desktop: no "a reply arrived in the room" notice',
     );
     // The phone has the same two.
-    await phone.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').tap();
-    const phoneItems = phone.locator('[data-testid="notice-item"]');
-    for (const end = Date.now() + 30_000; (await phoneItems.count()) < 2; await wait(300))
-      if (Date.now() > end) throw new Error(`phone bell has ${await phoneItems.count()}, not 2`);
-    await phone.screenshot({ path: path.join(OUT, 'phone-bell.png') });
-    check((await phoneItems.count()) === 2, 'phone bell: two notices');
+    for (const end = Date.now() + 30_000; (await stored(phone)).length < 2; await wait(300))
+      if (Date.now() > end) throw new Error(`phone has ${(await stored(phone)).length} notices, not 2`);
+    check((await stored(phone)).length === 2, 'phone: two notices');
     // The turns end by themselves later: Web Push, one per member, same title and preview.
     const roomPushes = () => pushed.filter((p) => String(p.url).includes('open=room'));
     await eventually('both room pushes went out', () => roomPushes().length >= 2, 40_000);

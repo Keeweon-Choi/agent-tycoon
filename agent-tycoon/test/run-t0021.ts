@@ -428,16 +428,7 @@ async function main() {
     await page.keyboard.press('Escape');
     await full.waitFor({ state: 'detached' });
 
-    await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click(); // T-0070: the events are in the 알림 list
-    const feed = await page.getByTestId('notice-list').innerText();
-    check(
-      feed.includes('GPU 차례 옴: alpha') &&
-        feed.includes('GPU 줄 섬: alpha') &&
-        feed.includes('한도를 기다려요'),
-      '알림 list: gpu_* and codex_* in words',
-    );
-    await shot('desktop-feed');
-    await page.getByTestId('cc-seg-notices').click();
+    // T-242: the 알림 window lists who waits, not the feed's events (the 알림 list that checked gpu_* and codex_* in words is gone).
 
     // The Codex end notice (T-0039): a task that ends while the office is open.
     cli(['codex', 'spec-done.md']);
@@ -450,11 +441,9 @@ async function main() {
     );
     await shot('desktop-codex-toast');
     await page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-    const items = await page.locator('[data-testid="notice-item"]').allTextContents();
-    check(
-      items.some((t) => t.includes('🏁') && t.includes('끝났어요')),
-      `notices: the Codex end (${items.join(' | ')})`,
-    );
+    // T-242: the 알림 window's bottom line counts the finished work not looked at yet.
+    const ended = (await page.getByTestId('notice-who-ended').textContent({ timeout: 10_000 }).catch(() => '')) ?? '';
+    check(/끝난 작업/.test(ended), `notices: the Codex end in the bottom line (${ended})`);
     await shot('desktop-notices');
     await page.getByTestId('cc-seg-notices').click();
 

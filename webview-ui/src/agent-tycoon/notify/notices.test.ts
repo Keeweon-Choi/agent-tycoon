@@ -17,16 +17,13 @@ import {
 } from '../messenger/messengerStore.js';
 import { agtyHandleMessage, agtyResetForTests } from '../officeStore.js';
 import { runsProject, setRunsProject } from '../panels/runsFilter.js';
-import { mergeNews } from './newsList.js';
 import {
   agtyNotice,
   agtyNoticeEvent,
   agtyNoticeReplay,
   agtyReplyNotice,
   bindNoticeOffice,
-  clearAll,
   DEFAULT_SETTINGS,
-  markAllRead,
   markNoticeRead,
   markRead,
   type Notice,
@@ -35,15 +32,14 @@ import {
   noticeSnapshot,
   noticesResetForTests,
   noticeVerdict,
-  permissionOver,
   setNoticeSettings,
   syncNoticesFromStorage,
-  unreadCount,
   waitingNoticeCause,
 } from './notices.js';
 import { openTarget } from './openTarget.js';
 
 const T0 = 1_800_000_000_000;
+const unread = (items: Notice[]) => items.filter((n) => !n.read).length;
 const ev = (over: Partial<Parameters<typeof noticeVerdict>[0]> = {}) => ({
   cause: 'turnEnd' as const,
   target: '7',
@@ -139,7 +135,7 @@ describe('notices in the office', () => {
       text: 'Finished its work',
       cause: 'turnEnd',
     });
-    expect(unreadCount(items)).toBe(1);
+    expect(unread(items)).toBe(1);
     expect(noticePulse(7, T0 + 1_000)).toBe(1_000);
     expect(noticePulse(7, T0 + NOTICE_PULSE_MS)).toBeNull();
     // Within the cooldown: nothing new.
@@ -280,6 +276,44 @@ describe('notices in the office', () => {
     });
   });
 
+  it('T-242: every job end is recorded unread; a second of one agent in the cooldown alerts nothing', () => {
+    const base = { type: 'officeEvent' as const, source: null, name: 'veteran' };
+    agtyNoticeEvent({ ...base, ts: new Date(T0).toISOString(), kind: 'job_end', summary: 'echo fail' }, T0);
+    const first = noticeSnapshot().toast;
+    agtyNoticeEvent({ ...base, ts: new Date(T0 + 1).toISOString(), kind: 'job_end', summary: 'train stop' }, T0 + 1);
+    expect(noticeSnapshot().items.map((n) => [n.text, n.read])).toEqual([
+      ['train stop', false],
+      ['echo fail', false],
+    ]);
+    expect(noticeSnapshot().toast).toBe(first); // the second alerts nothing
+  });
+
+  it('T-242: two job ends in the same second (the feed keeps whole seconds) are two; a replay of them is none', () => {
+    const base = { type: 'officeEvent' as const, source: null, name: 'veteran', ts: new Date(T0 + 5_000).toISOString() };
+    agtyNoticeReplay('h1', T0);
+    agtyNoticeEvent({ ...base, kind: 'job_end', summary: 'echo ok' }, T0 + 5_000);
+    agtyNoticeEvent({ ...base, kind: 'job_end', summary: 'echo fail' }, T0 + 5_000);
+    expect(noticeSnapshot().items.map((n) => n.text)).toEqual(['echo fail', 'echo ok']);
+    agtyNoticeReplay('h1', T0 + 6_000); // the connection came back: the feed again
+    agtyNoticeEvent({ ...base, kind: 'job_end', summary: 'echo ok' }, T0 + 6_000);
+    agtyNoticeEvent({ ...base, kind: 'job_end', summary: 'echo fail' }, T0 + 6_000);
+    expect(noticeSnapshot().items).toHaveLength(2);
+  });
+
+  it('T-242: one command ending twice (the same words, two refs) is two; the same ref again is one', () => {
+    const base = { type: 'officeEvent' as const, source: null, name: 'veteran', kind: 'job_end', summary: 'echo ok' };
+    agtyNoticeEvent({ ...base, ts: new Date(T0).toISOString(), ref: 'pid:1' }, T0);
+    agtyNoticeEvent({ ...base, ts: new Date(T0 + 2_000).toISOString(), ref: 'pid:2' }, T0 + 2_000);
+    expect(noticeSnapshot().items.map((n) => noticeGoesTo(n))).toEqual([
+      { open: 'job', id: 'pid:2' },
+      { open: 'job', id: 'pid:1' },
+    ]);
+    setup();
+    agtyNoticeEvent({ ...base, ts: new Date(T0).toISOString(), ref: 'pid:1' }, T0);
+    agtyNoticeEvent({ ...base, ts: new Date(T0 + 1).toISOString(), ref: 'pid:1' }, T0 + 1); // the other tab's
+    expect(noticeSnapshot().items).toHaveLength(1);
+  });
+
   it('NOTICE-DEDUP: a job or Codex run starting is no notice; its end is one', () => {
     const base = { type: 'officeEvent' as const, source: null, name: 'veteran' };
     for (const kind of ['job_start', 'codex_start'])
@@ -387,7 +421,7 @@ describe('messenger replies (T-0043)', () => {
     reply(T0 + NOTICE_COOLDOWN_MS);
     agtyNotice(7, 'permission', T0 + NOTICE_COOLDOWN_MS + 1_000);
     agtyNotice(8, 'permission', T0 + NOTICE_COOLDOWN_MS + 2_000); // another character's
-    expect(unreadCount(noticeSnapshot().items)).toBe(4);
+    expect(unread(noticeSnapshot().items)).toBe(4);
     openMessenger(7);
     expect(noticeSnapshot().items.filter((n) => !n.read).map((n) => [n.agentId, n.cause])).toEqual([
       [8, 'permission'],
@@ -465,44 +499,15 @@ describe('read marks and where a notice opens (T-0043, 10-22 01:3x)', () => {
     } as unknown as OfficeSnapshot);
   }
 
-  it('a notice is read when clicked (markRead), all with \ubaa8\ub450 \uc77d\uc74c; nothing else reads them', () => {
+  it('a notice is read when clicked (markRead); nothing else reads them', () => {
     withChat(true);
     agtyNotice(7, 'turnEnd', T0);
     agtyNotice(7, 'permission', T0 + 1);
     const [perm, turn] = noticeSnapshot().items;
-    expect(unreadCount(noticeSnapshot().items)).toBe(2);
+    expect(unread(noticeSnapshot().items)).toBe(2);
     markRead(turn.id);
     expect(noticeSnapshot().items.map((n) => n.read)).toEqual([false, true]);
-    markAllRead();
-    expect(unreadCount(noticeSnapshot().items)).toBe(0);
     expect(perm.id).not.toBe(turn.id);
-  });
-
-  it('clears notices and old feed events while later events and notices still appear', () => {
-    setup();
-    closeMessenger();
-    agtyNotice(7, 'turnEnd', T0);
-    clearAll(T0);
-
-    expect(noticeSnapshot().items).toEqual([]);
-    expect(unreadCount(noticeSnapshot().items)).toBe(0);
-
-    const feed = (at: number, summary: string): OfficeEvent => ({
-      type: 'officeEvent',
-      ts: new Date(at).toISOString(),
-      kind: 'compacted',
-      name: 'veteran',
-      summary,
-    });
-    const news = mergeNews(
-      noticeSnapshot().items,
-      [feed(T0, 'old feed'), feed(T0 + 1, 'new feed')],
-      noticeSnapshot().clearedAt,
-    );
-    expect(news.map((item) => item.text)).toEqual(['new feed']);
-
-    agtyNotice(7, 'permission', T0 + 2);
-    expect(unreadCount(noticeSnapshot().items)).toBe(1);
   });
 
   it('targets: a lead → its conversation (a permission ask of a background session: the terminal too); others → the character', () => {
@@ -775,32 +780,6 @@ describe('ROOM-NOTICE: each member\'s reply in a room is its own notice, like a 
   });
 });
 
-describe('FIX-PERM-RESTART: a permission notice whose wait is over', () => {
-  const notice = (lead: string): Notice => ({
-    id: 'n1',
-    cause: 'permission',
-    agentId: 7,
-    name: lead,
-    text: 'x',
-    at: 1,
-    read: false,
-    target: { open: 'chat', lead, terminal: true },
-  });
-  const rows = [
-    { name: 'alpha', provider: 'engine' },
-    { name: 'solo', provider: 'claude' },
-  ];
-  it("is over when the engine lead's contact carries no card; not while it does, nor for other leads or causes", () => {
-    expect(permissionOver(notice('alpha'), rows, [{ name: 'alpha' }])).toBe(true);
-    expect(permissionOver(notice('alpha'), rows, [{ name: 'alpha', permission: { toolId: '' } }])).toBe(false);
-    // Contacts not in yet: unknown.
-    expect(permissionOver(notice('alpha'), rows, [])).toBe(false);
-    // A Claude session's permission is not on its contact: unknown.
-    expect(permissionOver(notice('solo'), rows, [{ name: 'solo' }])).toBe(false);
-    expect(permissionOver({ ...notice('alpha'), cause: 'question' }, rows, [{ name: 'alpha' }])).toBe(false);
-  });
-});
-
 describe('U2.7: two tabs of one browser share the notice settings and list', () => {
   const store = new Map<string, string>();
   const fake = {
@@ -814,18 +793,16 @@ describe('U2.7: two tabs of one browser share the notice settings and list', () 
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('a setting or a cleared list written by the other tab is read, not written over by the next change here', () => {
+  it('a setting or an emptied list written by the other tab is read, not written over by the next change here', () => {
     const mine = { ...DEFAULT_SETTINGS, sound: true };
     setNoticeSettings(mine);
     const n = (id: string): Notice => ({ id, cause: 'job', agentId: null, name: 'x', text: 't', at: T0, read: false });
     noticesResetForTests();
     store.set('agty.notice-settings', JSON.stringify({ ...mine, sound: false }));
     store.set('agty.notices', JSON.stringify([]));
-    store.set('agty.notices-cleared-at', JSON.stringify(T0));
     syncNoticesFromStorage();
     expect(noticeSnapshot().settings.sound).toBe(false);
     expect(noticeSnapshot().items).toEqual([]);
-    expect(noticeSnapshot().clearedAt).toBe(T0);
     // The list the other tab saved is the one this tab now builds on.
     store.set('agty.notices', JSON.stringify([n('a'), n('b')]));
     syncNoticesFromStorage();

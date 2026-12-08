@@ -1908,6 +1908,7 @@ export interface MessengerContact {
   roomReply?: MessengerRoomReply;
   replies: string[];
   ownerAt?: number[];
+  question?: QuestionWait;
 }
 
 export interface PermissionWait {
@@ -1916,6 +1917,8 @@ export interface PermissionWait {
   detail?: string;
   asker?: string;
   options?: PermissionOption[];
+  since?: number;
+  more?: number;
 }
 
 export interface PermissionOption {
@@ -1929,6 +1932,12 @@ export type PermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once'
 export interface MessengerRoomReply {
   id: string;
   text: string;
+}
+
+export interface QuestionWait {
+  text: string;
+  at: number;
+  tool?: boolean;
 }
 
 export interface GroupRooms {
@@ -2179,13 +2188,13 @@ export interface ProjectImportResult {
 export interface ProjectImportItemResult {
   folder: string;
   name: string;
-  status: AnonymousSchema_1168;
+  status: AnonymousSchema_1173;
   reason?: string;
   errorCode?: string;
   errorParams?: Record<string, string | number>;
 }
 
-export type AnonymousSchema_1168 = 'added' | 'skipped' | 'failed' | 'removed';
+export type AnonymousSchema_1173 = 'added' | 'skipped' | 'failed' | 'removed';
 
 export interface ProjectImportSuggestion {
   type: 'projectImportSuggestion';
@@ -2244,10 +2253,10 @@ export interface JobDigest {
 
 export interface JobDigestStep {
   name: string;
-  state: AnonymousSchema_1196;
+  state: AnonymousSchema_1201;
 }
 
-export type AnonymousSchema_1196 = 'done' | 'running' | 'failed' | 'waiting';
+export type AnonymousSchema_1201 = 'done' | 'running' | 'failed' | 'waiting';
 
 export interface JobDigestLine {
   text: string;
@@ -2914,7 +2923,7 @@ export interface ReviewNoteWrite {
   requestId: string;
   project: string;
   task: string;
-  op: AnonymousSchema_1532;
+  op: AnonymousSchema_1537;
   id?: string;
   file?: string;
   side?: 'new';
@@ -2923,7 +2932,7 @@ export interface ReviewNoteWrite {
   body?: string;
 }
 
-export type AnonymousSchema_1532 = 'add' | 'edit' | 'delete';
+export type AnonymousSchema_1537 = 'add' | 'edit' | 'delete';
 
 export interface ReviewSend {
   type: 'reviewSend';
@@ -3090,10 +3099,10 @@ export interface GroupThread {
   requestId: string;
   room: string;
   posts: string[];
-  mode?: AnonymousSchema_1632;
+  mode?: AnonymousSchema_1637;
 }
 
-export type AnonymousSchema_1632 = 'probe' | 'fold';
+export type AnonymousSchema_1637 = 'probe' | 'fold';
 
 export interface GroupPost {
   type: 'groupPost';
@@ -3106,14 +3115,14 @@ export interface GroupPost {
 export interface GroupAction {
   type: 'groupAction';
   requestId: string;
-  action: AnonymousSchema_1639;
+  action: AnonymousSchema_1644;
   id?: string;
   name?: string;
   members?: string[];
   on?: boolean;
 }
 
-export type AnonymousSchema_1639 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
+export type AnonymousSchema_1644 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
 
 export interface SlashCommands {
   type: 'slashCommands';
@@ -3340,12 +3349,12 @@ export interface PushSubscribe {
   kindsOff?: NoticeKind[];
   subagents: boolean;
   remoteTurnEnds?: boolean;
-  lang?: AnonymousSchema_1760;
+  lang?: AnonymousSchema_1765;
 }
 
 export type NoticeKind = 'turnEnd' | 'attention' | 'job' | 'reply';
 
-export type AnonymousSchema_1760 = 'en' | 'ko';
+export type AnonymousSchema_1765 = 'en' | 'ko';
 
 export interface PushUnsubscribe {
   type: 'pushUnsubscribe';
@@ -3417,19 +3426,19 @@ export interface AgentCliRecheck {
 
 export interface AgentRulesRequest {
   type: 'agentRulesRequest';
-  language: AnonymousSchema_1789;
+  language: AnonymousSchema_1794;
   text?: string;
   useBuiltInRules?: boolean;
 }
 
-export type AnonymousSchema_1789 = 'ko' | 'en';
+export type AnonymousSchema_1794 = 'ko' | 'en';
 
 export interface NewAgentPermissionRequest {
   type: 'newAgentPermissionRequest';
-  mode: AnonymousSchema_1793;
+  mode: AnonymousSchema_1798;
 }
 
-export type AnonymousSchema_1793 = 'ask' | 'bypass';
+export type AnonymousSchema_1798 = 'ask' | 'bypass';
 
 export interface DelegationDecision {
   type: 'delegationDecision';

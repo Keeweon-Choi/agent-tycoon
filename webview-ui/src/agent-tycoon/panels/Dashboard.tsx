@@ -11,7 +11,7 @@ import { t } from '../../i18n/index.js';
 import { lookByName } from '../characters/looks.js';
 import { timeAgo } from '../format.js';
 import { PixelIcon } from '../game/parts.js';
-import { isFeedNoise } from '../notify/newsList.js';
+import { isFeedNoise } from '../notify/feedNoise.js';
 import { useAgtyStore } from '../officeStore.js';
 import { serverLine } from '../serverText.js';
 import { activityIcon } from './dashboardModel.js';

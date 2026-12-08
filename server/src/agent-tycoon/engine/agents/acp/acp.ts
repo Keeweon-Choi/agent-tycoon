@@ -74,9 +74,9 @@ export interface AcpAgentOptions {
   home: string;
   /** The engine's clean environment (read at each start). */
   env: () => NodeJS.ProcessEnv;
-  /** The owner's card: the chosen option's id, or null (no decision). `signal` ends the wait. */
-  /** The owner's option, null (no decision), or false: a newer request took its card (cancel it). */
-  ask: (name: string, ask: AcpAsk, signal: AbortSignal) => Promise<string | false | null>;
+  /** The owner's card: the chosen option's id, or null (no decision). `signal` ends the wait. A
+   *  request asked while another is up waits behind it in the office's line (T-242). */
+  ask: (name: string, ask: AcpAsk, signal: AbortSignal) => Promise<string | null>;
   log: (line: string) => void;
   /** Tests shorten the start and stop waits. */
   timing?: { startMs?: number; closeMs?: number; killMs?: number };
@@ -439,8 +439,6 @@ export class AcpAgent implements AgentProvider {
         });
         if (chosen && !done.aborted && options.some((x) => x.optionId === chosen))
           return { outcome: { outcome: 'selected' as const, optionId: chosen } };
-        // M2: a newer request took the card: this one ends now, or the agent's turn waits on it forever.
-        if (chosen === false) return CANCELLED;
       } else this.o.log(`acp ${this.id} "${conn.name}": a permission request with no valid option; left open`);
       await aborted(done);
     } catch (err) {

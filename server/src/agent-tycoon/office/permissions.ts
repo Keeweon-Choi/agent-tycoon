@@ -3,7 +3,13 @@ import { createHash, randomBytes } from 'crypto';
 import { refused } from '../../../../core/src/agent-tycoon/serverText.js';
 import type { PermissionAnswerResult, PermissionOption, PermissionWait } from '../../../../core/src/messages.js';
 import type { AgentStateStore } from '../../agentStateStore.js';
-import { PTY_PERMISSION_READY_MS, PTY_PERMISSION_READY_POLL_MS, PTY_PERMISSION_WAIT_MS } from '../../constants.js';
+import {
+  PERMISSION_CARD_GAP_MS,
+  PTY_PERMISSION_DECIDED_MS,
+  PTY_PERMISSION_READY_MS,
+  PTY_PERMISSION_READY_POLL_MS,
+  PTY_PERMISSION_WAIT_MS,
+} from '../../constants.js';
 import { hookProviders } from '../../providers/index.js';
 import type { Conversations } from '../conversations.js';
 import type { Typist } from '../engine/messenger.js';
@@ -26,6 +32,8 @@ import { STEPUP_REQUIRED } from '../shell/gate.js';
 interface PermissionEntry {
   /** Which wait (a new episode gets a new one): a screen read answers only its own. */
   wait: number;
+  /** T-242: when this daemon first saw it (PermissionWait.since). */
+  since: number;
   asker?: string;
   /** The card from the transcripts, and the words an answer must find in the dialog. */
   transcript: PermissionWait & { match: string[] };
@@ -34,7 +42,7 @@ interface PermissionEntry {
   dialog?: string;
   /** TERM-P3: a PTY agent's PermissionRequest hook waits on this card: 허용/거부 is its decision.
    *  ACP-1: an ACP agent's request: the option pressed (one of `options`). */
-  hook?: (decision: { allow: boolean; optionId?: string } | null, replaced?: true) => void;
+  hook?: (decision: { allow: boolean; optionId?: string } | null) => void;
   /** ACP-1: what the ACP agent offers; an answer must name one of these. */
   options?: PermissionOption[];
   /** FIX-PERM-RESTART: a PTY terminal's own dialog, answered only there (syncPty keeps it). */
@@ -62,13 +70,32 @@ export interface PermissionDeps {
   ptyAsks(id: number): boolean;
 }
 
+/**
+ * The permission cards of the office's agents, one card per agent at a time.
+ *
+ * T-242, the line: a hook or ACP request asked while another is up waits behind it, oldest first.
+ * Each one's clock runs from its own ask (a hook process owns its limit, the daemon cannot extend
+ * it), so one promoted with no time left ends at once and Claude shows it in the terminal as
+ * before. After the owner answers a card, or when a card ends in any way while others wait behind
+ * it, the agent has no card for PERMISSION_CARD_GAP_MS: the bubble clears, the contacts go out
+ * without one, and requests asked meanwhile join the line; then the oldest becomes the card. The gap
+ * is the daemon's, so every page that shows `contact.permission` (the messenger's card, the
+ * 개발실 pane, the 알림 window, an old page) gets it: the second press of a double click finds no
+ * buttons, never those of a request the owner has not read.
+ */
 export class OfficePermissions {
   /** PERM-PROMPT: engine sessions held by a permission dialog, and what each card shows. */
   readonly waits: PermissionWaits | null;
   private readonly permissions = new Map<number, PermissionEntry>();
+  /** T-242: hook and ACP requests of an agent waiting behind its card, oldest first: each one
+   *  becomes the card when the one before it is answered or goes. */
+  private readonly behind = new Map<number, PermissionEntry[]>();
   private serial = 0;
-  /** PTY agents whose hook got the owner's answer: their terminal's dialog is that one, going. */
-  private readonly decided = new Set<number>();
+  /** PTY agents whose hook got the owner's answer: their terminal's dialog is that one, going, for
+   *  PTY_PERMISSION_DECIDED_MS (then a dialog still there is another one: syncPty runs again). */
+  private readonly decided = new Map<number, ReturnType<typeof setTimeout>>();
+  /** T-242: agents in the gap after an answer (no card), until the oldest in the line is shown. */
+  private readonly gaps = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly startedAt = Date.now();
   /** A hook card's id names this daemon's start too: an answer pressed for an older daemon's card
    *  (the serial starts again at every start) can never answer this one's. */
@@ -81,11 +108,14 @@ export class OfficePermissions {
   /** The card a contact carries, or undefined while nothing waits. */
   cardFor(agentId: number): PermissionWait | undefined {
     const p = this.permissions.get(agentId);
-    return p && this.render(p);
+    return p && this.render(p, this.behind.get(agentId)?.length);
   }
 
   dispose(): void {
     this.waits?.dispose();
+    for (const t of [...this.decided.values(), ...this.gaps.values()]) clearTimeout(t);
+    this.decided.clear();
+    this.gaps.clear();
   }
 
   /**
@@ -126,6 +156,7 @@ export class OfficePermissions {
         const before = again ? this.permissions.get(id) : undefined;
         this.permissions.set(id, {
           wait: before?.wait ?? ++this.serial,
+          since: before?.since ?? Date.now(),
           ...((asker ?? before?.asker) && { asker: asker ?? before?.asker }),
           transcript: {
             // Answerable only with words its dialog must show.
@@ -159,9 +190,12 @@ export class OfficePermissions {
     this.deps.store.on('broadcast', (m) => waits.observe(m));
     this.deps.store.on('agentRemoved', (id) => {
       waits.forget(id);
-      this.permissions.get(id)?.hook?.(null);
+      for (const p of [this.permissions.get(id), ...(this.behind.get(id) ?? [])]) p?.hook?.(null);
       this.permissions.delete(id);
-      this.decided.delete(id);
+      this.behind.delete(id);
+      this.undecide(id);
+      clearTimeout(this.gaps.get(id));
+      this.gaps.delete(id);
     });
     return waits;
   }
@@ -172,7 +206,8 @@ export class OfficePermissions {
    * wait, made from the hook's tool and input (its description and whole command: 허용 approves
    * exactly that call); 허용/거부 is the hook's decision. No answer in PTY_PERMISSION_WAIT_MS, the
    * character gone, or no such PTY agent: no decision, and Claude shows its own dialog in the
-   * agent's terminal (then the card says only the terminal answers it, syncPty). Nothing is read
+   * agent's terminal (then, when nothing waits behind it, the card says only the terminal answers
+   * it, syncPty; with others behind, the line moves on after the gap). Nothing is read
    * off a screen. FIX-PERM-RESTART: a hook whose wait broke with our restart asks again with what
    * is left of its time (`waitMs`), maybe before the engine has found its registered PTY agent
    * live again (we wait for it the first PTY_PERMISSION_READY_MS of this daemon).
@@ -194,32 +229,33 @@ export class OfficePermissions {
     const id = agent();
     if (id === null || ask.gone?.aborted) return null;
     const d = await this.card(id, name, ask, 'hook', until, ask.gone);
-    return d && d !== 'replaced' ? (d.allow ? 'allow' : 'deny') : null;
+    return d ? (d.allow ? 'allow' : 'deny') : null;
   }
 
   /**
    * ACP-1: an ACP agent's session/request_permission: the same card, bubble, 🔐 notice and Web Push,
    * with one button per option it offers; the option pressed is the answer. No timeout: the request
    * holds the agent's turn, so the card stays until the owner answers, the turn is stopped or the
-   * pipe closes (`signal`). The character gone or no such agent: null (no decision). False: a newer
-   * request of the same agent took this card's place (M2: answer this one `cancelled` now, so the
-   * agent's turn goes on).
+   * pipe closes (`signal`). The character gone or no such agent: null (no decision). A request
+   * made while another is up waits behind it (T-242).
    */
   askAcp(
     name: string,
     ask: { tool: string; input: Record<string, unknown>; options: PermissionOption[] },
     signal: AbortSignal,
-  ): Promise<string | false | null> {
+  ): Promise<string | null> {
     if (!this.deps.acp?.(name) || !ask.options.length) return Promise.resolve(null);
     const id = this.deps.agentIdOfName(name);
     const e = id === null ? undefined : this.deps.entryOf(id);
     if (id === null || !e?.key.startsWith('engine:') || !e.bg?.id || signal.aborted) return Promise.resolve(null);
-    return this.card(id, name, ask, 'acp', null, signal).then((d) => (d === 'replaced' ? false : (d?.optionId ?? null)));
+    return this.card(id, name, ask, 'acp', null, signal).then((d) => d?.optionId ?? null);
   }
 
   /** One card a hook or an ACP request waits on (until `until`, or no timeout when null); resolves
-   *  with the owner's answer, 'replaced' (a newer ask took its place) or null. Its id names this
-   *  daemon's start (`boot`). */
+   *  with the owner's answer or null. Its id names this daemon's start (`boot`). T-242: while
+   *  another hook or ACP card of the agent is up it waits behind it (never answerable there: an
+   *  answer names the card shown), and becomes the card when the ones before it are done and the
+   *  gap after them is over (the class comment). */
   private card(
     id: number,
     name: string,
@@ -227,50 +263,59 @@ export class OfficePermissions {
     via: 'hook' | 'acp',
     until: number | null,
     signal?: AbortSignal,
-  ): Promise<{ allow: boolean; optionId?: string } | 'replaced' | null> {
-    // ponytail: one card per agent; a second ask while one is up ends the first with no decision
-    // (a hook's goes to its terminal, an ACP request is answered `cancelled`).
-    this.permissions.get(id)?.hook?.(null, true);
-    this.decided.delete(id);
-    const shown = this.permissions.has(id); // the terminal's card (syncPty): the bubble is up
+  ): Promise<{ allow: boolean; optionId?: string } | null> {
+    this.undecide(id);
+    const up = this.permissions.get(id);
+    const gap = this.gaps.has(id);
+    const queued = !!up?.hook || gap; // another hook or ACP card is up, or the gap after one: wait in the line
+    const shown = !!up || gap; // the terminal's card (syncPty) or another one: the bubble is up (or comes after the gap)
     const call = toolCall(ask.tool, ask.input);
     const detail = call.match.length ? call.match.join('\n') : call.detail;
     const wait = ++this.serial;
     return new Promise((resolve) => {
       let settled = false;
-      const done = (decision: { allow: boolean; optionId?: string } | null, replaced?: true) => {
+      const done = (decision: { allow: boolean; optionId?: string } | null) => {
         if (settled) return; // the timer, a hang-up and an answer may all come
         settled = true;
         if (timer) clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         const p = this.permissions.get(id);
+        const line = this.behind.get(id) ?? [];
         if (p?.wait === wait) {
-          if (!decision && via === 'hook' && this.deps.ptyAsks(id)) {
+          if (!decision && via === 'hook' && this.deps.ptyAsks(id) && !line.length) {
             // Claude shows its own dialog now: the same card, answered only there.
             delete p.hook;
             p.terminal = true;
             p.transcript.toolId = '';
           } else {
             this.permissions.delete(id);
-            if (decision) this.decided.add(id);
-            this.deps.store.broadcast({ type: 'agentToolPermissionClear', id });
+            if (decision) this.decide(id);
+            if (decision || line.length) this.gap(id);
+            else this.deps.store.broadcast({ type: 'agentToolPermissionClear', id });
           }
           this.deps.conversations.republish();
+        } else if (line.some((x) => x.wait === wait)) {
+          // It went (its time, a hang-up) while it waited behind: only the count changes.
+          this.behind.set(id, line.filter((x) => x.wait !== wait));
+          this.deps.conversations.republish();
         }
-        resolve(replaced ? 'replaced' : decision);
+        resolve(decision);
       };
       const onAbort = () => done(null);
       signal?.addEventListener('abort', onAbort, { once: true });
       const timer = until === null ? null : setTimeout(() => done(null), Math.max(0, until - Date.now()));
       timer?.unref?.();
-      this.permissions.set(id, {
+      const entry: PermissionEntry = {
         wait,
+        since: Date.now(),
         transcript: { toolId: `${via}:${this.boot}:${wait}`, tool: call.tool, ...(detail && { detail: maskText(detail) }), match: [] },
         screen: 'done',
         hook: done,
         ...(ask.options && { options: ask.options.map((o) => ({ optionId: o.optionId, name: maskText(o.name), kind: o.kind })) }),
-      });
-      console.log(`[agty engine] "${name}" asks a permission (${call.tool}) through ${via === 'acp' ? 'ACP' : 'its hook'}`);
+      };
+      if (queued) this.behind.set(id, [...(this.behind.get(id) ?? []), entry]);
+      else this.permissions.set(id, entry);
+      console.log(`[agty engine] "${name}" asks a permission (${call.tool}) through ${via === 'acp' ? 'ACP' : 'its hook'}${queued ? ' (waits behind another)' : ''}`);
       if (!shown) this.deps.store.broadcast({ type: 'agentToolPermission', id });
       this.deps.conversations.republish();
     });
@@ -289,23 +334,67 @@ export class OfficePermissions {
       if (id === null) continue;
       const pty = !!this.deps.inPty(a.name);
       const asks = pty && this.deps.ptyAsks(id);
-      if (!asks) this.decided.delete(id);
+      if (!asks) this.undecide(id);
+      if (this.gaps.has(id)) continue; // no card in the gap: the line's next one comes after it
       const p = this.permissions.get(id);
       // The hook's card, or a PERM-PROMPT one (`claude --bg`): not this one's to keep.
       if (p && !p.terminal) continue;
       const want = asks && !this.decided.has(id);
       if (want && !p) {
-        this.permissions.set(id, { wait: ++this.serial, transcript: { toolId: '', match: [] }, screen: 'done', terminal: true });
+        this.permissions.set(id, { wait: ++this.serial, since: Date.now(), transcript: { toolId: '', match: [] }, screen: 'done', terminal: true });
         console.log(`[agty engine] "${a.name}" waits on a permission dialog in its terminal`);
         this.deps.store.broadcast({ type: 'agentToolPermission', id });
         changed = true;
       } else if (!want && p) {
         this.permissions.delete(id);
-        this.deps.store.broadcast({ type: 'agentToolPermissionClear', id });
+        if (!this.next(id)) this.deps.store.broadcast({ type: 'agentToolPermissionClear', id });
         changed = true;
       }
     }
     if (changed) this.deps.conversations.republish();
+  }
+
+  /** T-242: the oldest request waiting behind becomes agent `id`'s card; false when none waits.
+   *  A card shown is a new request: an earlier answer no longer hides the terminal's dialog. */
+  private next(id: number): boolean {
+    const [first, ...rest] = this.behind.get(id) ?? [];
+    if (rest.length) this.behind.set(id, rest);
+    else this.behind.delete(id);
+    if (first) {
+      this.permissions.set(id, first);
+      this.undecide(id);
+    }
+    return !!first;
+  }
+
+  /** T-242: no card for PERMISSION_CARD_GAP_MS (the class comment), then the oldest in the line. */
+  private gap(id: number): void {
+    clearTimeout(this.gaps.get(id));
+    this.deps.store.broadcast({ type: 'agentToolPermissionClear', id });
+    const t = setTimeout(() => {
+      this.gaps.delete(id);
+      if (!this.next(id)) return this.syncPty(); // a terminal's dialog skipped in the gap gets its card now
+      this.deps.store.broadcast({ type: 'agentToolPermission', id });
+      this.deps.conversations.republish();
+    }, PERMISSION_CARD_GAP_MS);
+    t.unref?.();
+    this.gaps.set(id, t);
+  }
+
+  /** The owner answered agent `id`'s hook: its terminal's dialog is that one, closing, for a while. */
+  private decide(id: number): void {
+    this.undecide(id);
+    const t = setTimeout(() => {
+      this.decided.delete(id);
+      this.syncPty(); // a dialog still in the terminal is another request now
+    }, PTY_PERMISSION_DECIDED_MS);
+    t.unref?.();
+    this.decided.set(id, t);
+  }
+
+  private undecide(id: number): void {
+    clearTimeout(this.decided.get(id));
+    this.decided.delete(id);
   }
 
   /**
@@ -332,7 +421,7 @@ export class OfficePermissions {
   }
 
   /** PERM-PROMPT: the card a contact carries (never the words an answer matches against). */
-  private render(p: PermissionEntry): PermissionWait {
+  private render(p: PermissionEntry, more = 0): PermissionWait {
     const screen = p.dialog ? dialogCard(p.dialog) : null;
     const detail = screen?.detail && maskText(screen.detail);
     const shown = screen
@@ -346,7 +435,13 @@ export class OfficePermissions {
           ...(detail && { detail }),
         }
       : (({ match: _match, ...card }) => card)(p.transcript);
-    return { ...shown, ...(p.asker && { asker: p.asker }), ...(p.options && { options: p.options }) };
+    return {
+      ...shown,
+      ...(p.asker && { asker: p.asker }),
+      ...(p.options && { options: p.options }),
+      since: p.since,
+      ...(more > 0 && { more }),
+    };
   }
 
   /** PERM-PROMPT: 허용/거부 on a card: privileged like typing into that session's terminal; a key

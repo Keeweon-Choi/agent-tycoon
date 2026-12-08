@@ -9,7 +9,7 @@
  */
 import { useSyncExternalStore } from 'react';
 
-import { askedParts } from '../../../../core/src/agent-tycoon/questionTag.js';
+import { cutAsked, stripQuestionTags, whatItAsks } from '../../../../core/src/agent-tycoon/questionTag.js';
 import type { ChatItem } from '../../../../core/src/messages.js';
 import { MSG_QUESTION_SENTENCES, MSG_TYPE_MAX_MS, MSG_TYPE_SENTENCE_MS, MSG_TYPE_TICK_MS } from '../../constants.js';
 import { splitSentences } from './sentences.js';
@@ -59,19 +59,20 @@ export function skipsTyping(e: Pick<KeyboardEvent, 'key' | 'target' | 'ctrlKey' 
 /** The first `count` characters (code points, so an emoji is never split). */
 export const typedSlice = (text: string, count: number): string => Array.from(text).slice(0, count).join('');
 
-/** Cut a request to its last MSG_QUESTION_SENTENCES sentences, keeping its end visible. */
-function cutQuestionText(text: string): string {
+/** Cut an asking line to its last `max` sentences, keeping its end (the question) visible. */
+function cutQuestionText(text: string, max: number): string {
   const sentences = splitSentences(text);
-  return sentences.length > MSG_QUESTION_SENTENCES ? `\u2026${sentences.slice(-MSG_QUESTION_SENTENCES).join('').trim()}` : text;
+  return sentences.length > max ? `\u2026${sentences.slice(-max).join('').trim()}` : text;
 }
 
-/** A question wait's request: tagged asking lines, or otherwise the lead's final paragraph, each cut at its end. */
+/** A question wait's request: what the lead's last text asks (core whatItAsks, the 알림 window's words
+ *  too), MSG_QUESTION_SENTENCES sentences at most: the asking line kept (its end when it alone is longer),
+ *  the lines after it cut at the tail. */
 export function questionText(items: readonly Pick<ChatItem, 'kind' | 'text'>[] | undefined): string {
   const last = [...(items ?? [])].reverse().find((i) => i.kind === 'assistant')?.text.trim() ?? '';
-  const parts = askedParts(last).map(cutQuestionText);
-  if (parts.length) return parts.length === 1 ? parts[0] : parts.map((part) => `- ${part}`).join('\n');
-  const para = last.split(/\n\s*\n/).at(-1)?.trim() ?? '';
-  return cutQuestionText(para);
+  // A tag is no sentence of its own: the sentences are counted line by line without them.
+  const sentences = (text: string) => text.split('\n').reduce((n, line) => n + splitSentences(stripQuestionTags(line)).length, 0);
+  return cutAsked(whatItAsks(last), MSG_QUESTION_SENTENCES, sentences, cutQuestionText);
 }
 
 /** A folded quest: what was asked, the answer and when (the stamp's words come from `allow`). */

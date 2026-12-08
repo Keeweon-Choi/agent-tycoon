@@ -991,8 +991,7 @@ async function main() {
       'opening it marks it read',
     );
 
-    // A turn end with the messenger closed: its notice opens the conversation; the
-    // bell's list keeps it unread until clicked, 모두 읽음 clears the badge.
+    // A turn end with the messenger closed: one notice, kept unread.
     await page.getByRole('button', { name: '메신저 닫기' }).click();
     type Kept = { id: string; name: string; cause: string; read: boolean };
     const deltaNotices = () =>
@@ -1015,36 +1014,11 @@ async function main() {
     }
     await page.waitForTimeout(4_000); // a turn end and its reply arrive apart; they pair into one
     const added = await freshDelta();
-    const bell = page.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]');
-    await bell.click();
-    const items = page.getByTestId('notice-item');
-    const deltaItems = items.filter({ hasText: 'delta' });
+    // T-242: the 알림 window lists who waits, not notices: the stored notice is checked, the bell's list is gone.
     check(
-      added.length === 1 &&
-        added[0].cause === 'reply' &&
-        !added[0].read &&
-        (await deltaItems.first().getAttribute('data-read')) === 'false' &&
-        (await page.getByTestId('notice-unread').count()) === 1,
-      `delta's turn end and reply are one notice (${added.map((n) => n.cause).join(',')}), unread while the bell is open`,
+      added.length === 1 && added[0].cause === 'reply' && !added[0].read,
+      `delta's turn end and reply are one notice (${added.map((n) => n.cause).join(',')}), kept unread`,
     );
-    await shot(page, 'desktop-bell');
-    await deltaItems.first().click();
-    await conv('delta').getByText('delta: 정리 끝났어요.').waitFor();
-    check(true, "a click on delta's notice in the bell opens its conversation");
-    await bell.click();
-    check(
-      (await items.filter({ hasText: 'delta' }).first().getAttribute('data-read')) === 'true',
-      'the clicked notice is read',
-    );
-    say('gamma', 'assistant', 'gamma: 하나 더 있어요.');
-    say('alpha', 'assistant', 'alpha: 저도요.');
-    await page.getByTestId('cc-seg-notices').click(); // the bell's panel
-    await page.getByTestId('notice-unread').waitFor({ timeout: 15_000 });
-    await bell.click();
-    await page.getByTestId('notice-mark-all').click();
-    await page.getByTestId('notice-unread').waitFor({ state: 'detached' });
-    check(true, '모두 읽음 clears the bell badge');
-    await page.getByTestId('cc-seg-notices').click();
 
     // Drafts: kept when the conversation closes, on a switch, a closed messenger, a reload.
     await tabs.getByRole('tab', { name: /^alpha/ }).click();

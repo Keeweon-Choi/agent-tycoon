@@ -618,9 +618,14 @@ function resultText(content: unknown): string {
     .join('\n');
 }
 
-/** The agent's own short label for a tool call, when the transcript carries one. */
+/** The question tool: the agent stopped mid-turn on a question to the owner (T-242 reads its words). */
+export const QUESTION_TOOL = 'AskUserQuestion';
+
+/** The agent's own short label for a tool call, when the transcript carries one; for the question
+ *  tool, its (first) question (T-242). */
 export function toolDescription(input: unknown): string | undefined {
-  const description = (input as { description?: unknown } | undefined)?.description;
+  const o = input as { description?: unknown; questions?: Array<{ question?: unknown }> } | undefined;
+  const description = o?.description ?? (Array.isArray(o?.questions) ? o.questions[0]?.question : undefined);
   if (typeof description !== 'string') return undefined;
   const trimmed = description.trim();
   return trimmed ? maskText(trimmed).slice(0, TOOL_DESC_MAX) : undefined;

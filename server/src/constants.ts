@@ -375,6 +375,13 @@ export const PTY_PERMISSION_WAIT_MS = 4 * 60_000;
  *  agent: for this long after the start its ask waits for the agent (looking this often). */
 export const PTY_PERMISSION_READY_MS = 30_000;
 export const PTY_PERMISSION_READY_POLL_MS = 500;
+/** T-242: after the owner answers a hook or ACP card (or one ends while others wait behind it) the
+ *  agent shows no card this long: a second press of a double click finds no buttons, never the
+ *  next request's. The oldest request in the line becomes the card after it. */
+export const PERMISSION_CARD_GAP_MS = 1_500;
+/** T-242: a PTY terminal's dialog this long after the owner's answer through its hook is another
+ *  request (the answered one has closed): it gets the terminal's card again. */
+export const PTY_PERMISSION_DECIDED_MS = 5_000;
 /** Claude Code's own limit on that hook (seconds): above our wait, so our "no decision" comes first. */
 export const PTY_PERMISSION_HOOK_S = 270;
 /** T-241: Claude Code's limit on a sub-agent hook (seconds); the CLI gives up on the daemon well before. */

@@ -12,7 +12,7 @@ import {
 } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { timeAgo } from '../format.js';
-import { isFeedNoise } from '../notify/newsList.js';
+import { isFeedNoise } from '../notify/feedNoise.js';
 import type { AgtySnapshot } from '../officeStore.js';
 import { spanText } from '../panels/jobs.js';
 import { serverLine } from '../serverText.js';

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import { plainText } from '../../../../core/src/agent-tycoon/plainText.js';
-import { askedParts, splitQuestionTags, stripQuestionTags, tagText } from '../../../../core/src/agent-tycoon/questionTag.js';
+import {
+  askedParts,
+  cutAsked,
+  splitQuestionTags,
+  stripQuestionTags,
+  tagText,
+  whatItAsks,
+} from '../../../../core/src/agent-tycoon/questionTag.js';
 
 describe('question tags', () => {
   it('reads a valid name', () => {
@@ -78,5 +85,60 @@ describe('question tags', () => {
       'Should I close the trial? ⟨q:close-trial⟩',
       'Should I rename the panel? ⟨q:rename-panel⟩',
     ]);
+  });
+});
+
+describe('T-242: what a text asks (whatItAsks), one answer for the window, the bell and the card', () => {
+  const Q = '\u27e8q:pick-color\u27e9';
+  it("the owner's case: the tagged line in the middle, not the files after it", () => {
+    const text = ['Two mockups are ready.', '', `- Which colour should the buttons be? ${Q}`, '', '**Files**', '- a.png', '- b.png'].join('\n');
+    expect(whatItAsks(text)).toBe(`Which colour should the buttons be? ${Q}`);
+  });
+
+  it('"Which one?" and the list of five under it (its own paragraph), the question line first', () => {
+    const text = ['I made five.', '', 'Which one?', '', '- red', '- blue', '- green', '- black', '- white'].join('\n');
+    expect(whatItAsks(text)).toBe('Which one?\n\n- red\n- blue\n- green\n- black\n- white');
+  });
+
+  it('a question followed by a fenced block with a blank line in it: the question and the block', () => {
+    const text = ['Done.', '', 'Shall I apply this patch?', '```', 'a = 1', '', 'b = 2?', '```'].join('\n');
+    expect(whatItAsks(text)).toBe('Shall I apply this patch?\n```\na = 1\n\nb = 2?\n```');
+  });
+
+  it('a tag alone on its line borrows the line above it', () => {
+    expect(whatItAsks(`Ship it today?\n${Q}\n\nNotes follow.`)).toBe(`Ship it today? ${Q}`);
+  });
+
+  it('no question mark at all: the last paragraph', () => {
+    expect(whatItAsks('Did the work.\n\nTell me the colour you want.')).toBe('Tell me the colour you want.');
+  });
+
+  it('a very long last paragraph is cut at its front by the caller (its end asks), a long list at its tail', () => {
+    const long = `${'word '.repeat(100)}done.`;
+    expect(whatItAsks(`Hi.\n\n${long}`)).toBe(long);
+    const chars = (x: string) => x.length;
+    const front = (line: string, max: number) => `\u2026${line.slice(1 - max)}`;
+    expect(cutAsked(long, 20, chars, front)).toBe(`\u2026${long.slice(-19)}`);
+    const list = whatItAsks(['Which one?', '- red', '- blue', '- green'].join('\n'));
+    expect(cutAsked(list, 22, chars, front)).toBe('Which one?\n- red\n\u2026');
+  });
+  it('a tag with no words above it asks nothing readable: the next rule reads the text', () => {
+    expect(whatItAsks(`${Q}\n\nWhich colour should it be?\n- red\n- blue`)).toBe('Which colour should it be?\n- red\n- blue');
+    expect(whatItAsks(`${Q}\n\nDone.\n\nTell me the colour.`)).toBe('Tell me the colour.');
+  });
+
+  // The daemon reads this on every contacts republish while a Lead waits on a question, so one agent's
+  // text must not hold it: a scan back from every tag-only line took 5-7 s on these 100 kB shapes. The
+  // bound is loose on purpose (they take milliseconds now), so a busy PC does not fail it.
+  it('stays linear on 100 kB of tag-only lines, with and without one line of words above', () => {
+    const tagsOnly = `${'\u27e8q:ab\u27e9\n'.repeat(12_500)}`;
+    const listed = `Pick one?\n${'- \u27e8q:ab\u27e9\n'.repeat(11_000)}`;
+    for (const text of [tagsOnly, listed]) {
+      const started = performance.now();
+      askedParts(text);
+      whatItAsks(text);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
+    expect(whatItAsks(listed).split('\n')[0]).toBe('- Pick one? \u27e8q:ab\u27e9');
   });
 });

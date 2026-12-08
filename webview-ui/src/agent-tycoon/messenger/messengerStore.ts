@@ -1484,7 +1484,7 @@ export function closeConversation(agentId: number): void {
   set({ open, active: snapshot.active === agentId ? (open.at(-1) ?? null) : snapshot.active });
 }
 
-/** 보내기 (`now`: 즉시 보내기): a bubble at once, then what the daemon made of it. */
+/** 보내기 (`now`: 즉시 보내기): a bubble at once, then what the daemon made of it; its request id (the bubble's). */
 export function messengerSend(
   send: (m: ChatSend | ChatView) => void,
   connected: boolean,
@@ -1493,7 +1493,7 @@ export function messengerSend(
   text: string,
   now = false,
   replyTo?: ChatReply,
-): void {
+): string {
   const requestId = `${Date.now().toString(36)}-m${++seq}`;
   const sentAt = Date.now();
   const reply = replyTo && { replyTo };
@@ -1510,11 +1510,12 @@ export function messengerSend(
   set({
     pending: { ...snapshot.pending, [agentId]: [...(snapshot.pending[agentId] ?? []), bubble] },
   });
-  if (!connected) return;
+  if (!connected) return requestId;
   send({ type: 'chatSend', requestId, name, text, ...(now && { now }), ...reply });
   // An older window on screen takes no live appends: the tail comes back (chatView answers in
   // full), so the boss's own message and the answer to it show.
   if (snapshot.historyWindowed[agentId]) send({ type: 'chatView', agentId, on: true });
+  return requestId;
 }
 
 /** PERM-PROMPT: 허용 (`allow`) or 거부 on a lead's permission card about call `toolId`. */

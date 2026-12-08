@@ -1,11 +1,10 @@
 /**
- * T-0039: the notice toast (mounted once, at the app's top level) and the
- * 알림 icon's list and the notice settings. A tap on either marks
- * that notice read and opens where it came from (T-0043, the app's `onOpen`):
+ * T-0039: the notice toast (mounted once, at the app's top level) and the notice settings (the 알림
+ * window's gear, T-242). A tap on the toast marks that notice read and opens where it came from (T-0043, the app's `onOpen`):
  * a lead's conversation in the messenger, the 작업 or Codex card, or the
  * character (selected and followed; on a phone, back to the office).
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { CharacterMugShot } from '../../components/CharacterMugShot.js';
 import { Button } from '../../components/ui/Button.js';
@@ -14,10 +13,6 @@ import { t, useLanguage } from '../../i18n/index.js';
 import type { OfficeState } from '../../office/engine/officeState.js';
 import { transport } from '../../transport/index.js';
 import { FloatingToast } from '../FloatingToast.js';
-import { useAgtyStore } from '../officeStore.js';
-import { useNow } from '../workbench/workbenchStore.js';
-import { mergeNews } from './newsList.js';
-import { NoticeCenter } from './NoticeCenter.js';
 import {
   bindNoticeOffice,
   dismissNoticeToast,
@@ -30,7 +25,6 @@ import {
   type NoticeKind,
   type NoticeTarget,
   setNoticeSettings,
-  unreadCount,
   useNotices,
 } from './notices.js';
 import {
@@ -220,7 +214,7 @@ function PushRow() {
   );
 }
 
-function NoticeSettingsView() {
+export function NoticeSettingsView() {
   const { settings } = useNotices();
   const kinds = Object.keys(KIND_LABEL) as NoticeKind[];
   return (
@@ -265,102 +259,6 @@ function NoticeSettingsView() {
       />
       <p className="text-sm text-text-muted mt-8">{t('notice.cooldownNote')}</p>
       <PushRow />
-    </div>
-  );
-}
-
-/** What the 알림 head says where things stand (settings, the unread count or "all caught up"). */
-export function NoticeStatus({ view, unread }: { view: 'list' | 'settings'; unread: number }) {
-  return view === 'settings' ? (
-    <p className="nc-headline">{t('notice.settings')}</p>
-  ) : unread > 0 ? (
-    <p className="nc-headline" data-testid="notice-unread">
-      <span className="nc-dot" aria-hidden="true" />
-      <span className="truncate">{t('noticeB.unread', { count: unread })}</span>
-    </p>
-  ) : (
-    <p className="nc-headline" data-testid="notice-allread">
-      <span className="truncate">{t('noticeB.allRead')}</span>
-    </p>
-  );
-}
-
-/** The head's button between the list and the settings. */
-export function NoticeViewToggle({
-  view,
-  onToggle,
-  className,
-}: {
-  view: 'list' | 'settings';
-  onToggle: () => void;
-  className?: string;
-}) {
-  return (
-    <Button size="sm" className={className} data-testid="notice-view-toggle" onClick={onToggle}>
-      <span className="material-symbols-sharp nc-glyph" aria-hidden="true">
-        {view === 'list' ? 'settings' : 'arrow_back'}
-      </span>
-      {view === 'list' ? t('notice.settingsShort') : t('notice.list')}
-    </Button>
-  );
-}
-
-/** The 알림 center and the notice settings: the body of the 알림 window (desktop) and page (phone).
- *  Opening it reads nothing: a click on a notice reads that one, 모두 확인 all (T-0043).
- *  Events are listed, never unread (T-0070). */
-export function NoticePanel({
-  getOfficeState,
-  onOpen,
-  onClose,
-  inWindow = false,
-  phone,
-}: {
-  getOfficeState: () => OfficeState;
-  onOpen: OpenTarget;
-  /** After a row opened where it came from: the window or page gives way. */
-  onClose: () => void;
-  /** A desktop window: its body already carries the side and top padding (WINDOW_PAD). */
-  inWindow?: boolean;
-  /** The phone's page (NoticePhonePage): its head carries the status and the settings button, the filters sit behind one button. */
-  phone?: { view: 'list' | 'settings' };
-}) {
-  const { items, clearedAt } = useNotices();
-  const { events } = useAgtyStore();
-  const news = useMemo(() => mergeNews(items, events, clearedAt), [items, events, clearedAt]);
-  const [ownView, setView] = useState<'list' | 'settings'>('list');
-  const view = phone?.view ?? ownView;
-  const unread = unreadCount(items);
-  /** The list's "3분 전", ticking while the panel is open (it said 방금 for good, owner 10-26 12:53). */
-  const now = useNow();
-  return (
-    <div className={`nc ${inWindow ? '' : 'px-10 pb-8 pt-4'}`} data-testid="notice-panel">
-      {!phone && (
-        <header className="nc-head">
-          <span className="ui-card-tile ui-card" aria-hidden="true">
-            <span className="material-symbols-sharp nc-glyph">notifications</span>
-          </span>
-          <div className="nc-head-text">
-            {/* The list's title is the window's or page's own (UI-FIX 5); the headline says where things stand. */}
-            <NoticeStatus view={view} unread={unread} />
-            <p className="nc-sub">{t('noticesLook.sub')}</p>
-          </div>
-          <NoticeViewToggle view={view} onToggle={() => setView(view === 'list' ? 'settings' : 'list')} />
-        </header>
-      )}
-      {view === 'settings' ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <NoticeSettingsView />
-        </div>
-      ) : (
-        <NoticeCenter
-          news={news}
-          now={now}
-          getOfficeState={getOfficeState}
-          onOpen={onOpen}
-          onClose={onClose}
-          phone={!!phone}
-        />
-      )}
     </div>
   );
 }

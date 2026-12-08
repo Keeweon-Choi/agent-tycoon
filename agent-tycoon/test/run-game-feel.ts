@@ -871,14 +871,8 @@ async function main() {
     const sent = (type: string) => frames.filter((f) => f.includes(`"type":"${type}"`));
     const characters = () => fpg.locator('[data-testid="agent-overlay"]').count();
     const drawerFg = fpg.getByRole('complementary', { name: '사무실 정보' });
-    // T-0070: the feed's events are lines of the 알림 list (the bell's page).
-    const feedItems = async () => {
-      await fpg.locator('[data-testid="notice-bell"], [data-testid="cc-seg-notices"]').click();
-      const n = await fpg.locator('[data-testid="notice-list"] > li').count();
-      await fpg.getByTestId('cc-seg-notices').click();
-      return n;
-    };
-    const before = { characters: await characters(), feed: await feedItems() };
+    // T-242: the 알림 window no longer lists the feed's events, so only the characters are counted.
+    const before = { characters: await characters() };
     check(
       routes.length === 1 && sent('viewerVisibility').length === 1,
       'foreground: a new socket says it is visible (counted from the first frame)',
@@ -898,14 +892,14 @@ async function main() {
       newLog().includes('[agty] viewer connected (1 watching)'),
     );
     await fpg.waitForTimeout(1500); // the resync settles
-    const after = { characters: await characters(), feed: await feedItems() };
+    const after = { characters: await characters() };
     check(
       replaced >= 2500 && replaced < 6000 && sent('webviewReady').length === 2,
       `foreground: an open but dead socket is replaced after ${replaced} ms of silence (heartbeat 3 s) and the new one re-sends webviewReady`,
     );
     check(
-      after.characters === before.characters && after.feed === before.feed && before.feed > 0,
-      `foreground: the resync leaves ${after.characters} characters and ${after.feed} feed items, no duplicates`,
+      after.characters === before.characters,
+      `foreground: the resync leaves ${after.characters} characters, no duplicates`,
     );
     // Closed while hidden: no timers meanwhile, and at once when shown.
     await setPage(true);

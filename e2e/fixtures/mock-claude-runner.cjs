@@ -481,6 +481,12 @@ async function playTurn(homeDir, context, actions, askPermission, sessionHook) {
   for (const action of [...actions].sort((a, b) => (a.atMs || 0) - (b.atMs || 0))) {
     const delayMs = startedAt + (action.atMs || 0) - Date.now();
     if (delayMs > 0) await sleep(delayMs);
+    if (action.kind === 'emitHook' && action.noWait && action.payload && action.payload.hook_event_name === 'PermissionRequest') {
+      // T-242: a request asked alongside the next (parallel tool calls): the turn goes on without its answer.
+      const payload = resolveValue(action.payload, context);
+      void askPermission(payload).then((answer) => logAction(homeDir, `permission ${answer} ${JSON.stringify(payload)}`));
+      continue;
+    }
     if (action.kind === 'emitHook' && action.payload && action.payload.hook_event_name === 'PermissionRequest') {
       const asked = Date.now();
       const payload = resolveValue(action.payload, context);
