@@ -48,6 +48,7 @@ export interface Folded {
  * Items to blocks: the sayings (assistant text, any later user text) in order, each run of tool
  * calls between them one `steps` block. A result joins the oldest call still waiting for one
  * (calls and results come in the same order); a result whose call fell out of the window is dropped.
+ * T-231: one that names its `call` joins the newest waiting step of that call, none else.
  */
 export function foldTranscript(items: readonly ChatItem[]): Folded {
   const blocks: ChatBlock[] = [];
@@ -65,7 +66,8 @@ export function foldTranscript(items: readonly ChatItem[]): Folded {
       if (last?.kind === 'steps') last.steps.push(step);
       else blocks.push({ kind: 'steps', id: item.id, steps: [step] });
     } else if (item.kind === 'result') {
-      const step = waiting.shift();
+      const at = item.call === undefined ? 0 : waiting.map((s) => s.call.call).lastIndexOf(item.call);
+      const step = at < 0 ? undefined : waiting.splice(at, 1)[0];
       if (step) {
         step.result = item;
         step.failed = item.failed === true;

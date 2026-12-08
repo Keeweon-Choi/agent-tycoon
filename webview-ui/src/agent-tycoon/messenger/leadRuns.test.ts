@@ -1,7 +1,7 @@
-// T-231: a Lead's sub-agent runs in the list: which, in which order, and only the times the daemon saw.
+// T-231: a Lead's sub-agent runs and Codex tasks in the list: which, in which order, and only the times the daemon saw.
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { SubagentRun, WorkRun } from '../../../../core/src/messages.js';
+import type { CodexTask, SubagentRun, WorkRun } from '../../../../core/src/messages.js';
 import { en } from '../../i18n/en.js';
 
 let m: typeof import('./leadRuns.js');
@@ -90,6 +90,75 @@ describe('the runs under a Lead', () => {
     expect(m.runTitle(undefined, null)).toBe('Sub-agent');
     expect(m.runStateText({ running: true, start: NOW - 12 * MIN, end: null }, NOW)).toBe('Running 12 min');
     expect(m.runStateText({ running: true, start: NOW - 20_000, end: null }, NOW)).toBe('Running');
+  });
+});
+
+describe('Codex tasks among them', () => {
+  const task = (id: string, began: number, over: Partial<CodexTask> = {}): CodexTask => ({
+    id,
+    project: 'alpha',
+    state: 'running',
+    started: iso(began),
+    title: id,
+    ...over,
+  });
+  const over = (id: string, ended: number, state: CodexTask['state'] = 'done', more: Partial<CodexTask> = {}) =>
+    task(id, ended - 5 * MIN, { state, ended: iso(ended), ...more });
+  const all = (rows: { execution: string }[]) => rows.map((r) => r.execution);
+
+  it('both kinds in one order and one count: running and limit-waiting first, then what ended today, one cap', () => {
+    const r = m.leadRuns([run('sub', NOW - 20 * MIN), done('subDone', NOW - 4 * MIN)], 'alpha', DAY, [
+      task('work', NOW - 30 * MIN),
+      task('wait', NOW - 10 * MIN, { state: 'limit' }),
+      task('queued', NOW, { started: null }),
+      over('fine', NOW - 6 * MIN),
+      over('bad', NOW - 2 * MIN, 'failed'),
+      over('halted', NOW - 8 * MIN, 'stopped'),
+      over('yesterday', DAY - MIN),
+      over('a', NOW - 50 * MIN),
+      over('b', NOW - 60 * MIN),
+    ]);
+    expect(all(r.running)).toEqual(['codex:work', 'claude:sub', 'codex:wait']);
+    expect(m.foldHead(r)).toBe('Handed over \u00b7 3 running');
+    expect(all(r.today)).toEqual(['codex:bad', 'claude:subDone', 'codex:fine', 'codex:halted', 'codex:a', 'codex:b']);
+    expect(all(r.shownToday)).toEqual(all(r.today).slice(0, 5));
+  });
+
+  it("a Codex Worker's runs and another project's are not listed", () => {
+    const r = m.leadRuns([], 'alpha', DAY, [
+      task('workers', NOW, { agent: 'alpha-codex' }),
+      task('theirs', NOW, { project: 'beta' }),
+    ]);
+    expect([r.running, r.today]).toEqual([[], []]);
+    expect(m.foldHead(r)).toBeNull();
+  });
+
+  it.each<[CodexTask, string]>([
+    [task('x', NOW - 12 * MIN), 'Running 12 min'],
+    [task('x', NOW - MIN, { state: 'limit', resetAt: iso(NOW + 90 * MIN) }), 'Waiting for limit \u00b7 Resets in 1 hr 30 min'],
+    [task('x', NOW - MIN, { state: 'limit' }), 'Waiting for limit'],
+    [over('x', NOW - MIN), 'Ended @'],
+    [over('x', NOW - MIN, 'failed'), 'Failed @'],
+    [over('x', NOW - MIN, 'stopped'), 'Stopped @'],
+  ])('how it stands: %#', (x, want) => {
+    const { running, today } = m.leadRuns([], 'alpha', DAY, [x]);
+    const [row] = [...running, ...today];
+    const words = want.replace('@', clock(NOW - MIN));
+    expect(m.runStateText(row, NOW)).toBe(words);
+    // The pane says the same, by the daemon's answer.
+    const state: WorkRun['state'] = x.state === 'done' ? 'finished' : x.state === 'failed' || x.state === 'stopped' ? x.state : 'running';
+    expect(m.runStateText(m.paneState(row, { state, fileMissing: false }), NOW)).toBe(words);
+    expect(m.runStateText(m.paneState(null, { state, fileMissing: false, ...(x.ended && { ended: x.ended }) }), NOW)).toBe(
+      row.running ? en['devroom.sub.running'] : words,
+    );
+  });
+
+  it('its title, else its spec; one no longer listed is a Codex task', () => {
+    const name = (x: CodexTask) => m.runName(m.leadRuns([], 'alpha', DAY, [x]).running[0], `codex:${x.id}`);
+    expect(name(task('x', NOW, { title: 'Fix the login' }))).toBe('Fix the login');
+    expect(name(task('x', NOW, { title: null, spec: 'login.md' }))).toBe('login.md');
+    expect(m.runName(null, 'codex:gone')).toBe('Codex');
+    expect(m.runName(null, 'claude:gone')).toBe('Sub-agent');
   });
 });
 

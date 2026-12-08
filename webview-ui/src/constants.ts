@@ -5,6 +5,8 @@ import type { ColorValue } from './components/ui/types.js';
 export const ADMIN_SETUP_COMMAND = 'run_admin_setup';
 /** The desktop app's window command (lib.rs toggle_fullscreen, allowed for the office by office-keys). */
 export const TOGGLE_FULLSCREEN_COMMAND = 'toggle_fullscreen';
+/** The app command that shows a saved download in its folder (lib.rs reveal_download); the page sends an id, never a path. */
+export const REVEAL_DOWNLOAD_COMMAND = 'reveal_download';
 /** DESKTOP-ACTIONS: the window event the desktop app fires when a download ends (lib.rs on_download). */
 export const APP_DOWNLOAD_EVENT = 'agent-tycoon-download';
 

@@ -108,6 +108,8 @@ export interface PendingSend {
   refusal?: string;
   /** MSG-ACTIONS: the message this one answers (its quote shows above the text). */
   replyTo?: ChatReply;
+  /** T-231: the description of the sub-agent it is for. */
+  toRun?: string;
   /** MSG-HOLD2: opened for editing; the daemon keeps it out until a page decides. */
   held?: boolean;
   /** MSG-HOLD2: the decision this device made last: the edit cancelled or the original approved
@@ -156,7 +158,7 @@ export interface MessengerSnapshot {
   activeRoom: string | null;
   /** MSG-UI2: rooms kept as tabs beside the open conversations (a room left for the list stays here). */
   openRooms: string[];
-  /** T-231: a Lead's sub-agent run shown in its own (read-only) conversation screen, by its execution. */
+  /** T-231: a Lead's sub-agent run shown in its own conversation screen, by its execution. */
   activeRun: string | null;
   /** T-231: runs kept as tabs, at most MAX_OPEN (the oldest leaves). */
   openRuns: string[];
@@ -219,10 +221,22 @@ export interface MessengerSnapshot {
    *  terminal over it (T-81 C). Until the next send's answer, or the contact list no longer shows
    *  the lead held. */
   picker: Record<number, true>;
+  /** T-231: the words to a sub-agent's run, by its execution (this page only). */
+  runTells: Record<string, RunTell>;
   /** MSG-SPLIT: the panes (per viewer); the focused one mirrors `active`/`activeRoom`/`activeRun`. */
   split: PaneState;
   /** MSG-SPLIT: the desktop messenger is wide enough for its panes (the phone never is). */
   splitWide: boolean;
+}
+/** T-231: what is typed to a run and not sent, the send on its way, why the last one was refused, and
+ *  the one its Lead has and has not been seen to pass on yet. */
+export interface RunTell {
+  text: string;
+  sending?: { requestId: string; name: string; after: number };
+  error?: string;
+  /** `after`: the Lead's newest words in the run at the send; newer ones are it passed on. `messageId`:
+   *  the queued message, which a cancel in the Lead's conversation takes back. */
+  sent?: { name: string; after: number; messageId?: string };
 }
 /** PERM-PROMPT: one card answer: on its way (`result` absent), done, or refused (`error`). */
 export interface PermissionAnswerState {
@@ -298,6 +312,7 @@ const initial = (): MessengerSnapshot => ({
   questRecords: {},
   delivered: {},
   picker: {},
+  runTells: {},
   split: loadPanes(),
   splitWide: false,
 });
@@ -581,7 +596,7 @@ export function mergeQueued(pending: PendingSend[], queued: ChatQueued[]): Pendi
   const claimed = new Set(pending.map((p) => p.queueId));
   const unclaimed = new Map<string, number>();
   for (const q of queued)
-    if (!claimed.has(q.id)) unclaimed.set(q.text, (unclaimed.get(q.text) ?? 0) + 1);
+    if (!claimed.has(q.id) && q.toRun === undefined) unclaimed.set(q.text, (unclaimed.get(q.text) ?? 0) + 1);
   const out = pending.filter((p) => {
     if (p.requestId.startsWith(QUEUED_PREFIX) && !ids.has(p.queueId ?? '')) return false;
     const left = unclaimed.get(p.text) ?? 0;
@@ -618,6 +633,7 @@ export function mergeQueued(pending: PendingSend[], queued: ChatQueued[]): Pendi
         ...(q.edited && { edited: true }),
         ...(q.cancelled && { cancelling: false }),
         ...(q.replyTo && { replyTo: q.replyTo }),
+        ...(q.toRun !== undefined && { toRun: q.toRun }),
       };
     else
       out.push({
@@ -635,6 +651,7 @@ export function mergeQueued(pending: PendingSend[], queued: ChatQueued[]): Pendi
         ...(q.typed && { typed: true }),
         ...(q.failed && { lost: true }),
         ...(q.replyTo && { replyTo: q.replyTo }),
+        ...(q.toRun !== undefined && { toRun: q.toRun }),
       });
   }
   return out;
@@ -664,6 +681,7 @@ export function settle(
               (p.state !== 'failed' || p.unknown) &&
               !(item.messageId && p.messageId) &&
               p.text.trim() === item.text &&
+              p.toRun === item.toRun &&
               (item.at === 0 || item.at >= p.sentAt - SKEW_MS),
           );
     if (i < 0) continue;
@@ -1108,6 +1126,11 @@ export function messengerHandleMessage(
       return;
     }
     return;
+  }
+  for (const [execution, tell] of Object.entries(snapshot.runTells)) {
+    if (tell.sending?.requestId !== msg.requestId) continue;
+    const { name, after } = tell.sending;
+    return setRunTell(execution, msg.ok ? { text: '', sent: { name, after, ...(msg.messageId && { messageId: msg.messageId }) } } : { ...tell, sending: undefined, error: serverText(msg) });
   }
   for (const [id, list] of Object.entries(snapshot.pending)) {
     const i = list.findIndex((p) => p.requestId === msg.requestId);
@@ -1644,6 +1667,31 @@ export function messengerCancel(
   send({ type: 'chatCancel', requestId: `cancel:${p.queueId}:${++seq}`, name, id: p.queueId });
 }
 
+const setRunTell = (execution: string, tell: RunTell) => set({ runTells: { ...snapshot.runTells, [execution]: tell } });
+
+/** T-231: the words typed to a run (kept while the page lives, whatever tab is shown). */
+export function runTellType(execution: string, text: string): void {
+  setRunTell(execution, { ...snapshot.runTells[execution], text, error: undefined });
+}
+
+/** T-231: the sent line is done with (the Lead's words were seen in the run, or its message was cancelled):
+ *  it stays gone whatever the window of items holds later. */
+export function runTellSentOver(execution: string): void {
+  const tell = snapshot.runTells[execution];
+  if (tell?.sent) setRunTell(execution, { ...tell, sent: undefined });
+}
+
+/** T-231: the words of a run's composer, to the agent `name` that started it. They leave the box only
+ *  once the daemon took them. `after`: that agent's newest words in the run now. */
+export function runTellSend(send: (m: ChatSend) => void, connected: boolean, execution: string, name: string, after: number): void {
+  const tell = snapshot.runTells[execution];
+  if (!tell?.text.trim() || tell.sending) return;
+  if (!connected) return setRunTell(execution, { ...tell, error: t('messenger.error.disconnectedSend') });
+  const requestId = `${Date.now().toString(36)}-r${++seq}`;
+  setRunTell(execution, { ...tell, error: undefined, sending: { requestId, name, after } });
+  send({ type: 'chatSend', requestId, name, text: tell.text, run: execution });
+}
+
 /** Drop a failed bubble. */
 export function dismissSend(agentId: number, requestId: string): void {
   const list = (snapshot.pending[agentId] ?? []).filter((p) => p.requestId !== requestId);
@@ -1680,6 +1728,8 @@ export function messengerConnectionLost(): void {
       a.result || a.error ? a : { ...a, error: t('messenger.error.disconnectedResult') },
     ]),
   );
+  for (const [execution, tell] of Object.entries(snapshot.runTells))
+    if (tell.sending) setRunTell(execution, { ...tell, sending: undefined, error: t('messenger.error.disconnectedResult') });
   const lost = Object.values(snapshot.permissionAnswers).some((a) => !a.result && !a.error);
   if (changed || lost) set({ pending, ...(lost && { permissionAnswers }) });
 }

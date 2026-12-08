@@ -8,7 +8,7 @@ import { t } from '../../i18n/index.js';
 import { splitAttachmentText } from './attachments.js';
 import { BubbleAttachments } from './BubbleAttachments.js';
 import { FaceSpacer } from './Faces.js';
-import { Actionable, ActionRow, DialogueBox, FoldToggle, ReplyQuote } from './Line.js';
+import { Actionable, ActionRow, DialogueBox, FoldToggle, ReplyQuote, ToRun } from './Line.js';
 import { foldBubble } from './longMessage.js';
 import { copyText, replyDraft } from './messageActions.js';
 import type { PendingSend } from './messengerStore.js';
@@ -64,7 +64,7 @@ export function Pending({
     (!p.now || !!p.inputWait) &&
     !p.held &&
     !lost &&
-    !p.text.trimStart().startsWith('/');
+    (p.toRun !== undefined || !p.text.trimStart().startsWith('/'));
   const [open, setOpen] = useState(false);
   // Fold the words only; the attachment lines after them always show (as a sent bubble does).
   const body = splitAttachmentText(p.text).body;
@@ -120,6 +120,7 @@ export function Pending({
           fold={fold.long ? <FoldToggle open={open} toggle={() => setOpen((v) => !v)} /> : undefined}
         >
           <div className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere] max-w-full overflow-hidden">
+            {p.toRun !== undefined && <ToRun desc={p.toRun} />}
             {p.replyTo && <ReplyQuote reply={p.replyTo} open={onQuote} />}
             <BubbleAttachments
               text={p.text === body ? fold.shown : `${fold.shown}${p.text.slice(body.length)}`}

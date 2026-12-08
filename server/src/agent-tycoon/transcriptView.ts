@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 
 import { parseQuote, REPLY_QUOTE_MAX, snippet } from '../../../core/src/agent-tycoon/reply.js';
-import { koText, ROOM_NOTICE_END, ROOM_NOTICE_LINE } from '../../../core/src/agent-tycoon/serverText.js';
+import { escapeRe, koText, ROOM_NOTICE_END, ROOM_NOTICE_LINE, RUN_LINE_END, RUN_LINE_START } from '../../../core/src/agent-tycoon/serverText.js';
 import type { ChatAttachment, ChatEmployee, ChatItem, ChatReply } from '../../../core/src/messages.js';
 import { formatToolStatus } from '../providers/hook/claude/claude.js';
 import { SENT_MAX, sentLines } from './files/outbox.js';
@@ -44,7 +44,7 @@ export const CHAT_MAX_ITEMS = 80;
 /** A message is shown whole up to this: the boss's own (the chat's send limit, U-37) and an agent's reply
  *  alike. A reply cut at 4000 lost its end behind 더 보기 (T-146; the longest of 6,197 on record was 10,991).
  *  ponytail: a longer text still ends in a bare "…"; a `cut` flag the bubble can name, if one ever gets there. */
-const TEXT_MAX = 24_000;
+export const TEXT_MAX = 24_000;
 const TOOL_DESC_MAX = 200;
 /** DEVROOM-SUBVIEW: a tool call's arguments in the work view (a long heredoc is cut). */
 export const ARGS_MAX = 600;
@@ -98,9 +98,13 @@ const OUR_HEADERS = [BOSS_HEADER, PEER_HEADER, SYSTEM_HEADER, ROOM_HEADER];
  *  end: the text's first line, or a line right after a blank line (the start of each `.md` file the
  *  start hook joins into one turn, Messenger.deliverInbox). MSG-ACTIONS: a reply's header has
  *  ` ⟨re:<id>⟩` right after that mark (core/src/agent-tycoon/reply.ts REPLY_ID), and its body's first line
- *  is the quote (`> <sender>: <quote>`, quoteLine); both are part of the header here. */
-const MARKED =
-  /(^|\n\n)(\[[^\n]*\]) ⟨m:([a-z2-7]{8})⟩(?: ⟨re:([A-Za-z0-9._:-]{1,64})⟩(?:\n> ([^\n]*))?)?(?=\n)/g;
+ *  is the quote (`> <sender>: <quote>`, quoteLine); T-231: one for a sub-agent has ` ⟨run:<id>⟩` there
+ *  and messenger.ts runLine's line (its fixed words, core RUN_LINE_*, are matched exactly: an open-ended tail
+ *  takes time quadratic in the text). All of it is part of the header here. */
+const MARKED = new RegExp(
+  `(^|\\n\\n)(\\[[^\\n]*\\]) ⟨m:([a-z2-7]{8})⟩(?: ⟨re:([A-Za-z0-9._:-]{1,64})⟩(?:\\n> ([^\\n]*))?| ⟨run:([A-Za-z0-9_-]{1,64})⟩(?:\\n${escapeRe(RUN_LINE_START)}\\6 \\("([^\\n]*)${escapeRe(RUN_LINE_END)})?)?(?=\\n)`,
+  'g',
+);
 /** The boss's name in a reply's quote line (messenger.ts BOSS_NAME): absent on the wire. */
 const BOSS_NAME = '사장';
 
@@ -111,17 +115,20 @@ const BOSS_NAME = '사장';
  * mark, a mark inside a header line or in a body line, a header that is not
  * ours) stays as written and binds nothing: those pair by their header text as before.
  * MSG-ACTIONS: the reply reference and its quote line go too, and that message's
- * `replyTo`; a `⟨re:` or a `> …` line anywhere else is the sender's own text.
+ * `replyTo`; a `⟨re:` or a `> …` line anywhere else is the sender's own text. T-231: so do the
+ * sub-agent's mark and line, and `toRun` is how that run was described.
  */
-export function unmark(t: string): { text: string; messageId?: string; replyTo?: ChatReply } {
+export function unmark(t: string): { text: string; messageId?: string; replyTo?: ChatReply; toRun?: string } {
   let messageId: string | undefined;
   let replyTo: ChatReply | undefined;
+  let toRun: string | undefined;
   const text = t.replace(
     MARKED,
-    (all: string, lead: string, head: string, id: string, re?: string, quote?: string) => {
+    (all: string, lead: string, head: string, id: string, re?: string, quote?: string, run?: string, desc?: string) => {
       if (!OUR_HEADERS.some((h) => h.test(`${head}\n`))) return all;
       messageId = id;
       replyTo = undefined;
+      toRun = run && (desc ?? '');
       if (re) {
         const q = parseQuote(quote ?? '');
         // REPLY-FULL: a whole quoted original shows as the short quote it stands for.
@@ -134,7 +141,7 @@ export function unmark(t: string): { text: string; messageId?: string; replyTo?:
       return `${lead}${head}`;
     },
   );
-  return messageId ? { text, messageId, ...(replyTo && { replyTo }) } : { text: t };
+  return messageId ? { text, messageId, ...(replyTo && { replyTo }), ...(toRun !== undefined && { toRun }) } : { text: t };
 }
 
 /** TYPIST-STALE: a user turn that is only one of our marked header lines (its body went in as the
@@ -204,9 +211,10 @@ function taskNoticeText(raw: string): string {
 function sender(
   raw: string,
   taskNotification = false,
-): Pick<ChatItem, 'from' | 'fromName' | 'replyTo' | 'execution'> & { text: string } {
-  const { text: t, replyTo } = unmark(raw);
+): Pick<ChatItem, 'from' | 'fromName' | 'replyTo' | 'toRun' | 'execution'> & { text: string } {
+  const { text: t, replyTo, toRun } = unmark(raw);
   if (replyTo) return { ...sender(t, taskNotification), replyTo };
+  if (toRun !== undefined) return { ...sender(t, taskNotification), toRun };
   if (taskNotification || TASK_NOTIFICATION.test(t)) {
     const tool = /<tool-use-id\b[^>]*>\s*([\w-]{1,100})\s*<\/tool-use-id\s*>/i.exec(t)?.[1];
     return {
@@ -236,7 +244,7 @@ const PASTED = /<pasted_content\b[^>]*>\n?([\s\S]*?)\n?<\/pasted_content\b[^>]*>
 
 /** MSG-SPLIT: a header line of ours (marks and all) that starts a message in a joined turn. */
 const PART_START =
-  /(?:^|\n\n)(\[[^\n]*\](?: ⟨m:[a-z2-7]{8}⟩(?: ⟨re:[A-Za-z0-9._:-]{1,64}⟩)?)?)(?=\n)/g;
+  /(?:^|\n\n)(\[[^\n]*\](?: ⟨m:[a-z2-7]{8}⟩(?: ⟨(?:re:[A-Za-z0-9._:-]{1,64}|run:[A-Za-z0-9_-]{1,64})⟩)?)?)(?=\n)/g;
 
 /**
  * MSG-SPLIT: Claude Code joins the messages that queue up while it is busy into ONE user prompt
@@ -613,7 +621,7 @@ export function toolDescription(input: unknown): string | undefined {
   return trimmed ? maskText(trimmed).slice(0, TOOL_DESC_MAX) : undefined;
 }
 
-const clip = (t: string, max: number): string => (t.length > max ? `${t.slice(0, max)}…` : t);
+export const clip = (t: string, max: number): string => (t.length > max ? `${t.slice(0, max)}…` : t);
 
 /** DEVROOM-SUBVIEW: a tool call's arguments as a terminal shows them: `npm test`, `src/a.ts`, `path: src, glob: *.ts`. */
 export function toolArgs(input: unknown, mcp = false): string | undefined {
@@ -688,7 +696,7 @@ function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
       if (WRAPPER.test(t)) t = commandLine(t) ?? '';
       if (!t) continue;
       if (kind === 'user' && !joined && headerOnly(t)) continue;
-      let who: Pick<ChatItem, 'from' | 'fromName' | 'replyTo' | 'execution' | 'employee'> = {};
+      let who: Pick<ChatItem, 'from' | 'fromName' | 'replyTo' | 'toRun' | 'execution' | 'employee'> = {};
       let own: Pick<ChatItem, 'messageId'> & { at?: number } = {};
       if (kind === 'user') {
         // A room post (and a 공지 that rode along) stays out of the DM, message by message.

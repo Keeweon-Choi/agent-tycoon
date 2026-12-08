@@ -133,6 +133,7 @@ fn main() {
             "toggle_fullscreen",
             "toggle_on_top",
             "open_external",
+            "reveal_download",
             "ssh_password",
             "accept_host_key",
             "device_key",

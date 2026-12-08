@@ -385,6 +385,74 @@ describe.runIf(GIT_AVAILABLE && process.platform !== 'win32')(
       expect(texts.every((t) => t.startsWith(`[agty codex] 작업 ${id} `))).toBe(true);
     });
 
+    it('T-231: what was sent is kept beside the record, the bytes of the spec as it was at the start (0600)', async () => {
+      const r = rig('success');
+      const bytes = Buffer.from([0xef, 0xbb, 0xbf, ...Buffer.from('# Task\nFirst.\n'), 0xff]);
+      fs.writeFileSync(r.spec, bytes);
+      const res = await r.start();
+      fs.writeFileSync(r.spec, '# Task\nChanged after the start.\n');
+      const id = res.id as string;
+      const copy = path.join(codexDir(r.home), `${id}.prompt.md`);
+      expect(fs.readFileSync(copy)).toEqual(bytes);
+      expect(fs.statSync(copy).mode & 0o777).toBe(0o600);
+      const done = await r.until(id, (x) => x.state === 'done');
+      expect(r.calls()[0].stdin).toBe(bytes.toString('utf8'));
+      expect(done.spec).toBe(r.spec);
+    });
+
+    it('T-231: a task from before the copy is sent its spec', async () => {
+      const r = rig('success');
+      const res = await r.start();
+      fs.rmSync(path.join(codexDir(r.home), `${res.id as string}.prompt.md`));
+      await r.until(res.id as string, (x) => x.state === 'done');
+      expect(r.calls()[0].stdin).toBe('# Task\nDo the thing.\n');
+    });
+
+    it('review: a task with no copy is sent its spec as it is now, not the copy (fallback proven by other words)', async () => {
+      const r = rig('success');
+      const res = await r.start();
+      fs.rmSync(path.join(codexDir(r.home), `${res.id as string}.prompt.md`));
+      fs.writeFileSync(r.spec, '# Task\nOther words.\n');
+      await r.until(res.id as string, (x) => x.state === 'done');
+      expect(r.calls()[0].stdin).toBe('# Task\nOther words.\n');
+    });
+
+    it('review: a spec unreadable at the start (-d skips the title read) is refused as the spec, not as the record', async () => {
+      const r = rig('success');
+      fs.chmodSync(r.spec, 0o000);
+      try {
+        const res = await r.start({ desc: 'a title' });
+        expect(res).toMatchObject({ ok: false, code: 'bad_file' });
+        const dir = codexDir(r.home); // refused before any record: the folder may not even be made
+        expect(fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => !n.endsWith('.tmp')) : []).toEqual([]);
+      } finally {
+        fs.chmodSync(r.spec, 0o600);
+      }
+    });
+
+    it('T-231: a start that failed leaves no copy', async () => {
+      const r = rig('success');
+      let copied: string[] = [];
+      const dir = codexDir(r.home);
+      const codex = new CodexTasks({
+        home: r.home,
+        jobs: {
+          env: () => ({ PATH: FAKE_BIN }),
+          run: (o: Parameters<Jobs['run']>[0]) => {
+            o.codex?.prepare('1203-021500-alpha', '/nowhere.log');
+            copied = fs.readdirSync(dir).sort();
+            return { ok: false, code: 'spawn_failed', error: 'x' };
+          },
+        } as unknown as Jobs,
+        worktree: async () => ({ path: '', branch: '' }),
+        folderOf: () => null,
+      });
+      const req = { spec: r.spec, model: null, worktree: false, project: 'alpha', cwd: r.repo.folder, source: 'cli' };
+      expect(await codex.run(req)).toMatchObject({ code: 'spawn_failed' });
+      expect(copied).toEqual(['1203-021500-alpha.json', '1203-021500-alpha.prompt.md']);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    });
+
     it('D5: a Worker run: its message as the prompt (0600), -o, a new thread; summary from the last message; no notice', async () => {
       const r = rig('success');
       fs.writeFileSync(path.join(r.home, 'fake-codex.json'), JSON.stringify({ message: '고쳤어요 · 커밋 1개' }));

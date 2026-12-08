@@ -65,7 +65,7 @@ import {
   replySender,
   snippet,
 } from '../../../../core/src/agent-tycoon/reply.js';
-import { type Coded, refused, ROOM_NOTICE_END, ROOM_NOTICE_LINE } from '../../../../core/src/agent-tycoon/serverText.js';
+import { type Coded, refused, ROOM_NOTICE_END, ROOM_NOTICE_LINE, RUN_LINE_END, RUN_LINE_START } from '../../../../core/src/agent-tycoon/serverText.js';
 import { slashTextProblem } from '../../../../core/src/agent-tycoon/slashText.js';
 import { OWNER_BUSY_MS } from '../../../../core/src/constants.js';
 import type { ChatReply } from '../../../../core/src/messages.js';
@@ -161,6 +161,10 @@ export interface QueuedSend {
   /** REPLY-FULL: the body's quote line when it is not quoteLine's short one (one line): the replied
    *  message whole (fullQuote), or the short quote marked NO_ORIGINAL. */
   quote?: string;
+  /** T-231: the boss's words are for a sub-agent of `to`: its id (SendMessage takes it) and how its run
+   *  was described. The header gets ` ⟨run:<id>⟩` after the C2 mark and the body starts with runLine's
+   *  line, which asks `to` to relay the words. Never together with `replyTo`. */
+  run?: { id: string; desc: string };
   /** MSG-HOLD2: the boss opened it for editing. Kept in the queue file (a daemon restart keeps
    *  it), never expires and survives a page reload or a closed socket: only a decision ends it
    *  (the edit saved, the edit cancelled, the original approved, the message cancelled). */
@@ -287,6 +291,8 @@ export function cleanText(raw: string): string {
 
 /** C2: a message id, 8 random lowercase base32 characters (40 bits). */
 export const MESSAGE_ID = /^[a-z2-7]{8}$/;
+/** T-231: a sub-agent's id (workView.ts AGENT_FILE). */
+const RUN_AGENT = /^[A-Za-z0-9_-]{1,64}$/;
 /** A Task id as tasks.ts makes and takes them. */
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
@@ -325,15 +331,26 @@ export function fullQuote(sender: string, text: string): string {
   return `> ${replySender(sender)}: ${body}`;
 }
 
+/** T-231: a header's sub-agent mark opens with this (` ⟨run:<id>⟩`); a body's `⟨` is defanged, so only our header has it. */
+const RUN_MARK = ' ⟨run:';
+
+/** T-231: the line above words for a sub-agent: what their reader is asked to do with them. */
+const RUN_DESC_MAX = 200;
+const runDesc = (run: NonNullable<QueuedSend['run']>): string =>
+  [...defang(cleanText(run.desc)).replace(/\s+/g, ' ').trim()].slice(0, RUN_DESC_MAX).join(''); // by code point: no half a pair
+export function runLine(run: NonNullable<QueuedSend['run']>): string {
+  return `${RUN_LINE_START}${run.id} ("${runDesc(run)}${RUN_LINE_END}`;
+}
+
 /** The line in front of a message. `<from>에게서` reads right for any sender (an
  *  orchestrator, ops agent, codex) without a name list (NFR-CMP-009). With an id,
  *  it ends with the machine mark ` ⟨m:<id>⟩` (C2) that binds the replies to it. */
 export function header(
-  m: Pick<QueuedSend, 'from' | 'source' | 'created' | 'group' | 'messageId' | 'task' | 'replyTo'>,
+  m: Pick<QueuedSend, 'from' | 'source' | 'created' | 'group' | 'messageId' | 'task' | 'replyTo' | 'run'>,
 ): string {
   const line = headerText(m);
   if (!m.messageId) return line;
-  return `${line} ⟨m:${m.messageId}⟩${m.replyTo ? ` ⟨re:${m.replyTo.id}⟩` : ''}`;
+  return `${line} ⟨m:${m.messageId}⟩${m.run ? `${RUN_MARK}${m.run.id}⟩` : m.replyTo ? ` ⟨re:${m.replyTo.id}⟩` : ''}`;
 }
 
 function headerText(
@@ -577,8 +594,8 @@ export function tail(file: string): string {
   }
 }
 
-/** Only a header the server wrote carries our mark opener `⟨` (` ⟨m:<id>⟩`, ` ⟨re:<id>⟩`): in body
- *  text it becomes `〈`, so no sender can forge a header, a reply reference or a quote (transcriptView). */
+/** Only a header the server wrote carries our mark opener `⟨` (` ⟨m:<id>⟩`, ` ⟨re:<id>⟩`,
+ *  ` ⟨run:<id>⟩`): in body text it becomes `〈`, so no sender can forge a header, a reply reference or a quote (transcriptView). */
 const defang = (s: string): string => s.replaceAll('⟨', '〈');
 
 /** What is typed in: the header and the text, or an inbox delivery as is (an inbox file is a join of
@@ -586,7 +603,13 @@ const defang = (s: string): string => s.replaceAll('⟨', '〈');
 export const messageOf = (m: QueuedSend): string =>
   m.inbox || (m.raw && fromApp(m) && slashTextProblem(m.text) === null)
     ? m.text
-    : `${header(m)}\n${m.replyTo && m.messageId ? `${defang(m.quote ?? quoteLine(m.replyTo.sender ?? BOSS_NAME, m.replyTo.text))}\n` : ''}${defang(m.text)}`;
+    : `${header(m)}\n${leadLine(m)}${defang(m.text)}`;
+/** The daemon's own line between a marked header and the words (a sub-agent's, a reply's quote), or none. */
+function leadLine(m: QueuedSend): string {
+  if (!m.messageId || !(m.run || m.replyTo)) return '';
+  if (m.run) return `${runLine(m.run)}\n`;
+  return `${defang(m.quote ?? quoteLine(m.replyTo!.sender ?? BOSS_NAME, m.replyTo!.text))}\n`;
+}
 
 /** What one paste types: the messages joined by a blank line, then the room 공지 among them after
  *  ROOM_NOTICE_LINE, one line apart, closed by ROOM_NOTICE_END (so none starts a part of the turn:
@@ -643,7 +666,9 @@ export function parseQueued(raw: string): QueuedSend | null {
     (j.task === undefined || (typeof j.task === 'string' && TASK_ID.test(j.task))) &&
     (j.replyTo === undefined ||
       JSON.stringify(replyRef(j.replyTo)) === JSON.stringify(j.replyTo)) &&
-    (j.quote === undefined || (typeof j.quote === 'string' && !/[\n\r]/.test(j.quote)));
+    (j.quote === undefined || (typeof j.quote === 'string' && !/[\n\r]/.test(j.quote))) &&
+    (j.run === undefined ||
+      (!!j.run && typeof j.run === 'object' && typeof j.run.id === 'string' && RUN_AGENT.test(j.run.id) && typeof j.run.desc === 'string'));
   // `edited` is deliberately part of the on-disk item, so a reload still
   // tells every messenger that this is the replacement text.
   if (ok && j.edited !== undefined && j.edited !== true) return null;
@@ -663,7 +688,7 @@ export function parseQueued(raw: string): QueuedSend | null {
 }
 
 /** Write a file atomically (tmp in the same folder, then rename), 0600. */
-export function writeAtomic(file: string, data: string): void {
+export function writeAtomic(file: string, data: string | Uint8Array): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, data, { mode: 0o600 });
@@ -782,6 +807,7 @@ interface CancelledPending {
   text: string;
   at: number;
   cancelled: true;
+  toRun?: string;
 }
 
 /** MSG-RECALL: an unconfirmed paste (Messenger.awaiting). */
@@ -907,6 +933,8 @@ export class Messenger {
     task?: string;
     /** MSG-ACTIONS: the message this one answers (replyRef makes it safe). */
     replyTo?: unknown;
+    /** T-231: the sub-agent of `to` the boss's words are for (office-only). */
+    run?: QueuedSend['run'];
     /** S-05: the compaction nudge (engine only). */
     kind?: 'nudge';
     /** K1: a daemon-made notice's class (QueuedSend.notice); ignored on the owner's words and room posts. */
@@ -953,6 +981,7 @@ export class Messenger {
       ...(req.task && req.from && TASK_ID.test(req.task) && { task: req.task }),
       ...(replyTo && { replyTo }),
       ...(quote && { quote }),
+      ...(req.run && { run: req.run }),
       ...(req.kind === 'nudge' && !req.from && { kind: 'nudge' as const }),
       ...(req.notice &&
         (req.group ? req.notice === 'fyi' : req.from || req.source === 'engine') && { notice: req.notice }),
@@ -1086,6 +1115,7 @@ export class Messenger {
     failed?: boolean;
     messageId?: string;
     replyTo?: ChatReply;
+    toRun?: string;
   }> {
     const queued = this.pending
       .filter((p) => p.item.to === to && fromApp(p.item) && !roomNotice(p.item)) // never in a DM
@@ -1177,7 +1207,7 @@ export class Messenger {
     else this.pending = this.pending.filter((p) => p !== target);
     this.cancelled.set(to, [
       ...(this.cancelled.get(to) ?? []).filter((p) => p.id !== id),
-      { id, text: target.item.text, at: target.item.created, cancelled: true },
+      { id, text: target.item.text, at: target.item.created, cancelled: true, ...(target.item.run && { toRun: runDesc(target.item.run) }) },
     ]);
     this.opts.events.append('send_cancel', target.item.source, { to, id });
     void this.tick();
@@ -1206,7 +1236,7 @@ export class Messenger {
       ...rest,
       text,
       edited: true,
-      ...(replyTo && { replyTo }),
+      ...(replyTo && !rest.run && { replyTo }),
       // REPLY-FULL: the quote stays with the message it was made for.
       ...(quote && (!replyTo || replyTo.id === rest.replyTo?.id) && { quote }),
       ...(raw && slashTextProblem(text) === null && { raw: true }),
@@ -1392,6 +1422,7 @@ export class Messenger {
         !typed &&
         this.now() - (this.inputWait.get(item.to) ?? Infinity) >= this.t.inputWaitNoteMs && { inputWaitLong: true }),
       ...(item.replyTo && { replyTo: item.replyTo }),
+      ...(item.run && { toRun: runDesc(item.run) }),
       ...this.idOf(item),
     };
   }
@@ -1968,8 +1999,9 @@ export class Messenger {
             batch.push(p);
           }
         }
-        // ROOM-MODES: the room's 공지 ride with the owner's words too (carriesNotices).
-        if (carriesNotices(first.item))
+        // ROOM-MODES: the room's 공지 ride with the owner's words too (carriesNotices). T-231: not under
+        // words the Lead is asked to pass on as they are, which it would relay too.
+        if (carriesNotices(first.item) && !batch.some((p) => p.item.run || (p.item.inbox && p.item.text.includes(RUN_MARK))))
           batch.push(
             ...this.riders(
               to,

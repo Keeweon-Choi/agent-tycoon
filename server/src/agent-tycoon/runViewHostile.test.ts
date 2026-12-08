@@ -43,7 +43,9 @@ const bind = (over: Partial<Binding> = {}): Binding => ({
 });
 const records = (b: Binding | null, lead: string | null = null): RunRecords => ({
   binding: () => b,
+  codex: () => null,
   transcriptOf: () => lead,
+  tellTranscriptOf: () => null,
   projectsRoot: root,
 });
 async function first(id: string, r: RunRecords) {
@@ -81,7 +83,9 @@ describe('review: from the wire to a path', () => {
     const executions: Record<string, Binding> = {};
     const r: RunRecords = {
       binding: (e) => (Object.hasOwn(executions, e) ? executions[e] : null),
+      codex: () => null,
       transcriptOf: () => null,
+      tellTranscriptOf: () => null,
       projectsRoot: root,
     };
     for (const id of ['claude:__proto__', 'claude:constructor', 'claude:hasOwnProperty'])

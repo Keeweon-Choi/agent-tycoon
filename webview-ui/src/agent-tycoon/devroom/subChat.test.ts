@@ -51,6 +51,19 @@ describe('foldTranscript (DEVROOM-SUBCHAT)', () => {
   });
 });
 
+describe('T-231: results that name their call', () => {
+  const started = (id: string) => it_('tool', id, { toolName: 'Bash', args: id, call: id });
+  const done = (id: string, text: string) => it_('result', text, { call: id });
+  const results = (items: ChatItem[]) => foldTranscript(items).blocks.flatMap((b) => (b.kind === 'steps' ? b.steps : [])).map((s) => [s.call.text, s.result?.text]);
+
+  it('a command it was stopped in gets no later result; the same id in a later lap is the newest; out of order is told apart', () => {
+    expect(results([started('a'), it_('assistant', 'resumed'), started('b'), done('b', 'of b')])).toEqual([['a', undefined], ['b', 'of b']]);
+    expect(results([started('a'), it_('assistant', 'resumed'), started('a'), done('a', 'second')])).toEqual([['a', undefined], ['a', 'second']]);
+    expect(results([started('a'), started('b'), done('b', 'of b'), done('a', 'of a')])).toEqual([['a', 'of a'], ['b', 'of b']]);
+    expect(results([done('gone', 'of one left out'), started('b')])).toEqual([['b', undefined]]);
+  });
+});
+
 describe('countSteps', () => {
   it('counts by kind in a fixed order and leaves out the empty kinds', () => {
     const f = foldTranscript([call('Read', 'a'), call('Bash', 'x'), call('Grep', 'p'), call('Bash', 'y'), call('Bash', 'z'), call('WebFetch', 'u')]);

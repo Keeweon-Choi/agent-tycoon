@@ -13,6 +13,7 @@ import type {
   ChatWake,
 } from '../../../core/src/messages.js';
 import { replyRef } from './engine/messenger.js';
+import { parseRunId } from './workView.js';
 
 const REQUEST_ID_MAX = 128;
 /** U-37: a long message goes in as itself up to here (Claude Code folds it into a paste placeholder); above, the webview attaches it. */
@@ -22,14 +23,17 @@ const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/;
 
 /** A well-formed chatSend, or null. */
 export function parseChatSend(msg: Record<string, unknown>): ChatSend | null {
-  const { requestId, name, text, now } = msg;
+  const { requestId, name, text, now, run } = msg;
   if (typeof requestId !== 'string' || !requestId || requestId.length > REQUEST_ID_MAX) return null;
   if (typeof name !== 'string' || typeof text !== 'string') return null;
+  // T-231: words for a Claude sub-agent run, never a reply at once.
+  if (run !== undefined && (typeof run !== 'string' || parseRunId(run)?.provider !== 'claude' || msg.replyTo !== undefined))
+    return null;
   if (now !== undefined && typeof now !== 'boolean') return null;
   // MSG-ACTIONS: a reply reference, made safe (replyRef); a malformed one refuses the message.
   const replyTo = msg.replyTo === undefined ? undefined : replyRef(msg.replyTo);
   if (msg.replyTo !== undefined && !replyTo) return null;
-  return { type: 'chatSend', requestId, name, text, ...(now && { now }), ...(replyTo && { replyTo }) };
+  return { type: 'chatSend', requestId, name, text, ...(now && { now }), ...(replyTo && { replyTo }), ...(run && { run }) };
 }
 
 /** A well-formed chatSendNow, or null. */

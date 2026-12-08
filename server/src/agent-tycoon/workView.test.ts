@@ -189,6 +189,16 @@ describe('a background sub-agent: its sidecar transcript', () => {
     expect(new SidecarFinder(p.lead, 'toolu_NONE0003').find()).toBeNull();
   });
 
+  it('T-231: in a folder of more sub-agents than one look reads, each is found by the next looks', () => {
+    const p = project();
+    const ids = Array.from({ length: 500 }, (_, i) => `toolu_many${i}`);
+    ids.forEach((id, i) => sidecar(p.subs, `m${i}`, id, [prompt]));
+    for (const i of [0, 60, 120, 180, 240, 300, 360, 420, 480, 499]) {
+      const finder = new SidecarFinder(p.lead, ids[i]);
+      expect(finder.find() ?? finder.find(), ids[i]).toBe(path.join(p.subs, `agent-m${i}.jsonl`));
+    }
+  });
+
   it('its own transcript is read whole, then followed', async () => {
     const p = project();
     sidecar(p.subs, 'bbb', SPAWN, [prompt, own(1, '파일을 읽는 중')]);

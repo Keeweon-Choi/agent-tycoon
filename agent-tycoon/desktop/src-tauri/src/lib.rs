@@ -39,11 +39,12 @@ const KEYS_JS: &str = include_str!("keys.js");
 
 /// What the office reached by address may call (`allow_office_keys`): office-keys.json without
 /// run_admin_setup, which stays with this computer's own office.
-const REMOTE_OFFICE_KEYS: [&str; 4] = [
+const REMOTE_OFFICE_KEYS: [&str; 5] = [
     "allow-toggle-fullscreen",
     "allow-toggle-on-top",
     "allow-open-settings",
     "allow-open-external",
+    "allow-reveal-download",
 ];
 
 /// Links that would open a second window (target=_blank, Ctrl/Shift-click) and window.open:
@@ -191,6 +192,10 @@ struct App {
     holder: Mutex<Option<Child>>,
     /// Office origins `allow_office_keys` already gave the window keys this run.
     office_origins: Mutex<Vec<String>>,
+    /// The files this run's downloads saved; the page names one by its index (`reveal_download`).
+    /// ponytail: one path per download for the app's lifetime; cap it if a session ever saves thousands.
+    #[cfg(desktop)]
+    downloads: Mutex<Vec<PathBuf>>,
 }
 
 #[derive(Clone, Default)]
@@ -402,6 +407,24 @@ fn toggle_on_top(app: AppHandle) {
 fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     let url = Url::parse(&url).map_err(|_| "주소가 올바르지 않습니다".to_string())?;
     open_in_browser(&app, &url);
+    Ok(())
+}
+
+/// 폴더에서 보기 on a download's notice: shows a file this app saved itself (by its index in
+/// `App::downloads`, never a path from the page) in the file manager, the file selected.
+#[cfg(desktop)]
+#[tauri::command]
+fn reveal_download(app: AppHandle, id: usize) -> Result<(), String> {
+    let path = app.state::<App>().downloads.lock().unwrap().get(id).cloned();
+    let Some(path) = path.filter(|p| p.exists()) else {
+        return Err("파일을 찾지 못했습니다".to_string());
+    };
+    // A thread of its own, as open_in_browser: never inside the command's IPC handler.
+    thread::spawn(move || {
+        if let Err(e) = app.opener().reveal_item_in_dir(&path) {
+            log(&app, &format!("폴더에서 보지 못했습니다 ({e})"));
+        }
+    });
     Ok(())
 }
 
@@ -2370,8 +2393,11 @@ fn open_in_browser(app: &AppHandle, url: &Url) {
 #[cfg(desktop)]
 fn on_download(webview: tauri::Webview, event: tauri::webview::DownloadEvent<'_>) -> bool {
     use tauri::webview::DownloadEvent;
-    let tell = |name: Option<String>, ok: bool| {
-        let detail = serde_json::json!({ "name": name, "ok": ok });
+    let tell = |name: Option<String>, ok: bool, id: Option<usize>| {
+        let mut detail = serde_json::json!({ "name": name, "ok": ok });
+        if let Some(id) = id {
+            detail["id"] = id.into();
+        }
         let _ = webview.eval(format!(
             "window.dispatchEvent(new CustomEvent('{DOWNLOAD_EVENT}', {{ detail: {detail} }}))"
         ));
@@ -2381,7 +2407,7 @@ fn on_download(webview: tauri::Webview, event: tauri::webview::DownloadEvent<'_>
             let app = webview.app_handle();
             let Ok(dir) = app.path().download_dir() else {
                 log(app, "내려받기 폴더를 찾지 못해 내려받기를 멈췄습니다");
-                tell(None, false);
+                tell(None, false, None);
                 return false;
             };
             let suggested = destination
@@ -2390,7 +2416,7 @@ fn on_download(webview: tauri::Webview, event: tauri::webview::DownloadEvent<'_>
                 .unwrap_or_default();
             let Some(free) = downloads::unique(&dir, &downloads::safe_name(&suggested)) else {
                 log(app, "같은 이름의 파일이 너무 많아 내려받기를 멈췄습니다");
-                tell(None, false);
+                tell(None, false, None);
                 return false;
             };
             *destination = free;
@@ -2405,7 +2431,13 @@ fn on_download(webview: tauri::Webview, event: tauri::webview::DownloadEvent<'_>
                 webview.app_handle(),
                 if success { "내려받기 끝" } else { "내려받기 실패" },
             );
-            tell(name, success);
+            let id = path.filter(|_| success).map(|p| {
+                let app = webview.app_handle().state::<App>();
+                let mut saved = app.downloads.lock().unwrap();
+                saved.push(p);
+                saved.len() - 1
+            });
+            tell(name, success, id);
         }
         _ => {}
     }
@@ -2596,6 +2628,8 @@ pub fn run() {
             toggle_fullscreen,
             toggle_on_top,
             open_external,
+            #[cfg(desktop)]
+            reveal_download,
             #[cfg(desktop)]
             ssh_password,
             #[cfg(desktop)]

@@ -471,14 +471,24 @@ function RowTime({ lastAt, delivered }: { lastAt?: number; delivered?: number })
   return lastAt ? <span className="ml-auto shrink-0 text-2xs text-text-muted">{clock(lastAt)}</span> : null;
 }
 
+/** The open tab is in sight: the row scrolls sideways, and a tab can open beyond its end. */
+function useTabInSight(on: boolean) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (on) ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [on]);
+  return ref;
+}
+
 function Tab({ agentId }: { agentId: number; chip?: boolean }) {
   const m = useMessenger();
   const c = m.contacts.find((x) => x.agentId === agentId);
   const name = c ? shownName(c.name) : `#${agentId}`;
   const unread = c ? unreadCount(c.replies, m.read[c.name]) : 0;
   const on = m.active === agentId;
+  const ref = useTabInSight(on);
   return (
-    <span className="msg-tab text-xs" data-on={on || undefined}>
+    <span ref={ref} className="msg-tab text-xs" data-on={on || undefined}>
       <button
         type="button"
         role="tab"
@@ -505,11 +515,12 @@ function Tab({ agentId }: { agentId: number; chip?: boolean }) {
 function RoomTab({ roomId }: { roomId: string; chip?: boolean }) {
   const m = useMessenger();
   const room = m.rooms.find((x) => x.id === roomId);
-  if (!room) return null;
   const on = m.activeRoom === roomId;
+  const ref = useTabInSight(on);
+  if (!room) return null;
   const unread = unreadCount(room.updates ?? [], m.read[roomKey(room)]);
   return (
-    <span className="msg-tab text-xs" data-on={on || undefined}>
+    <span ref={ref} className="msg-tab text-xs" data-on={on || undefined}>
       <button
         type="button"
         role="tab"
@@ -533,13 +544,14 @@ function RoomTab({ roomId }: { roomId: string; chip?: boolean }) {
   );
 }
 
-/** T-231: a sub-agent run kept in the tab row. */
+/** T-231: a sub-agent run or a Codex task kept in the tab row. */
 function RunTab({ execution }: { execution: string }) {
   const m = useMessenger();
-  const name = runName(useRunRow(execution));
+  const name = runName(useRunRow(execution), execution);
   const on = m.activeRun === execution;
+  const ref = useTabInSight(on);
   return (
-    <span className="msg-tab text-xs" data-on={on || undefined}>
+    <span ref={ref} className="msg-tab text-xs" data-on={on || undefined}>
       <button
         type="button"
         role="tab"

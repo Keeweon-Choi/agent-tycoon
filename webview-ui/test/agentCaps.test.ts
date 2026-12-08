@@ -114,6 +114,7 @@ const LEFT: Record<string, string> = {
   'agent-tycoon/panels/RunsPanel.tsx': "the run kind 'codex' of a runs-tab row, the timeline's row kinds (T-207; G1, the run shape step)",
   'agent-tycoon/panels/runLooks.ts': "the run kind 'codex' of a runs-tab row, its model (T-213: shared by the runs tab and the project tab)",
   'agent-tycoon/panels/runsModel.ts': "the run kind 'codex' of a runs-tab row, the timeline's row kinds (T-207; G1, the run shape step)",
+  'agent-tycoon/messenger/leadRuns.ts': "the run kind 'codex' of a row under a Lead, the timeline's row kinds (T-231; G1, the run shape step)",
   'agent-tycoon/game/PartyWindow.tsx': 'the member card (another task rebuilds it; G7, G10)',
 };
 const NAME_CHECK =

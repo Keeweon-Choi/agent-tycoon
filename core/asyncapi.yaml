@@ -5196,6 +5196,12 @@ components:
           type: string
         desc:
           type: string
+        call:
+          description: |
+            T-231: the call a `tool` item and its `result` both belong to, when
+            the record names it (Codex's item id). Without it results answer
+            calls in order.
+          type: string
         args:
           description: |
             DEVROOM-SUBVIEW: a tool call's arguments in one string (the command,
@@ -5262,6 +5268,14 @@ components:
             ` ⟨re:<id>⟩` after the C2 mark and its body started with the quote
             line `> <sender>: <quote>`; both are removed from `text`).
           $ref: '#/components/schemas/ChatReply'
+        toRun:
+          description: |
+            T-231: on a `user` item, the boss's words were for a sub-agent of
+            this agent, and this is how that run is described (empty: no
+            description; never an id). Its header carried ` ⟨run:<id>⟩` after
+            the C2 mark and its body started with the line that asks for the
+            relay; both are removed from `text`.
+          type: string
 
     ChatEmployee:
       description: 'MSG-ALIGN: a temp employee as a chat item names it (the roster keeps it per run).'
@@ -5298,7 +5312,8 @@ components:
 
     WorkRunState:
       type: string
-      enum: [running, finished, endUnconfirmed]
+      description: '`failed` and `stopped` are said only of a Codex task (its record says so); a sub-agent leaves no such record.'
+      enum: [running, finished, endUnconfirmed, failed, stopped]
 
     WorkRun:
       description: |
@@ -5313,7 +5328,13 @@ components:
         of that transcript, else the moment the daemon saw the spawn itself;
         absent when only the time the daemon first read of it is known.
         `ended`: when the daemon saw it end. `spawner`: the agent that started
-        it (a Lead or a Worker), by name.
+        it (a Lead or a Worker), by name. `tell` (true, else absent): `chatSend`
+        with this `run` and `spawner` would be taken now: the sub-agent belongs
+        to the conversation its spawner is in (a later one cannot reach it).
+        A Codex task's is its record's: `running` also while it waits out a
+        usage limit, then `finished`, `failed` or `stopped`; `fileMissing`: its
+        output file is not there. It has no `spawner` (the record does not say
+        who ran the command) and no `tell` (it takes no messages).
       type: object
       additionalProperties: false
       required: [state, fileMissing]
@@ -5330,6 +5351,8 @@ components:
           format: date-time
         spawner:
           type: string
+        tell:
+          type: boolean
 
     WorkView:
       description: |
@@ -5337,12 +5360,12 @@ components:
         of one temp: a Claude sub-agent (`agentId`: its lead's character id,
         `id`: the spawn's tool_use id), a teammate (`agentId`: its own
         character id), or (T-231) a `run` by its execution id alone (`id`:
-        `claude:<spawn tool_use id>`; `codex:<task id>` is reserved and refused
-        for now), which the daemon looks up in its own records: the page never
+        `claude:<spawn tool_use id>`, or `codex:<task id>` of a `agty codex`
+        task), which the daemon looks up in its own records: the page never
         names a file. While open the server follows its transcript and
         answers with `workContent`. Only for privileged clients and with
-        --allow-chat; at most 2 open per client. Never an input: there is no
-        way to send to a temp.
+        --allow-chat; at most 2 open per client. Never an input: words for a
+        sub-agent go to the agent that started it (`chatSend` with `run`).
       type: object
       additionalProperties: false
       required: [type, kind, on]
@@ -5369,7 +5392,11 @@ components:
         `from: peer` (and `fromName`, the Lead's name when known); its first
         item, the Lead's prompt, is kept when the view's cut drops older items,
         and then `cut: true` says that items between it and the rest were left
-        out. A `run` view always carries `run` (WorkRun).
+        out. A `run` view always carries `run` (WorkRun). A Codex task's
+        items are what it was asked (kept as it was sent; absent for a task
+        from before that), its messages, commands and file changes; they have
+        no time (`at` 0), and an error of Codex itself is a failed `result`
+        with no `call`.
       type: object
       additionalProperties: false
       required: [type, kind, items]
@@ -5483,6 +5510,9 @@ components:
         replyTo:
           description: MSG-ACTIONS - the message it answers.
           $ref: '#/components/schemas/ChatReply'
+        toRun:
+          description: T-231 - the description of the sub-agent run it is for (ChatItem).
+          type: string
 
     ChatHistoryResult:
       description: |
@@ -5838,6 +5868,11 @@ components:
         also go in while the session works (Claude Code queues input typed
         during a turn), when its input line is empty and no dialog is up;
         without it the message waits until the session is idle.
+        With `run` (T-231) the words are for a sub-agent run of `name`: the
+        daemon looks it up in its own records and asks `name`, in a line it
+        writes above the words, to relay them; a `/` is then no command.
+        Refused, with nothing queued, unless that run can be told now
+        (WorkRun `tell`).
       type: object
       additionalProperties: false
       required: [type, requestId, name, text]
@@ -5858,6 +5893,11 @@ components:
             ` ⟨re:<id>⟩` after the C2 mark and the body starts with the quote
             line; ignored for a `/` command typed without a header.
           $ref: '#/components/schemas/ChatReply'
+        run:
+          description: |
+            T-231: the execution (`claude:<spawn tool_use id>`) the words are
+            for. Not together with `replyTo`.
+          type: string
 
     ChatSendNow:
       description: |

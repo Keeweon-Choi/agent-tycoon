@@ -1,16 +1,16 @@
-/** T-231: under a Lead's row, one closed line for the sub-agents it handed work to (맡긴 일); open, what runs
+/** T-231: under a Lead's row, one closed line for the sub-agents and Codex tasks it handed work to (맡긴 일); open, what runs
  *  now and the last few that ended today. A row opens the run's own screen. Nothing is read for the list. */
 import { t } from '../../i18n/index.js';
 import { openTimelineToday } from '../game/openJobs.js';
 import { useAgtyStore } from '../officeStore.js';
 import { hostMidnight } from '../panels/timeline.js';
-import { foldHead, leadRuns, runStateText, runTitle } from './leadRuns.js';
+import { foldHead, leadRuns, runName, runStateText } from './leadRuns.js';
 import { showRun, useMessenger } from './messengerStore.js';
 
 export function RunFold({ lead, now }: { lead: string; now: number }) {
-  const { subagentRuns, hostInfo } = useAgtyStore();
+  const { subagentRuns, codexTasks, hostInfo } = useAgtyStore();
   const { activeRun } = useMessenger();
-  const runs = leadRuns(subagentRuns, lead, hostMidnight(now, hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset()));
+  const runs = leadRuns(subagentRuns, lead, hostMidnight(now, hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset()), codexTasks?.tasks);
   const head = foldHead(runs);
   if (head === null) return null;
   return (
@@ -19,7 +19,7 @@ export function RunFold({ lead, now }: { lead: string; now: number }) {
         <summary className="mx-8 pl-20 pr-8 py-4 text-xs text-text-muted cursor-pointer hover:text-text">{head}</summary>
         <ul>
           {[...runs.running, ...runs.shownToday].map((r) => {
-            const title = runTitle(r.run.desc, r.start);
+            const title = runName(r, r.execution);
             const on = activeRun === r.execution;
             return (
               <li key={r.execution} className="msg-row flex items-stretch" data-on={on || undefined}>
@@ -32,7 +32,7 @@ export function RunFold({ lead, now }: { lead: string; now: number }) {
                   onClick={() => showRun(r.execution)}
                 >
                   <span className="w-full text-sm truncate">{title}</span>
-                  <span className="msg-row-sub w-full text-xs text-text-muted truncate">{runStateText(r, now)}</span>
+                  <span className="msg-row-sub w-full text-xs text-text-muted truncate">{[r.task && t('msgRun.codex'), runStateText(r, now)].filter(Boolean).join(' · ')}</span>
                 </button>
               </li>
             );

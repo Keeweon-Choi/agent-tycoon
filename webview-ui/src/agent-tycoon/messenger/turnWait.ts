@@ -15,7 +15,7 @@ export function turnWaitOf(
   const ahead = line.slice(0, i + 1);
   if (ahead.some((q, k) => k < i && q.held)) return undefined;
   const command = ahead.some(
-    (q) => q.state === 'queued' && q.text.startsWith('/') && slashTextProblem(q.text) === null,
+    (q) => q.state === 'queued' && q.toRun === undefined && q.text.startsWith('/') && slashTextProblem(q.text) === null,
   );
   const unconfirmed = line.some((q) => q.state === 'queued' && q.typed);
   return midTurn && !command && !unconfirmed ? 'bound' : 'end';

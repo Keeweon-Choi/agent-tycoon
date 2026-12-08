@@ -1050,6 +1050,7 @@ export class Office {
       entryOf: (id) => this.entryOf(id),
       leads: () => this.leads(),
       binding: (execution) => this.roster.bindingOf(execution)?.binding ?? null,
+      codexDir: () => this.codex?.dir ?? null,
       readScreen: (id) => this.permission.readScreen(id),
       publish: (m) => this.publish(m),
       officeState: () => this.officeState(),

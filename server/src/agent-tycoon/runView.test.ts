@@ -134,17 +134,19 @@ describe('the run id', () => {
     expect(parseRunId(id)).toBeNull();
   });
 
-  it('the resolver says why: a bad id, a Codex task (not yet), a run with no record', () => {
+  it('the resolver says why: a bad id, a run with no record', () => {
     const records: RunRecords = {
       binding: () => null,
+      codex: () => null,
       transcriptOf: () => null,
+      tellTranscriptOf: () => null,
       projectsRoot: root,
     };
     expect(runReader('claude:../../etc/passwd', records)).toMatchObject({
       errorCode: 'work_run_bad_id',
     });
     expect(runReader('codex:1203-021500-fix-login', records)).toMatchObject({
-      errorCode: 'work_run_not_yet',
+      errorCode: 'work_record_missing',
     });
     expect(runReader('claude:toolu_NONE', records)).toMatchObject({
       errorCode: 'work_record_missing',
@@ -197,6 +199,7 @@ describe('a run, opened by its id', () => {
       fileMissing: false,
       started: new Date(T0).toISOString(),
       spawner: 'alpha',
+      tell: true,
     });
     expect(first.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'tool', 'result']);
     expect(first.items[0]).toMatchObject({
@@ -260,6 +263,7 @@ describe('a run, opened by its id', () => {
       fileMissing: false,
       started: new Date(T0).toISOString(),
       spawner: 'alpha',
+      tell: true,
     });
   });
 
@@ -292,7 +296,9 @@ describe('a run, opened by its id', () => {
     for (const bad of ['sess.jsonl', '/etc/passwd', `${root}/../elsewhere/sess.jsonl`]) {
       const r = runReader('claude:toolu_O1', {
         binding: () => ({ employee: 'e', started: T0, ended: null, paid: [], transcript: bad }),
+        codex: () => null,
         transcriptOf: () => lead,
+        tellTranscriptOf: () => null,
         projectsRoot: root,
       });
       const d = 'error' in r ? null : await r.poll();
@@ -406,16 +412,6 @@ describe('a run, opened by its id', () => {
     });
     expect(gone.items).toEqual([]);
     expect(gone.run).toMatchObject({ state: 'running', fileMissing: true });
-  });
-
-  it('a Codex task id is reserved: refused as not yet, nothing read', async () => {
-    const { open } = chatOver(office().roster, () => null);
-    expect(await open({ kind: 'run', id: 'codex:1203-021500-fix-login' })).toMatchObject({
-      kind: 'run',
-      id: 'codex:1203-021500-fix-login',
-      items: [],
-      errorCode: 'work_run_not_yet',
-    });
   });
 });
 

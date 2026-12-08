@@ -226,9 +226,9 @@ export const SERVER_TEXT = {
     ko: '알아볼 수 없는 일이에요',
     en: 'That is not a run this office can look up.',
   },
-  work_run_not_yet: {
-    ko: 'Codex 작업은 아직 여기서 볼 수 없어요',
-    en: 'Codex tasks cannot be viewed here yet.',
+  run_untellable: {
+    ko: '이 일을 시킨 대화가 이어지는 동안에만 글을 전할 수 있어요',
+    en: 'You can only write to it while the conversation that started it goes on.',
   },
   group_change_failed: { ko: '단톡방을 바꾸지 못했어요', en: 'Could not change the group room.' },
   floor_choose_toggle: { ko: '켜기나 끄기를 골라 주세요', en: 'Choose on or off.' },
@@ -3013,7 +3013,7 @@ export function serverTextKeys(lang: 'ko' | 'en'): ServerTextKeys {
  * The daemon builds those texts from this same table (koText), so the match is
  * exact by construction; a text that matches nothing stays as sent.
  */
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const TEMPLATES = Object.entries(SERVER_TEXT).map(([code, text]) => {
   const names: string[] = [];
   const source = text.ko
@@ -3113,3 +3113,9 @@ export const ROOM_NOTICE_LINE = '⟨공지 · 답장 불필요⟩ 아래는 단�
 /** ROOM-MODES: the line that closes that tail, so the DM view cuts exactly the 공지 and nothing
  *  Claude Code joins after them (another message, terminal text, a task notice). */
 export const ROOM_NOTICE_END = '⟨공지 끝⟩';
+
+/** T-231: the line the messenger types under a header ` ⟨run:<id>⟩`: `RUN_LINE_START`, the sub-agent's id,
+ *  ` ("<description>` and `RUN_LINE_END`. Fixed words, written and read back (transcriptView MARKED) from here.
+ *  The words end where the next header starts, which is where a bundled paste puts the owner's next message. */
+export const RUN_LINE_START = '> 서브에이전트 ';
+export const RUN_LINE_END = '")에게 전할 글이에요. SendMessage 로 아래 글을(다음 머리말 앞까지) 그대로 전하고, 전할 수 없으면 이유를 답해 주세요.';

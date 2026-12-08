@@ -1,9 +1,10 @@
 /**
  * The read-only work view of a temp (T-0056): what a sub-agent or a teammate
  * is doing, for a client that opened it from the character or
- * from the lead's "+N" list. Not a conversation: nothing here sends.
- * T-231: also a sub-agent run by its execution id alone (`run`), resolved from
- * the daemon's own records, with how it stands as far as it is recorded.
+ * from the lead's "+N" list. Not a conversation: nothing here sends (words for a sub-agent run go to
+ * the agent that started it, office/chat.ts chatSend, when `tellTarget` finds it).
+ * T-231: also a run by its execution id alone (`run`: a sub-agent's, or a Codex task, codexView.ts),
+ * resolved from the daemon's own records, with how it stands as far as it is recorded.
  *
  * Like the messenger (conversations.ts) it costs nothing while nobody looks:
  * a reader exists only while a client has its view open (at most MAX_OPEN_PER_CLIENT
@@ -16,7 +17,8 @@ import * as path from 'path';
 
 import { type Refused, refused } from '../../../core/src/agent-tycoon/serverText.js';
 import type { ChatItem, WorkKind, WorkRun } from '../../../core/src/messages.js';
-import { ID_RE as CODEX_ID_RE } from './engine/codex.js';
+import { codexReader } from './codexView.js';
+import { type CodexRecord, ID_RE as CODEX_ID_RE } from './engine/codex.js';
 import type { WsSend } from './hooks.js';
 import { maskText } from './mask.js';
 import type { Binding } from './roster.js';
@@ -97,7 +99,12 @@ export function within(file: string, root: string): boolean {
 export function seal(d: WorkDelta): WorkDelta {
   const out: WorkDelta = {
     ...d,
-    items: d.items.map((i) => ({ ...i, text: maskText(i.text), ...(i.args !== undefined && { args: maskText(i.args) }) })),
+    items: d.items.map((i) => ({
+      ...i,
+      text: maskText(i.text),
+      ...(i.args !== undefined && { args: maskText(i.args) }),
+      ...(i.call !== undefined && { call: maskText(i.call) }),
+    })),
   };
   if (d.title !== undefined) out.title = maskText(d.title);
   return out;
@@ -173,20 +180,36 @@ export interface FileReader extends WorkReader {
 export function fileReader(file: () => string | null, root: string, opts: SubOptions = {}): FileReader {
   const parse = (l: string, n: number) =>
     lineItems(l, n, { sidechain: true, results: true, ...(opts.lead && { lead: opts.lead }) });
-  const tail = new TranscriptTail(WORK_MAX_ITEMS, parse);
   const head = new Head(parse);
   let current: string | null = null;
   const pick = () => {
     const f = file();
     return (current = f && within(f, root) ? f : null);
   };
+  return {
+    ...windowReader(pick, parse, () => head.read(current).items),
+    firstAt: () => head.read(current).at,
+  };
+}
+
+/** The newest WORK_MAX_ITEMS of what `pick` names, `head`'s items kept first when the window dropped them (`cut`).
+ *  `apart`: they are not the file's own first record (a Codex task's prompt is a file of its own). */
+export function windowReader(
+  pick: () => string | null,
+  parse: ((line: string, n: number) => ChatItem[]) & { reset?: () => void },
+  head: () => ChatItem[],
+  apart = false,
+): WorkReader {
+  const tail = new TranscriptTail(WORK_MAX_ITEMS, parse);
   // ponytail: `cut` is said whenever the first record is not in the window, also when the window
-  // happens to start right after it (nothing left out); exact counts need a whole-file read.
+  // happens to start right after it (nothing left out); exact counts need a whole-file read. Apart, it
+  // is said by the window's count alone: not when only the tail's byte limit left items out.
   const view = (): WorkDelta => {
-    const first = head.read(current).items;
+    const first = head();
     const items = tail.items;
     if (!first.length || items.some((i) => i.id === first[0].id)) return { items };
-    return { items: [...first, ...items.slice(-(WORK_MAX_ITEMS - first.length))], cut: true };
+    const room = WORK_MAX_ITEMS - first.length;
+    return { items: [...first, ...items.slice(-room)], ...((!apart || items.length > room) && { cut: true }) };
   };
   return {
     async poll() {
@@ -195,7 +218,6 @@ export function fileReader(file: () => string | null, root: string, opts: SubOpt
       return d.reset ? { ...view(), append: false } : { items: d.added, append: true };
     },
     full: view,
-    firstAt: () => head.read(current).at,
   };
 }
 
@@ -223,8 +245,7 @@ export class SidecarFinder {
     } catch {
       return null;
     }
-    for (const name of names.slice(0, META_MAX_FILES)) {
-      if (!name.endsWith('.meta.json') || this.seen.has(name)) continue;
+    for (const name of names.filter((n) => n.endsWith('.meta.json') && !this.seen.has(n)).slice(0, META_MAX_FILES)) {
       const meta = path.join(this.dir, name);
       try {
         if (fs.statSync(meta).size > META_MAX_BYTES) {
@@ -299,7 +320,7 @@ export function subagentReader(leadTranscript: string, spawnId: string, opts: Su
 
 // ── T-231: a run by its execution id ─────────────────────────
 
-/** A `run` id: a Claude spawn's (its tool_use id), or a Codex task's (reserved: answered "not yet"). */
+/** A `run` id: a Claude spawn's (its tool_use id), or a Codex task's. */
 const CLAUDE_SPAWN_RE = /^[A-Za-z0-9_-]{1,128}$/;
 export type RunId = { provider: 'claude'; spawnId: string } | { provider: 'codex'; taskId: string };
 
@@ -317,8 +338,12 @@ export function parseRunId(id: string): RunId | null {
 export interface RunRecords {
   /** The roster's binding of an execution (`claude:<spawn id>`), or null. */
   binding(execution: string): Binding | null;
+  /** A Codex task's record and the folder it lies in (its output and prompt beside it), or null. */
+  codex(id: string): { record: CodexRecord; dir: string } | null;
   /** A named agent's transcript now (a record from before T-231 keeps none of its own). */
   transcriptOf(name: string): string | null;
+  /** The transcript of the conversation the owner's words to `name` go into now (an agent chatSend reaches), or null. */
+  tellTranscriptOf(name: string): string | null;
   /** Claude Code's projects folder: every transcript read lives inside it. */
   projectsRoot: string;
 }
@@ -362,6 +387,36 @@ class MetaWatch {
   }
 }
 
+/** A sub-agent's id as SendMessage takes it: its transcript's file name, `agent-<id>.jsonl`. */
+const AGENT_FILE = /^agent-([A-Za-z0-9_-]{1,64})\.jsonl$/;
+
+/** Where the owner's words for a run go: its spawner, the sub-agent's id and how it was described. */
+export interface TellTarget {
+  spawner: string;
+  agent: string;
+  desc: string;
+}
+
+/**
+ * T-231: whether run `spawnId` can be told now, the one rule for the composer (WorkRun `tell`) and the
+ * send's refusal: its spawner can be written to, and the sub-agent's sidecar lies under the transcript of
+ * the conversation that agent is in now (one renewed since cannot reach it). The returned look keeps
+ * what it read of the folder while that transcript stays.
+ */
+export function tellTarget(spawnId: string, records: RunRecords): () => TellTarget | null {
+  let finder: { transcript: string; sidecar: SidecarFinder } | null = null;
+  return () => {
+    const b = records.binding(`claude:${spawnId}`);
+    if (typeof b?.spawner !== 'string' || !b.spawner) return null;
+    const transcript = usableTranscript(records.tellTranscriptOf(b.spawner), records.projectsRoot);
+    if (!transcript) return null;
+    if (finder?.transcript !== transcript) finder = { transcript, sidecar: new SidecarFinder(transcript, spawnId) };
+    const file = finder.sidecar.find();
+    const agent = file && within(file, transcript.replace(/\.jsonl$/, '')) ? AGENT_FILE.exec(path.basename(file))?.[1] : undefined;
+    return agent ? { spawner: b.spawner, agent, desc: b.desc ?? '' } : null;
+  };
+}
+
 /** How a run stands, only as far as it is recorded (WorkRun). */
 export function runState(b: Binding | null, finished: boolean, found: boolean, firstAt: number | null): WorkRun {
   const iso = (ms: number) => new Date(ms).toISOString();
@@ -386,7 +441,7 @@ export function runState(b: Binding | null, finished: boolean, found: boolean, f
 export function runReader(id: string, records: RunRecords): WorkReader | Refused {
   const run = parseRunId(id);
   if (!run) return refused('work_run_bad_id');
-  if (run.provider === 'codex') return refused('work_run_not_yet');
+  if (run.provider === 'codex') return codexReader(run.taskId, records);
   const execution = `claude:${run.spawnId}`;
   const record = () => records.binding(execution);
   const b = record();
@@ -398,8 +453,16 @@ export function runReader(id: string, records: RunRecords): WorkReader | Refused
       : null);
   const inner = lead ? subagentReader(lead, run.spawnId, { lead: { ...(b.spawner && { name: b.spawner }) } }) : null;
   const meta = new MetaWatch();
-  const state = () =>
-    runState(record(), meta.read(inner?.file() ?? null), inner?.found() ?? false, inner?.firstAt() ?? null);
+  const tell = tellTarget(run.spawnId, records);
+  const state = (): WorkRun => ({
+    ...runState(record(), meta.read(inner?.file() ?? null), inner?.found() ?? false, inner?.firstAt() ?? null),
+    ...(tell() && { tell: true }),
+  });
+  return withRun(inner, state);
+}
+
+/** `inner` (null: nothing to read) with how its run stands: said again whenever that changed. */
+export function withRun(inner: WorkReader | null, state: () => WorkRun): WorkReader {
   let told = '';
   return {
     async poll() {

@@ -19,7 +19,8 @@
  * `summary`), and the daemon, not the worker, tells the Lead. C7b: a Worker's
  * <id>.prompt.md of a NEW thread begins with the composition a Claude Worker gets (agentRules.ts), then
  * `---`; it only ever lives in the engine's own folder, never in the repository.
- * `agty codex` runs (no `agent`) are exactly as before.
+ * `agty codex` runs (no `agent`) are exactly as before, but that T-231 keeps their spec's bytes as
+ * <id>.prompt.md too (what Codex is sent, so what the messenger shows); `spec` stays the spec's own path.
  */
 import type { ChildProcess } from 'child_process';
 import { spawn, spawnSync } from 'child_process';
@@ -326,10 +327,14 @@ export class CodexTasks {
     if (!worker && (!path.isAbsolute(req.spec) || !isFile(req.spec)))
       return refuse('bad_file', `명세 파일을 읽지 못했습니다: ${req.spec}`);
     let title: string;
+    /** The spec's bytes, read once here (an unreadable one is refused as the spec): T-231 keeps them as <id>.prompt.md. */
+    let specBytes = Buffer.alloc(0);
     try {
-      title = w
-        ? (w.title ?? messageTitle(w.prompt))
-        : (req.desc ?? codexTitle(req.spec, fs.readFileSync(req.spec, 'utf8')));
+      if (w) title = w.title ?? messageTitle(w.prompt);
+      else {
+        specBytes = fs.readFileSync(req.spec);
+        title = req.desc ?? codexTitle(req.spec, specBytes.toString('utf8'));
+      }
     } catch {
       return refuse('bad_file', `명세 파일을 읽지 못했습니다: ${req.spec}`);
     }
@@ -403,8 +408,9 @@ export class CodexTasks {
         bin: codex,
         ...(w && { agent: w.name }),
         prepare: (id, log) => {
-          const spec = worker ? path.join(this.dir, `${id}.prompt.md`) : req.spec;
-          if (w) writeAtomic(spec, rules?.text ? `${rules.text}\n\n---\n\n${w.prompt}` : w.prompt);
+          const prompt = path.join(this.dir, `${id}.prompt.md`);
+          const spec = worker ? prompt : req.spec;
+          writeAtomic(prompt, w ? (rules?.text ? `${rules.text}\n\n---\n\n${w.prompt}` : w.prompt) : specBytes);
           record = {
             id,
             project: req.project,
@@ -767,6 +773,7 @@ export async function runCodex(id: string, d: WorkerDeps): Promise<number> {
   ];
   const out = path.join(dir, `${id}.jsonl`);
   const last = path.join(dir, `${id}.last.md`);
+  const prompt = path.join(dir, `${id}.prompt.md`);
   /** D5: a Worker's run keeps Codex's last message and its sandbox on a resume too
    *  (`exec resume` takes no -s; see the D5 report for what a real Codex must confirm). */
   const workerArgs = (resuming: boolean) =>
@@ -831,7 +838,8 @@ export async function runCodex(id: string, d: WorkerDeps): Promise<number> {
       fs.closeSync(fd);
       if (!r!.sid) {
         c.stdin?.on('error', () => undefined);
-        c.stdin?.end(fs.readFileSync(r!.spec));
+        // T-231: the copy made at the start; a task from before it has only its spec.
+        c.stdin?.end(fs.readFileSync(fs.existsSync(prompt) ? prompt : r!.spec));
       }
       const look = setInterval(() => {
         const sid = r!.sid ?? sidIn(since(off));

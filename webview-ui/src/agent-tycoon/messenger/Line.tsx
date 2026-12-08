@@ -190,6 +190,13 @@ export function ReplyQuote({ reply, open }: { reply: ChatReply; open?: (id: stri
   );
 }
 
+/** T-231: over the owner's words for a sub-agent in its Lead's conversation: whom they are for. */
+export const ToRun = ({ desc }: { desc: string }) => (
+  <span className="block text-2xs text-text-muted truncate mb-4" data-testid="to-run" title={desc}>
+    {t('msgRun.to', { desc: desc || t('msgRun.who') })}
+  </span>
+);
+
 /** MSG-POLISH: the original of the draft's reply, over the composer: its whole text (scrolls inside
  *  itself), its files by name, who wrote it and when. A button press keeps the box focused. */
 export function QuotePeek({
@@ -646,6 +653,7 @@ export function Line({
   const content = user ? (
     <div className={plain(peer ? 'border-peer-border bg-peer-bg overflow-hidden' : 'border-accent bg-active-bg')}>
       {quote}
+      {!peer && item.toRun !== undefined && <ToRun desc={item.toRun} />}
       {peer ? (
         // Another agent's words (an orchestrator, a task notice): Markdown, like a lead's reply.
         <Markdown

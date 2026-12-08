@@ -4,6 +4,7 @@ import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ROOM_NOTICE_LINE } from '../../../../core/src/agent-tycoon/serverText.js';
+import { OWNER_BUSY_MS } from '../../../../core/src/constants.js';
 import { ChatManager } from '../chat.js';
 import { killFakeSessions, makeEngineHome, removeTestHome } from '../testHome.js';
 import { chatItems, lineItems, RoomTurnFilter } from '../transcriptView.js';
@@ -2152,6 +2153,42 @@ describe('ROOM-MODES: a room 공지 rides with the member\'s next message', () =
     await r.m.tick();
     expect(r.typed.at(-1)!.text).toContain('공지 기다림'); // the owner's words carried it
     expect(r.m.held('alpha')).toBe(false);
+  });
+
+  it("T-231: never under words for a Lead's sub-agent, first or second in the paste: the 공지 stays queued", async () => {
+    const run = { id: 'a0f1e2d3', desc: '로그인 버그 찾기' };
+    for (const before of [[], ['먼저 한 말']]) {
+      const r = rig();
+      r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy' });
+      await r.m.send(notice('alpha', '공지 기다림'));
+      for (const text of before) await r.m.send(boss('alpha', text));
+      await r.m.send({ ...boss('alpha', '로그도 봐 주세요'), run });
+      r.advance(OWNER_BUSY_MS);
+      r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+      await r.m.tick();
+      expect(r.typed).toHaveLength(1);
+      expect(r.typed[0].text.match(/⟨run:a0f1e2d3⟩/g)).toHaveLength(1);
+      for (const text of before) expect(r.typed[0].text).toContain(text);
+      expect(r.typed[0].text).not.toContain('공지 기다림');
+      expect(r.m.queued.map((q) => q.text)).toEqual(['공지 기다림']);
+      await r.m.send(boss('alpha', '지금 확인해줘')); // the next words carry it
+      await r.m.tick();
+      expect(r.typed[1].text).toContain('공지 기다림');
+      expect(r.m.queued).toEqual([]);
+    }
+  });
+
+  it('T-231: nor under a run message that comes out of the inbox (an agent that is off)', async () => {
+    const r = rig();
+    await r.m.send({ ...boss('alpha', '전할 글'), run: { id: 'a0f1e2d3', desc: '로그인 버그 찾기' } });
+    await r.m.send(notice('alpha', '공지 기다림'));
+    expect(r.inbox('alpha')).toHaveLength(1);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    r.m.deliverInbox('alpha');
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    expect(r.typed[0].text).toContain('⟨run:a0f1e2d3⟩');
+    expect(r.typed[0].text).not.toContain(ROOM_NOTICE_LINE);
+    expect(r.typed[0].text).not.toContain('공지 기다림');
   });
 
   it('a 공지 of a deleted room (or one its member left) is dropped, not delivered', async () => {

@@ -1,12 +1,16 @@
 /**
- * T-231: a Lead's sub-agent run, read like a conversation and read-only: what the Lead asked, what the
- * sub-agent said and did (the dev room's blocks), its final report last. The work view of kind `run` is
- * watched while this is on screen, and nothing is sent to the sub-agent: only its Lead can.
+ * T-231: a Lead's sub-agent run, read like a conversation: what the Lead asked, what the sub-agent said
+ * and did (the dev room's blocks), its final report last. The work view of kind `run` is watched while
+ * this is on screen. Only its Lead can write to the sub-agent, so the composer's words go to the Lead,
+ * who is asked to pass them on (chatSend `run`), while the daemon says it can (`tell`). A Codex task is read
+ * the same way and takes no words at all.
  */
 import { useEffect, useMemo, useRef } from 'react';
 
 import type { ChatItem, TempEmployee } from '../../../../core/src/messages.js';
+import { Button } from '../../components/ui/Button.js';
 import { t } from '../../i18n/index.js';
+import { transport } from '../../transport/index.js';
 import { foldTranscript } from '../devroom/subChat.js';
 import { SubBlocks } from '../devroom/SubTranscript.js';
 import { employeeName } from '../employees.js';
@@ -16,19 +20,90 @@ import { useWorkView } from '../work/useWorkView.js';
 import type { WorkSnapshot } from '../work/workStore.js';
 import { useNow } from '../workbench/workbenchStore.js';
 import { AGENT_GUTTER_RIGHT, FACE_GUTTER_LEFT, SenderFace } from './Faces.js';
-import { type LeadRun, paneState, runName, runStateText, useRunRow } from './leadRuns.js';
+import { isCodexRun, type LeadRun, paneState, runName, runStateText, useRunRow } from './leadRuns.js';
 import { Line } from './Line.js';
+import { runTellSend, runTellSentOver, runTellType, showConversation, useMessenger } from './messengerStore.js';
 import { clock, PaneClose } from './parts.js';
 import { atBottom } from './scrollJump.js';
 import { senderKey, startsRun } from './senderFace.js';
+import { enterSends, isTouchDevice } from './sendKey.js';
 
 export function RunConversation({ execution, onClose }: { execution: string; onClose?: () => void }) {
   const row = useRunRow(execution);
   const work = useWorkView({ kind: 'run', id: execution }, true);
   const { tempStaff } = useAgtyStore();
   const now = useNow();
-  const employee = tempStaff.find((e) => e.employeeId === row?.run.employeeId);
+  const employee = tempStaff.find((e) => e.employeeId === row?.run?.employeeId);
   return <RunView execution={execution} row={row} work={work} now={now} employee={employee} onClose={onClose} />;
+}
+
+/** The words for the sub-agent, sent to the agent that started it (`spawner`). Without `tell` only what
+ *  was typed before is left here, to be read and copied. */
+function RunComposer({ execution, spawner, tell, leadAt }: { execution: string; spawner: string; tell: boolean; leadAt: number }) {
+  const m = useMessenger();
+  const { text, sending, error, sent } = m.runTells[execution] ?? { text: '' };
+  const name = serverLine(spawner);
+  const lead = m.contacts.find((c) => c.name === sent?.name);
+  // Over once the Lead's words came after the send (the relay), or its queued message was cancelled.
+  const over =
+    !!sent &&
+    (leadAt > sent.after ||
+      (!!lead && !!sent.messageId && !!m.pending[lead.agentId]?.some((p) => p.messageId === sent.messageId && p.state === 'cancelled')));
+  useEffect(() => {
+    if (over) runTellSentOver(execution);
+  }, [over, execution]);
+  const submit = () => runTellSend((msg) => transport.send(msg), transport.state === 'connected', execution, spawner, leadAt);
+  return (
+    <>
+      {sent && !over && (
+        <p className="pb-6 text-xs text-text-muted" role="status" data-testid="run-sent">
+          {t('msgRun.sent', { name: serverLine(sent.name) })}
+          {lead && (
+            <button type="button" className="ml-8 underline text-accent-text pointer-coarse:min-h-44" onClick={() => showConversation(lead.agentId)}>
+              {t('msgRun.openLead')}
+            </button>
+          )}
+        </p>
+      )}
+      {(tell || text) && (
+        <form
+          className="msg-composer flex flex-col"
+          data-testid="run-composer"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <textarea
+            rows={2}
+            aria-label={t('msgRun.input')}
+            className="block w-full px-10 pt-8 pb-4 text-sm resize-none placeholder:text-text-muted pointer-coarse:min-h-44"
+            placeholder={t('msgRun.placeholder', { name })}
+            value={text}
+            readOnly={!tell || !!sending}
+            onChange={(e) => runTellType(execution, e.target.value)}
+            onKeyDown={(e) => {
+              if (!enterSends({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode }, isTouchDevice())) return;
+              e.preventDefault();
+              if (tell) submit();
+            }}
+          />
+          {tell && (
+            <span className="flex justify-end px-8 pb-8">
+              <Button type="submit" size="sm" variant={sending || !text.trim() ? 'disabled' : 'accent'} disabled={!!sending || !text.trim()}>
+                {t('messenger.sendButton')}
+              </Button>
+            </span>
+          )}
+        </form>
+      )}
+      {error && tell && (
+        <p className="pt-4 text-xs text-danger" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
 }
 
 /** The screen for what is known now (RunConversation watches; this only draws). */
@@ -50,15 +125,22 @@ export function RunView({
   const list = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
   const state = paneState(row, work.run);
-  const title = runName(row);
-  const spawner = work.run?.spawner ?? row?.run.spawner;
+  const title = runName(row, execution);
+  const codex = isCodexRun(execution);
+  const spawner = codex ? row?.task?.project : (work.run?.spawner ?? row?.run?.spawner);
   // Nobody here is the owner: a line no one is named for (an interruption) is a notice, not his bubble.
+  // An error of Codex itself belongs to no command of its: a notice too.
   const items = useMemo(
-    () => work.items?.map((i): ChatItem => (i.kind === 'user' && !i.from ? { ...i, from: 'system' } : i)) ?? null,
-    [work.items],
+    () =>
+      work.items?.map((i): ChatItem => {
+        if (codex && i.kind === 'result' && !i.call) return { ...i, kind: 'user', from: 'system' };
+        return i.kind === 'user' && !i.from ? { ...i, from: 'system' } : i;
+      }) ?? null,
+    [work.items, codex],
   );
+  const leadAt = Math.max(0, ...(items ?? []).map((i) => (i.kind === 'user' && i.from === 'peer' && i.fromName === spawner ? i.at : 0)));
   const folded = useMemo(() => (items ? foldTranscript(items) : null), [items]);
-  const who = employee ? employeeName(employee) : t('msgRun.who');
+  const who = codex ? t('msgRun.codex') : employee ? employeeName(employee) : t('msgRun.who');
   const starts = useMemo(() => {
     const says = [...(folded?.prompt ? [folded.prompt] : []), ...(folded?.blocks.flatMap((b) => (b.kind === 'say' ? [b.item] : [])) ?? [])];
     return new Set(says.filter((_, i) => startsRun(says, i)).map((i) => i.id));
@@ -66,7 +148,7 @@ export function RunView({
   const faceOf = (item: ChatItem) => {
     if (senderKey(item) === null) return undefined;
     const show = starts.has(item.id);
-    if (item.kind === 'user') return { show, name: serverLine(item.fromName ?? spawner ?? row?.run.project ?? '') };
+    if (item.kind === 'user') return { show, name: serverLine(item.fromName ?? spawner ?? row?.run?.project ?? '') };
     return { show, name: who, employee };
   };
   useEffect(() => {
@@ -74,9 +156,10 @@ export function RunView({
     if (el && stuck.current) el.scrollTop = el.scrollHeight; // follows its newest line, unless read further up
   }, [items]);
   const facts = [
+    codex && who,
     spawner && t('runs.by.spawner', { name: serverLine(spawner) }),
     // Without a description the name says when it began.
-    !state.running && state.start !== null && !(row?.start && !row.run.desc) && t('runs.startedAt', { time: clock(state.start) }),
+    !state.running && state.start !== null && !(row?.run && row.start && !row.run.desc) && t('runs.startedAt', { time: clock(state.start) }),
     (row || work.run) && runStateText(state, now),
   ].filter(Boolean);
   return (
@@ -130,11 +213,23 @@ export function RunView({
           </>
         )}
       </div>
-      <footer className="shrink-0 msg-timeline px-12 pt-6 pb-10">
-        <p className="text-xs text-text-muted" data-testid="run-no-composer">
-          {t('msgRun.leadOnly')}
-        </p>
-      </footer>
+      {work.run && codex && (
+        <footer className="shrink-0 msg-timeline px-12 pt-6 pb-10">
+          <p className="text-xs text-text-muted" data-testid="run-codex-reads-only">
+            {t('msgRun.codexNoMessages')}
+          </p>
+        </footer>
+      )}
+      {work.run && !codex && (
+        <footer className="shrink-0 msg-timeline px-12 pt-6 pb-10">
+          <RunComposer execution={execution} spawner={spawner ?? ''} tell={!!work.run.tell} leadAt={leadAt} />
+          {!work.run.tell && !work.run.fileMissing && (
+            <p className="text-xs text-text-muted" data-testid="run-no-composer">
+              {t('msgRun.cannotTell')}
+            </p>
+          )}
+        </footer>
+      )}
     </section>
   );
 }

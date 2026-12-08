@@ -31,6 +31,7 @@ import {
 } from '../chatSend.js';
 import type { Conversations, Lead } from '../conversations.js';
 import { deviceLabel } from '../device.js';
+import { readCodex } from '../engine/codex.js';
 import type { Engine } from '../engine/engine.js';
 import type { Messenger } from '../engine/messenger.js';
 import { cliOf, DEFAULT_PROVIDER } from '../engine/registry.js';
@@ -39,8 +40,8 @@ import type { AgentEntry } from '../providers/types.js';
 import type { Binding } from '../roster.js';
 import { askSide, parseSideAsk, SIDE_MODEL_RE } from '../sideQuestion.js';
 import { pickerCommands, type SlashCatalogue, slashRefusal } from '../slashCommands.js';
-import type { WorkReader, WorkTarget, WorkViews } from '../workView.js';
-import { echo, fileReader, parseWorkView, runReader, subagentReader, usableTranscript } from '../workView.js';
+import type { RunRecords, WorkReader, WorkTarget, WorkViews } from '../workView.js';
+import { echo, fileReader, parseRunId, parseWorkView, runReader, subagentReader, tellTarget, usableTranscript } from '../workView.js';
 
 interface ChatDeps {
   opts: { chat?: boolean; store: AgentStateStore; home?: string; engineClaude?: string };
@@ -53,6 +54,8 @@ interface ChatDeps {
   leads(): Lead[];
   /** T-231: the roster's binding of an execution (a sub-agent run), or null. */
   binding(execution: string): Binding | null;
+  /** T-231: the folder of the engine's Codex records (null: no engine here). */
+  codexDir(): string | null;
   readScreen(agentId: number): void;
   publish<T extends { type: string }>(msg: T): void;
   officeState(): OfficeSnapshot;
@@ -323,17 +326,28 @@ export class OfficeChat {
     if (!views.size) this.slashViews.delete(send);
   }
 
+  /** T-231: what a run is resolved from: the daemon's own records, nothing the page sent. */
+  private runRecords(): RunRecords {
+    return {
+      binding: (execution) => this.deps.binding(execution),
+      codex: (id) => {
+        const dir = this.deps.codexDir();
+        const record = dir === null ? null : readCodex(dir, id);
+        return dir !== null && record ? { record, dir } : null;
+      },
+      transcriptOf: (name) => this.deps.leads().find((l) => l.name === name)?.transcript ?? null,
+      tellTranscriptOf: (name) =>
+        this.deps.leads().find((l) => l.key === `engine:${name}` && l.canSend)?.transcript ?? null,
+      projectsRoot: path.join(this.deps.opts.home ?? os.homedir(), '.claude/projects'),
+    };
+  }
+
   /** A reader for a temp's work view, or why there is none. */
   workReader(t: WorkTarget): WorkReader | Refused {
     const none = refused('work_record_missing');
     const store = this.deps.opts.store;
     const root = path.join(this.deps.opts.home ?? os.homedir(), '.claude/projects');
-    if (t.kind === 'run')
-      return runReader(t.id!, {
-        binding: (execution) => this.deps.binding(execution),
-        transcriptOf: (name) => this.deps.leads().find((l) => l.name === name)?.transcript ?? null,
-        projectsRoot: root,
-      });
+    if (t.kind === 'run') return runReader(t.id!, this.runRecords());
     if (t.kind === 'subagent') {
       // T-231: the transcript its Lead had when it spawned (a renewed Lead has a new one), else the one now.
       const recorded = this.deps.binding(`claude:${t.id!}`);
@@ -355,7 +369,9 @@ export class OfficeChat {
    * (typed in when idle, else queued; header `[사장 · 메신저 · time]`). A
    * catalogue-listed `/` command from the privileged boss goes through the
    * engine without that header. `now` and chatSendNow (지금 보내기 on a waiting
-   * one): the engine messenger may type it in while the session works. Never rejects.
+   * one): the engine messenger may type it in while the session works. `run` (T-231): words for a
+   * sub-agent `name` started, asked of it in a line above them (never a command), only while that
+   * sub-agent is its own (tellTarget). Never rejects.
    */
   private async chatSend(
     req: ChatSend | ChatSendNow,
@@ -370,8 +386,12 @@ export class OfficeChat {
       ...o,
     });
     const folder = this.deps.engine?.folderOf(req.name); // a Worker's own (its slash commands)
+    const forRun = req.type === 'chatSend' && req.run !== undefined ? parseRunId(req.run) : undefined;
+    const found = forRun?.provider === 'claude' ? tellTarget(forRun.spawnId, this.runRecords())() : null;
+    const run = found?.spawner === req.name ? { id: found.agent, desc: found.desc } : undefined;
+    const command = req.type === 'chatSend' && forRun === undefined && req.text.startsWith('/');
     const rawRefusal =
-      req.type === 'chatSend' && req.text.startsWith('/') && folder
+      req.type === 'chatSend' && command && folder
         ? slashRefusal(
             this.deps.engine?.inPty(req.name) ? pickerCommands(this.deps.slash.list(folder)) : this.deps.slash.list(folder),
             req.text,
@@ -384,7 +404,7 @@ export class OfficeChat {
         : !engine || !this.deps.messenger
           ? refused('not_engine_project')
           : req.type === 'chatSend'
-            ? (sendTextRefusal(req.text) ?? rawRefusal)
+            ? (sendTextRefusal(req.text) ?? rawRefusal ?? (forRun !== undefined && !run ? refused('run_untellable') : null))
             : null;
     const what = `${req.type === 'chatSend' ? 'send' : 'send now'} ${JSON.stringify(req.name).slice(0, 66)} gui:${device}`;
     if (refusal || !this.deps.messenger) {
@@ -404,7 +424,8 @@ export class OfficeChat {
             source: `messenger:${device}`,
             ...(req.now && { now: true }),
             ...(req.replyTo && { replyTo: req.replyTo }),
-            ...(req.text.startsWith('/') ? { raw: true } : {}),
+            ...(command && { raw: true }),
+            ...(run && { run }),
           });
     console.log(`[agty engine] ${what}: ${r.ok ? r.delivered : `failed (${r.code})`}`);
     return r.ok

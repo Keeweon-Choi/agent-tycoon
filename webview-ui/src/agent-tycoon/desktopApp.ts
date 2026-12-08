@@ -2,9 +2,9 @@
  * DESKTOP-ACTIONS: the Agent Tycoon desktop app (Tauri 2, WebView2 on Windows) shows this page with
  * its IPC bridge; a browser never has it. The app has no second window and no share sheet.
  */
-import { APP_DOWNLOAD_EVENT, TOGGLE_FULLSCREEN_COMMAND } from '../constants.js';
+import { APP_DOWNLOAD_EVENT, REVEAL_DOWNLOAD_COMMAND, TOGGLE_FULLSCREEN_COMMAND } from '../constants.js';
 import { t } from '../i18n/index.js';
-import { agtyOwnToast } from './officeStore.js';
+import { agtyOwnToast, agtyToast } from './officeStore.js';
 
 export const isDesktopApp = (): boolean =>
   typeof window !== 'undefined' &&
@@ -30,14 +30,35 @@ export const pageFillsScreen = (): boolean =>
 /** The app saves every download into the user's Downloads folder and says here how it ended. */
 export function listenForAppDownloads(): () => void {
   const ended = (event: Event) => {
-    const detail = (event as CustomEvent<unknown>).detail as { name?: unknown; ok?: unknown } | null;
+    const detail = (event as CustomEvent<unknown>).detail as {
+      name?: unknown;
+      ok?: unknown;
+      id?: unknown;
+    } | null;
     if (!detail || typeof detail.ok !== 'boolean') return;
     const name = typeof detail.name === 'string' ? detail.name : '';
-    agtyOwnToast(
-      t('desktopActions.downloadTitle'),
-      detail.ok ? t('desktopActions.downloaded', { name }) : t('desktopActions.downloadFailed'),
-      detail.ok ? 'ok' : 'error',
-    );
+    const title = t('desktopActions.downloadTitle');
+    if (!detail.ok) return agtyOwnToast(title, t('desktopActions.downloadFailed'), 'error');
+    const { id } = detail;
+    // An app older than T-235 sends no id: the notice then only says where the file went.
+    const open =
+      typeof id === 'number' && Number.isInteger(id) && id >= 0
+        ? {
+            label: t('desktopActions.showInFolder'),
+            run: () => {
+              const bridge = (
+                window as Window & {
+                  __TAURI_INTERNALS__?: { invoke?: (cmd: string, args: { id: number }) => Promise<unknown> };
+                }
+              ).__TAURI_INTERNALS__;
+              bridge?.invoke?.(REVEAL_DOWNLOAD_COMMAND, { id }).catch((e: unknown) => {
+                console.warn('[Webview] reveal_download', e);
+                agtyOwnToast(title, t('desktopActions.revealFailed'), 'error');
+              });
+            },
+          }
+        : undefined;
+    agtyToast(title, t('desktopActions.downloaded', { name }), 'ok', undefined, true, open);
   };
   window.addEventListener(APP_DOWNLOAD_EVENT, ended);
   return () => window.removeEventListener(APP_DOWNLOAD_EVENT, ended);
