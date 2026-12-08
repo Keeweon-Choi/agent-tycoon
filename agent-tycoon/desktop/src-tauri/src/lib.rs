@@ -2573,6 +2573,14 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 tauri::webview::NewWindowResponse::Deny
             })
             .on_download(on_download)
+            // Every download already lands in the Downloads folder under a safe, unused name (on_download),
+            // so several in a row (a message's 모두 받기) need no question from WebView2.
+            .on_permission_request(|_, kind| match kind {
+                tauri::webview::PermissionKind::AutomaticDownloads => {
+                    tauri::webview::PermissionResponse::Allow
+                }
+                _ => tauri::webview::PermissionResponse::Default,
+            })
     };
     let window = builder.build()?;
     let on_top = config.is_some_and(|c| c.always_on_top);

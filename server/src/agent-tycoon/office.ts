@@ -1333,6 +1333,7 @@ export class Office {
     if (this.pruneTimer) clearInterval(this.pruneTimer);
     this.pruneTimer = null;
     this.levels.dispose(); // the last write, while viewers are still counted
+    this.temps.dispose(); // before the runtime removes the agents: a shutdown ends no run
     this.roster.flushIfDirty();
     this.started = false;
     this.push?.dispose();

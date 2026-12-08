@@ -48,6 +48,7 @@ describe('a typed message (T-226): in the session already, read after its curren
       location: { protocol: 'http:', host: 'localhost', search: '?agtyMock=1' },
       addEventListener: () => {},
       removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
     });
     ({ Pending } = await import('./Pending.js'));
     ({ mergeQueued } = await import('./messengerStore.js'));

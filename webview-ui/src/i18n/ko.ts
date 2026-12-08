@@ -952,6 +952,8 @@ export const ko = {
   'attachment.viewer.popupBlocked':
     '이 브라우저가 새 창을 열지 못하게 했어요. 내려받아 열어 주세요',
   'attachment.viewer.download': '내려받기',
+  'attachment.downloadAll': '모두 받기 ({count})',
+  'attachment.downloadAll.label': '이 메시지의 첨부 {count}개 모두 내려받기',
   'attachment.viewer.downloaded': '내려받았어요',
   'attachment.viewer.saveShare': '저장·공유',
   'attachment.viewer.saved': '저장했어요',

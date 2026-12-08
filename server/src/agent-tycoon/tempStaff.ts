@@ -7,7 +7,7 @@
  *   (`agentToolStart` of a sub-agent tool that is not a teammate spawn) or, missed, on its
  *   first sub-tool; released on `subagentClear` (its tool_result or, in the background, its
  *   queue-operation), on the lead's `agentToolsClear` (an interrupted foreground spawn) and
- *   when the lead goes;
+ *   when the lead goes (not at a daemon shutdown: the next start releases it as a restart);
  * - a Codex temporary run, `codex:<task id>` (no Worker): bound while running or waiting out
  *   a limit, released when it ends or its record is gone.
  *
@@ -68,11 +68,19 @@ export interface TempStaffDeps {
 export class TempStaff {
   /** Sub-agent executions this daemon saw start: their lead and whether they run in the background. */
   private readonly spawns = new Map<string, { leadId: number; background: boolean }>();
+  /** T-237: the daemon is shutting down: its agents go, their runs do not end (the next start releases
+   *  them as a restart, so one still running comes back with its first start). */
+  private disposed = false;
 
   constructor(private readonly d: TempStaffDeps) {}
 
+  dispose(): void {
+    this.disposed = true;
+  }
+
   /** One main-store broadcast. */
   observe(m: Record<string, unknown>): void {
+    if (this.disposed) return;
     const id = m.id;
     if (typeof id !== 'number') return;
     switch (m.type) {
@@ -103,6 +111,7 @@ export class TempStaff {
 
   /** A character was removed: its sub-agents' executions end with it. */
   leadGone(leadId: number): void {
+    if (this.disposed) return;
     for (const [exec, s] of this.spawns) if (s.leadId === leadId) this.end(exec);
   }
 

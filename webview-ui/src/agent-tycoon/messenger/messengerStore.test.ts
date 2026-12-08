@@ -67,6 +67,7 @@ import {
   showRun,
   sortConversations,
   startsEarlierSession,
+  syncReadFromStorage,
   unreadCount,
 } from './messengerStore.js';
 
@@ -447,6 +448,46 @@ it('T-229: a message waiting for an agent with nothing left does not make the ol
   contacts([{ agentId: 1, name: 'alpha', replies: [], lastAt: 900, preview: 'waiting', historyGone: true }]);
   contacts([{ agentId: 1, name: 'alpha', replies: ['1-a', '2-b'], lastAt: 900, preview: 'waiting', historyGone: true }]);
   expect(unreadCount(snap().contacts[0].replies, snap().read.alpha)).toBe(0);
+});
+
+describe('T-238: every conversation opened leaves no unread count', () => {
+  const total = () => snap().contacts.reduce((n, c) => n + unreadCount(c.replies, snap().read[c.name]), 0);
+
+  it('two conversations of one name (an outside claude in a project folder): opening each clears it', () => {
+    contacts([contact('app', 1, [1, 2], 2), contact('app', 2, [1, 2, 3, 4], 4)]);
+    expect(total()).toBe(2);
+    openMessenger(2);
+    expect(total()).toBe(0);
+    openMessenger(1); // its newest is older than the mark: the mark never goes back
+    expect(total()).toBe(0);
+  });
+
+  it('a reply list whose last id is not its newest: opening it clears it', () => {
+    contacts([contact('alpha', 1, [1, 3, 2], 3)]);
+    openMessenger(1);
+    expect(total()).toBe(0);
+  });
+
+  it("another tab's read marks are never written over, and count here", () => {
+    contacts([contact('alpha', 1, [1], 1), contact('beta', 2, [1], 1)]);
+    contacts([contact('alpha', 1, [1, 2, 3], 3), contact('beta', 2, [1, 2], 2)]);
+    stored.set('agty.messenger.read', JSON.stringify({ alpha: rid(3), beta: rid(1) })); // the other tab read alpha
+    openMessenger(2);
+    expect(savedRead()).toEqual({ alpha: rid(3), beta: rid(2) });
+    expect(total()).toBe(0);
+  });
+
+  it("another tab's reading clears this tab's count at once", () => {
+    contacts([contact('alpha', 1, [1], 1)]);
+    contacts([contact('alpha', 1, [1, 2, 3], 3)]);
+    expect(total()).toBe(2);
+    stored.set('agty.messenger.read', JSON.stringify({ alpha: rid(3) }));
+    syncReadFromStorage();
+    expect(total()).toBe(0);
+    stored.set('agty.messenger.read', JSON.stringify({ alpha: rid(1) })); // an older copy never takes a mark back
+    syncReadFromStorage();
+    expect(total()).toBe(0);
+  });
 });
 
 it('storage that throws (private mode, blocked site data) breaks nothing', () => {

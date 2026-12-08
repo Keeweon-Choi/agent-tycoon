@@ -264,6 +264,26 @@ describe('T-185: sub-agent runs for the 타임라인', () => {
     expect(run).toMatchObject({ started: '2026-11-27T10:00:00.000Z', rebound: true, seen: 'spawn' });
   });
 
+  it('T-237: a daemon shutdown is no end: a spawn still running keeps running, and its first start, across the restart', () => {
+    const before = timed();
+    before.temps.observe(spawn('a', { runInBackground: true }));
+    before.temps.observe(spawn('done', { runInBackground: true }));
+    clock += 60_000;
+    before.temps.observe(clear('done'));
+    // The shutdown removes every agent (AgentRuntime.dispose) after the office let go.
+    before.temps.dispose();
+    before.temps.leadGone(LEAD);
+    expect(before.roster.bindingOf('claude:a')!.binding.ended).toBeNull();
+    clock += 60 * 60_000;
+    const after = timed(clock);
+    // The start: released as a restart, then re-armed by the recovery (a live start).
+    after.temps.observe(spawn('a', { runInBackground: true }));
+    const runs = after.temps.runsMessage().runs;
+    expect(runs.find((r) => r.execution === 'claude:a')).toMatchObject({ started: '2026-11-27T10:00:00.000Z', rebound: true });
+    expect(runs.find((r) => r.execution === 'claude:a')!.ended).toBeUndefined();
+    expect(runs.find((r) => r.execution === 'claude:done')).toMatchObject({ endedBy: 'end', ended: '2026-11-27T10:01:00.000Z' });
+  });
+
   it("a sub-agent first seen by one of its tools says so; a Worker's spawn names the Worker", () => {
     const { temps } = timed();
     temps.observe(subTool('t9', 's1')); // its spawn was missed

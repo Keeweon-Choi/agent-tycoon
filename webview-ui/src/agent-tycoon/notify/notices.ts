@@ -50,6 +50,7 @@ import { lastWorkOf } from '../ez/visuals.js';
 import { type CharacterKind, characterKind, characterName } from '../kinds.js';
 import {
   type LeadReply,
+  onConversationRead,
   onLeadReply,
   roomShowing,
   turnRoomOf,
@@ -615,6 +616,14 @@ export function agtyReplyNotice(r: LeadReply, now = Date.now()): void {
   deliver('reply', r.agentId, r.name, r.preview || t('notice.replyArrived'), 'orchestrator', now, target);
 }
 onLeadReply((r) => agtyReplyNotice(r));
+
+/** T-238: a lead's conversation read in the messenger reads its reply and turn-end notices; its asks
+ *  (permission, question), its jobs and its room turns' notices stay as they are. */
+onConversationRead((c) => {
+  const about = (n: Notice) =>
+    !n.read && (n.cause === 'reply' || n.cause === 'turnEnd') && n.agentId === c.agentId && noticeGoesTo(n).open !== 'room';
+  if (snapshot.items.some(about)) set({ items: snapshot.items.map((n) => (about(n) ? { ...n, read: true } : n)) });
+});
 
 /** Test helper. */
 export function noticesResetForTests(): void {

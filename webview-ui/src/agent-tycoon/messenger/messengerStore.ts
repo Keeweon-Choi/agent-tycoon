@@ -263,12 +263,23 @@ function loadRead(): Record<string, string> {
     return {};
   }
 }
-function saveRead(read: Record<string, string>): void {
+/** T-238: two sets of read marks as one, each key's later mark (by time): another tab of this browser may
+ *  have read further, and an older copy never takes a mark back. `mine` itself when nothing is later. */
+function laterMarks(mine: Record<string, string>, theirs: Record<string, string>): Record<string, string> {
+  let out = mine;
+  for (const [key, id] of Object.entries(theirs))
+    if (typeof id === 'string' && (out[key] === undefined || atOf(id) > atOf(out[key]))) out = { ...out, [key]: id };
+  return out;
+}
+/** Stores the marks together with what another tab stored meanwhile (T-238), and returns them. */
+function saveRead(read: Record<string, string>): Record<string, string> {
+  const marks = laterMarks(read, loadRead());
   try {
-    localStorage.setItem(READ_KEY, JSON.stringify(read));
+    localStorage.setItem(READ_KEY, JSON.stringify(marks));
   } catch {
     // Private mode: this visit still remembers it.
   }
+  return marks;
 }
 
 const initial = (): MessengerSnapshot => ({
@@ -319,6 +330,7 @@ const initial = (): MessengerSnapshot => ({
 let snapshot = initial();
 const listeners = new Set<() => void>();
 const replyListeners = new Set<(r: LeadReply) => void>();
+const readListeners = new Set<(c: MessengerContact) => void>();
 let seq = 0;
 /** ACP-1: how the last card answer went out (a step-up's retry goes the same way). */
 let answerSend: ((m: PermissionAnswer) => void) | null = null;
@@ -391,6 +403,17 @@ hudSubscribe(() => {
   syncRead();
   if (snapshot.read !== before) emit();
 });
+/** T-238: what another tab of this browser read is read here too (its marks come through storage). */
+export function syncReadFromStorage(): void {
+  const read = laterMarks(snapshot.read, loadRead());
+  if (read === snapshot.read) return;
+  snapshot = { ...snapshot, read };
+  emit();
+}
+if (typeof window !== 'undefined')
+  window.addEventListener('storage', (e) => {
+    if (e.key === null || e.key === READ_KEY) syncReadFromStorage();
+  });
 export const messengerSubscribe = (l: () => void) => {
   listeners.add(l);
   return () => {
@@ -811,6 +834,14 @@ export function onLeadReply(listener: (r: LeadReply) => void): () => void {
   };
 }
 
+/** T-238: a conversation the boss is reading (each time its read mark is looked at), so its notices are read too. */
+export function onConversationRead(listener: (c: MessengerContact) => void): () => void {
+  readListeners.add(listener);
+  return () => {
+    readListeners.delete(listener);
+  };
+}
+
 /** The panel is open and in sight: a minimized window (or a phone tab not shown) is not being read. */
 const inSight = () => windowShown('messenger');
 /** MSG-SPLIT: the conversation keys in panes on screen beside the focused one (none in layout 1). */
@@ -886,7 +917,7 @@ export function messengerHandleMessage(
     return;
   }
   if (msg.type === 'groupRooms') {
-    const read = { ...snapshot.read };
+    let read = { ...snapshot.read };
     let baseline = false;
     for (const room of msg.rooms) {
       const key = `room:${room.id}`;
@@ -898,7 +929,7 @@ export function messengerHandleMessage(
         baseline = true;
       }
     }
-    if (baseline) saveRead(read);
+    if (baseline) read = saveRead(read);
     // A deleted room closes its screen (the list on a phone, the empty pane on a desktop).
     const gone =
       snapshot.activeRoom !== null && !msg.rooms.some((x) => x.id === snapshot.activeRoom);
@@ -966,7 +997,7 @@ export function messengerHandleMessage(
     return;
   }
   if (msg.type === 'messengerContacts') {
-    const read = { ...snapshot.read };
+    let read = { ...snapshot.read };
     let baseline = false;
     for (const c of msg.contacts) {
       const prev = snapshot.contacts.find((p) => p.name === c.name);
@@ -977,7 +1008,7 @@ export function messengerHandleMessage(
       // takes that reply as the mark.
       // T-229: with historyGone, lastAt can be a waiting message's: no transcript was read.
       if (read[c.name] === undefined && (last || (c.lastAt !== undefined && !c.historyGone))) {
-        read[c.name] = last ?? '0-';
+        read[c.name] = newestId(c.replies) ?? '0-';
         baseline = true;
       }
       // T-229: an older conversation taking the place of one no longer here (or its file coming back) is no new reply.
@@ -992,7 +1023,7 @@ export function messengerHandleMessage(
         for (const l of replyListeners)
           l({ agentId: c.agentId, name: c.name, preview: serverLine(c.roomReply.text), room });
     }
-    if (baseline) saveRead(read);
+    if (baseline) read = saveRead(read);
     // T-81: the daemon holds a lead while the picker its command opened is up: no longer held, it was closed.
     // T-141: a picker a command typed from the queue opened has no send result: the contact says so.
     const picker = Object.fromEntries([
@@ -1180,18 +1211,25 @@ export function messengerHandleMessage(
 /** Mark what the boss is looking at as read: the active conversation and (MSG-SPLIT) every pane on screen. */
 function syncRead(): void {
   if (!inSight()) return;
+  const idsOf = (key: string): string[] =>
+    (key.startsWith('room:')
+      ? snapshot.rooms.find((x) => `room:${x.id}` === key)?.updates
+      : snapshot.contacts.find((x) => x.name === key)?.replies) ?? [];
   const keys = paneKeys();
   if (snapshot.activeRoom) keys.push(`room:${snapshot.activeRoom}`);
-  const name = snapshot.active === null ? undefined : nameOf(snapshot.active);
-  if (name !== undefined) keys.push(name);
-  for (const key of keys) {
-    const last = key.startsWith('room:')
-      ? newestId(snapshot.rooms.find((x) => `room:${x.id}` === key)?.updates ?? [])
-      : snapshot.contacts.find((x) => x.name === key)?.replies.at(-1);
-    if (!last || snapshot.read[key] === last) continue;
-    snapshot = { ...snapshot, read: { ...snapshot.read, [key]: last } };
-    saveRead(snapshot.read);
+  const read: [string, string[]][] = keys.map((key) => [key, idsOf(key)]);
+  // T-238: the active conversation by its agent: two can share a name (an outside claude in a project folder).
+  const active = snapshot.contacts.find((x) => x.agentId === snapshot.active);
+  if (active) read.push([active.name, active.replies]);
+  for (const [key, ids] of read) {
+    const mark = snapshot.read[key];
+    // Its newest by time, and only forward (T-238): a name two conversations share is read once both are.
+    const last = newestId(ids);
+    if (!last || (mark !== undefined && unreadCount(ids, mark) === 0)) continue;
+    snapshot = { ...snapshot, read: saveRead({ ...snapshot.read, [key]: last }) };
   }
+  const shown = keys.flatMap((key) => snapshot.contacts.find((x) => x.name === key) ?? []);
+  for (const c of active ? [...shown, active] : shown) for (const l of readListeners) l(c);
 }
 
 /** MSG-SPLIT: keep the panes in step with what the store shows. A conversation brought up (list,

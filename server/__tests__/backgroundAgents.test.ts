@@ -4,6 +4,9 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { StateAdapter } from '../../core/src/adapter.js';
+import { LevelStore } from '../src/agent-tycoon/levels.js';
+import { RosterStore } from '../src/agent-tycoon/roster.js';
+import { TempStaff } from '../src/agent-tycoon/tempStaff.js';
 import { AgentRuntime } from '../src/agentRuntime.js';
 import { AgentStateStore } from '../src/agentStateStore.js';
 import { BACKGROUND_WAITING_MAX_MS } from '../src/constants.js';
@@ -1055,6 +1058,99 @@ describe('background spawns (teams OFF) classified by sidecar name', () => {
     expect(messages.some((m) => m.type === 'agentToolStart')).toBe(false);
   });
 
+  // T-237: a sub-agent's own transcript carries its nested children's ends as delivered notices
+  // (an attachment `queued_command`, or a user record from `origin.kind: task-notification`), never
+  // as a queue-operation: the nested-child rule must read them, or a finished spawn looks running
+  // for an hour after its last write and is recovered at a restart.
+  it('does not recover a finished spawn whose nested child ended by a delivered notice', () => {
+    const [launch] = nestedBackgroundLines();
+    const text = '<task-notification>\n<task-id>nested-task</task-id>\n<tool-use-id>toolu_nested</tool-use-id>\n<status>completed</status>\n<summary>Agent "nested" finished</summary>\n</task-notification>';
+    const attachment = JSON.stringify({
+      type: 'attachment',
+      attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: text },
+    });
+    const userNotice = JSON.stringify({ type: 'user', isMeta: true, origin: { kind: 'task-notification' }, message: { role: 'user', content: text } });
+    for (const end of [attachment, userNotice]) {
+      const jsonlPath = seedSidecar({ transcriptLines: [launch, end], finished: true });
+      watchLeadFromEof();
+      expect(lead.backgroundAgentToolIds.has(SPAWN_TOOL_ID)).toBe(false);
+      expect(watch.isWatching(jsonlPath)).toBe(false);
+    }
+  });
+
+  it("does not recover a spawn whose end the Lead's transcript already holds", () => {
+    const jsonlPath = seedSidecar({ transcriptLines: [subToolUseLine()] }); // fresh, not marked finished
+    fs.writeFileSync(lead.jsonlFile, [agentSpawnRecord(), asyncLaunchResultRecord(), queueOpCompletionRecord()].join('\n') + '\n');
+    lead.fileOffset = fs.statSync(lead.jsonlFile).size;
+    expect(recoverBackgroundAgents(1, agents)).toBe(false);
+    expect(lead.backgroundAgentToolIds.size).toBe(0);
+    expect(watch.isWatching(jsonlPath)).toBe(false);
+    expect(messages.some((m) => m.type === 'agentToolStart')).toBe(false);
+  });
+
+  describe('T-237: the run on the roster across a restart', () => {
+    /** The office's roster and TempStaff on this store, as the daemon wires them (a start). */
+    function office(home: string) {
+      const roster = new RosterStore(path.join(home, 'roster.json'), { newId: () => `e${Math.random()}` });
+      const temps = new TempStaff({
+        roster,
+        levels: new LevelStore(path.join(home, 'levels.json'), () => undefined, 60_000),
+        projectOf: () => 'alpha',
+        nameOf: () => null,
+        live: () => true,
+        changed: () => undefined,
+        runsChanged: () => undefined,
+      });
+      agents.on('broadcast', (m) => temps.observe(m as Record<string, unknown>));
+      agents.on('agentRemoved', (id) => temps.leadGone(id));
+      return { roster, temps };
+    }
+    const EXEC = `claude:${SPAWN_TOOL_ID}`;
+
+    it('an open run the old code left closes on start and stays closed: the Lead holds its end', () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-t237-'));
+      // The old code's roster: the run open (re-armed at an earlier start, its end never seen again).
+      new RosterStore(path.join(home, 'roster.json')).bind('alpha', EXEC, { provider: 'claude' });
+      // What the koreanair Lead held: the sidecar finished, its nested child ended by a delivered notice
+      // (the old nested-child rule read it as running), and the Lead's own completion notice.
+      const [launch] = nestedBackgroundLines();
+      const end = JSON.stringify({
+        type: 'attachment',
+        attachment: { type: 'queued_command', origin: { kind: 'task-notification' }, prompt: '<task-notification><task-id>nested-task</task-id><tool-use-id>toolu_nested</tool-use-id><status>completed</status></task-notification>' },
+      });
+      seedSidecar({ transcriptLines: [launch, end], finished: true });
+      const { temps } = office(home);
+      fs.writeFileSync(lead.jsonlFile, [agentSpawnRecord(), asyncLaunchResultRecord(), queueOpCompletionRecord()].join('\n') + '\n');
+      lead.fileOffset = fs.statSync(lead.jsonlFile).size;
+      startFileWatching(1, lead.jsonlFile, agents, fileWatchers, pollingTimers, waitingTimers, permissionTimers);
+
+      const run = temps.runsMessage().runs.find((r) => r.execution === EXEC);
+      expect(run?.ended).toBeDefined();
+      expect(run?.endedBy).toBe('restart');
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+
+    it('a run still running stays running across the restart, with its first start', () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-t237-'));
+      const before = office(home);
+      spawnAndLaunch();
+      const first = before.roster.bindingOf(EXEC)!.binding.started;
+      // The shutdown: the office lets go, then the runtime removes every agent.
+      before.temps.dispose();
+      agents.delete(1);
+      // The start: the Lead restored, its sidecar still being written.
+      lead = createLeadAgent(tmpRoot);
+      agents.set(1, lead);
+      seedSidecar({ transcriptLines: [subToolUseLine()] });
+      const after = office(home);
+      watchLeadFromEof();
+      const run = after.temps.runsMessage().runs.find((r) => r.execution === EXEC);
+      expect(run).toMatchObject({ started: new Date(first).toISOString(), rebound: true });
+      expect(run?.ended).toBeUndefined();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+  });
+
   it("never recovers another session's sidecar", () => {
     const other = seedSidecar({ transcriptLines: [subToolUseLine()], session: 'other-session' });
     watchLeadFromEof();
@@ -1224,6 +1320,41 @@ describe('background spawn persistence & derived team lifecycle', () => {
       expect(store.has(1)).toBe(true);
       expect(store.has(2)).toBe(false);
       expect(store.get(1)!.backgroundAgentToolIds.has(SPAWN_TOOL_ID)).toBe(true);
+    } finally {
+      runtime.dispose();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("T-237: drops a restored spawn the Lead's transcript shows ended while no one read it", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-tycoon-bg-restore-'));
+    const leadJsonl = path.join(tmpRoot, `${LEAD_SESSION}.jsonl`);
+    const RUNNING = 'toolu_still_running';
+    const launchOf = (id: string) =>
+      JSON.stringify({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: `Async agent launched successfully.\nagentId: task-${id}` }] },
+      });
+    // The ended one launched before the window the restore reads: its notice alone ends it.
+    fs.writeFileSync(leadJsonl, [launchOf(RUNNING), queueOpCompletionRecord()].join('\n') + '\n');
+    const adapter = fakeAdapter([
+      {
+        id: 1,
+        sessionId: LEAD_SESSION,
+        terminalName: '',
+        isExternal: true,
+        jsonlFile: leadJsonl,
+        projectDir: tmpRoot,
+        backgroundAgentToolIds: [SPAWN_TOOL_ID, RUNNING],
+      },
+    ]);
+    const store = new AgentStateStore();
+    store.setAdapter(adapter);
+    const runtime = new AgentRuntime(store, claudeProvider);
+    try {
+      runtime.restoreExternalAgents();
+      expect([...store.get(1)!.backgroundAgentToolIds]).toEqual([RUNNING]);
+      expect(adapter.saved.at(-1)).toMatchObject([{ id: 1, backgroundAgentToolIds: [RUNNING] }]);
     } finally {
       runtime.dispose();
       fs.rmSync(tmpRoot, { recursive: true, force: true });

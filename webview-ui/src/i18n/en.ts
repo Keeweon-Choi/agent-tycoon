@@ -967,6 +967,8 @@ export const en = {
   'attachment.viewer.popupBlocked':
     'This browser blocked the new window. Download the file to open it.',
   'attachment.viewer.download': 'Download',
+  'attachment.downloadAll': 'Download all ({count})',
+  'attachment.downloadAll.label': 'Download all {count} attachments of this message',
   'attachment.viewer.downloaded': 'Downloaded',
   'attachment.viewer.saveShare': 'Save or share',
   'attachment.viewer.saved': 'Saved',

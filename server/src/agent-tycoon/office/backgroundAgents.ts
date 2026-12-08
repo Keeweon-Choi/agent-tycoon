@@ -38,9 +38,36 @@ function resumedTask(content: unknown): string | undefined {
   return undefined;
 }
 
-/** The tool use ids of the spawns still running, by the last `max` bytes of `file` ([] if unreadable).
- *  `spawnOf` (task id -> spawn tool id) is filled in, so the live parser pairs later notices too. */
-export function liveBackgroundAgents(file: string, max = BACKGROUND_SCAN_BYTES, spawnOf = new Map<string, string>()): string[] {
+/** A notice's text as Claude Code writes it: queued (`queue-operation` enqueue, a Lead's own queue) or
+ *  delivered into the conversation (an `attachment` queued_command, or a user record, both from
+ *  `origin.kind: task-notification`). A sub-agent's transcript has only the delivered form. */
+type NoticeRecord = {
+  type?: unknown;
+  operation?: unknown;
+  content?: unknown;
+  origin?: { kind?: unknown };
+  attachment?: { origin?: { kind?: unknown }; prompt?: unknown };
+  message?: { content?: unknown };
+};
+const NOTICE_ORIGIN = 'task-notification';
+function deliveredNotice(rec: NoticeRecord): string | undefined {
+  if (rec.type === 'attachment' && rec.attachment?.origin?.kind === NOTICE_ORIGIN && typeof rec.attachment.prompt === 'string')
+    return rec.attachment.prompt;
+  if (rec.type === 'user' && rec.origin?.kind === NOTICE_ORIGIN && typeof rec.message?.content === 'string') return rec.message.content;
+  return undefined;
+}
+
+/** The tool use ids of the spawns still running, by the last `max` bytes of `file` (only `assumed` if unreadable).
+ *  `spawnOf` (task id -> spawn tool id) is filled in, so the live parser pairs later notices too.
+ *  `assumed`: spawns taken as running before the window (a restored set, a recovery's candidates): a
+ *  notice in the window ends them too, and one the window never mentions stays in the answer. */
+export function liveBackgroundAgents(
+  file: string,
+  max = BACKGROUND_SCAN_BYTES,
+  spawnOf = new Map<string, string>(),
+  assumed: Iterable<string> = [],
+): string[] {
+  const live = new Set<string>(assumed);
   let text: string;
   try {
     const fd = fs.openSync(file, 'r');
@@ -55,19 +82,24 @@ export function liveBackgroundAgents(file: string, max = BACKGROUND_SCAN_BYTES, 
       fs.closeSync(fd);
     }
   } catch {
-    return [];
+    return [...live]; // unreadable: nothing known beyond what was assumed
   }
-  const live = new Set<string>();
+  // A Lead's delivered copy of a notice it enqueued is the same notice (the same text): read once.
+  const enqueued = new Set<string>();
   for (const line of text.split('\n')) {
     if (!['Async agent launched', '<tool-use-id>', '<task-id>', 'resumedAgentId'].some((k) => line.includes(k))) continue;
-    let rec: { type?: unknown; operation?: unknown; content?: unknown; message?: { content?: unknown } };
+    let rec: NoticeRecord;
     try {
-      rec = JSON.parse(line) as typeof rec;
+      rec = JSON.parse(line) as NoticeRecord;
     } catch {
       continue; // malformed: ignored
     }
-    if (rec.type === 'queue-operation' && rec.operation === 'enqueue' && typeof rec.content === 'string') {
-      for (const id of endedSpawns(rec.content, live, spawnOf)) live.delete(id);
+    const queued = rec.type === 'queue-operation' && rec.operation === 'enqueue' && typeof rec.content === 'string' ? rec.content : undefined;
+    const notice = queued ?? deliveredNotice(rec);
+    if (notice !== undefined) {
+      if (queued !== undefined) enqueued.add(queued);
+      else if (enqueued.has(notice)) continue;
+      for (const id of endedSpawns(notice, live, spawnOf)) live.delete(id);
       continue;
     }
     const blocks = rec.message?.content;

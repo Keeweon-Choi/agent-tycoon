@@ -360,6 +360,8 @@ export const BOARD_FULL_Z_INDEX = 70;
 // ── Attachment viewer (messenger) ───────────────────────────
 /** Over the full-screen board (70) and every office panel. */
 export const ATTACH_VIEWER_Z_INDEX = 80;
+/** T-236: the gap between one file and the next of a bubble's 모두 받기, so the browser or the app takes each. */
+export const ATTACHMENT_DOWNLOAD_ALL_GAP_MS = 400;
 /** Highest zoom, as a multiple of the image's own pixels (800%). */
 export const ATTACH_ZOOM_MAX = 8;
 /** One +/- button press, and one arrow-key press. */

@@ -109,6 +109,8 @@ export function startFileWatching(
   seedContextUsage(agentId, agents, getHookProvider());
   seedCompactions(agentId, agents);
   seedPermissionMode(agentId, agents);
+  // A Lead restored with live spawns: the ones its transcript shows ended while no one read it go.
+  dropEndedSpawns(agents.get(agentId));
   // A lead watched from mid-session never parsed the spawns of the background
   // agents still running under it: re-arm them from their sidecars.
   if (recoverBackgroundAgents(agentId, agents)) {
@@ -555,6 +557,20 @@ function isRunningSpawn(jsonlPath: string, finished: boolean | undefined, now: n
   return open.size > 0;
 }
 
+/** T-237: drop a restored Lead's live spawns that its transcript shows ended (they ended while no one
+ *  read it: their notices lie before the end-of-file this process reads from). */
+function dropEndedSpawns(lead: AgentState | undefined): void {
+  if (!lead || lead.leadAgentId !== undefined || lead.backgroundAgentToolIds.size === 0) return;
+  const notEnded = new Set(
+    liveBackgroundAgents(lead.jsonlFile, undefined, new Map(), lead.backgroundAgentToolIds),
+  );
+  for (const id of [...lead.backgroundAgentToolIds]) {
+    if (notEnded.has(id)) continue;
+    lead.backgroundAgentToolIds.delete(id);
+    console.log(`[Agent Tycoon] Agent ${lead.id} background agent ended while unread: ${id}`);
+  }
+}
+
 /**
  * Re-arm a lead's background spawns that are running now although this
  * process never parsed their launch: the lead was adopted or restored
@@ -578,11 +594,29 @@ export function recoverBackgroundAgents(
   // Leads only: teammates and shadow sub-agents share the lead's session dir.
   if (!lead || lead.leadAgentId !== undefined || !lead.sessionId || !lead.projectDir) return false;
   const [toolName] = teamProvider.teammateSpawnTools;
+  const running = teamProvider
+    .discoverTeammates(lead.projectDir, lead.sessionId)
+    .filter(
+      (e) =>
+        e.toolUseId &&
+        !lead.backgroundAgentToolIds.has(e.toolUseId) &&
+        isRunningSpawn(e.jsonlPath, e.finished, now),
+    );
+  if (running.length === 0) return false;
+  // T-237: the Lead's own transcript is the authority on an end it already holds (before the point this
+  // process reads from: a restart, an adoption): a spawn it shows ended is not re-armed by its sidecar.
+  const notEnded = new Set(
+    liveBackgroundAgents(
+      lead.jsonlFile,
+      undefined,
+      new Map(),
+      running.map((e) => e.toolUseId!),
+    ),
+  );
   let recovered = false;
-  for (const entry of teamProvider.discoverTeammates(lead.projectDir, lead.sessionId)) {
-    const toolId = entry.toolUseId;
-    if (!toolId || lead.backgroundAgentToolIds.has(toolId)) continue;
-    if (!isRunningSpawn(entry.jsonlPath, entry.finished, now)) continue;
+  for (const entry of running) {
+    const toolId = entry.toolUseId!;
+    if (!notEnded.has(toolId)) continue;
     const status =
       hookProvider?.formatToolStatus(toolName, { description: entry.description }) ??
       `Subtask: ${entry.description ?? ''}`;

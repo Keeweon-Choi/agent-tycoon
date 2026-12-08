@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 
 import type { ChatItem } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
+import { ATTACHMENT_DOWNLOAD_ALL_GAP_MS } from '../../constants.js';
+import { useIsMobile } from '../../hooks/useIsMobile.js';
 import { t } from '../../i18n/index.js';
 import { rootFileTicket } from '../files/filesStore.js';
 import { Icon } from '../icons/Icon.js';
@@ -169,6 +171,19 @@ function BubbleAttachmentsBody({
   const targetFor = useAttachmentTarget(project, projectRoot);
   const ticketFor = useTicketFor(project, projectRoot);
   const openViewer = useOpenAttachment();
+  const phone = useIsMobile();
+  const [savingAll, setSavingAll] = useState(false);
+  // T-236: the files the daemon can hand out; two or more get one 모두 받기.
+  const savable = attachments.filter((file) => targetFor(file.path));
+  // iOS Safari takes one download per tap, so the phone shell keeps the cards' own buttons only.
+  const saveAll = async () => {
+    setSavingAll(true);
+    for (const [index, file] of savable.entries()) {
+      if (index > 0) await new Promise((done) => setTimeout(done, ATTACHMENT_DOWNLOAD_ALL_GAP_MS));
+      await saveFile(file, ticketFor);
+    }
+    setSavingAll(false);
+  };
   useEffect(() => {
     let live = true;
     for (const file of attachments) {
@@ -263,6 +278,21 @@ function BubbleAttachmentsBody({
             );
           })}
         </div>
+      )}
+      {!phone && savable.length > 1 && (
+        <Button
+          size="sm"
+          className="mt-6"
+          data-testid="bubble-download-all"
+          aria-label={t('attachment.downloadAll.label', { count: savable.length })}
+          disabled={savingAll}
+          onClick={() => void saveAll()}
+        >
+          <Icon name="download" size={16} pixel={<span className="material-symbols-sharp" aria-hidden="true">
+            download
+          </span>} />
+          {t('attachment.downloadAll', { count: savable.length })}
+        </Button>
       )}
     </>
   );

@@ -179,6 +179,33 @@ describe('K1 (G6): background sub-agents a transcript says still run', () => {
       const typed = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: `please look at <task-id>${A}</task-id>` });
       expect(live(spawn('S1', A), typed)).toEqual(['S1']);
     });
+    describe('T-237: a notice delivered into the conversation (a sub-agent has no queue)', () => {
+      const textOf = (line: string) => (JSON.parse(line) as { content: string }).content;
+      const attachment = (line: string) =>
+        JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: textOf(line) } });
+      const userRecord = (line: string) =>
+        JSON.stringify({ type: 'user', isMeta: true, origin: { kind: 'task-notification' }, message: { role: 'user', content: textOf(line) } });
+      it('as an attachment or a user record, it ends the spawn like an enqueue', () => {
+        expect(live(spawn('SPAWN', A), attachment(finished(A, 'SPAWN')))).toEqual([]);
+        expect(live(spawn('SPAWN', A), userRecord(notice(A, 'killed')))).toEqual([]);
+        expect(live(spawn('SPAWN', A), attachment(waiting(A, 'SPAWN')))).toEqual(['SPAWN']);
+      });
+      it('a typed message quoting a notice is no notice', () => {
+        const typed = JSON.stringify({ type: 'user', message: { role: 'user', content: textOf(finished(A, 'SPAWN')) } });
+        expect(live(spawn('SPAWN', A), typed)).toEqual(['SPAWN']);
+      });
+      it("the Lead's delivered copy of a notice it enqueued ends nothing again (a resume in between runs on)", () => {
+        const done = finished(A, 'SPAWN');
+        expect(live(spawn('SPAWN', A), done, resume('SENDMSG', A), attachment(done), userRecord(done))).toEqual(['SPAWN']);
+      });
+    });
+
+    it('T-237: spawns taken as live before the window end by a notice in it', () => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'agty-bg-')), 's.jsonl');
+      fs.writeFileSync(file, [finished(A, 'S1'), spawn('S3', B)].join('\n') + '\n');
+      expect(liveBackgroundAgents(file, undefined, new Map(), ['S1', 'S2']).sort()).toEqual(['S2', 'S3']);
+    });
+
     it('a launch result with a plain string content and no agentId line still counts', () => {
       const bare = JSON.stringify({
         type: 'user',

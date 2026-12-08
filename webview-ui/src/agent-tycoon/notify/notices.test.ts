@@ -369,6 +369,23 @@ describe('messenger replies (T-0043)', () => {
     expect(noticeSnapshot().toast).toMatchObject({ cause: 'reply', text: '\ub9ac\ubdf0 \ub05d' });
   });
 
+  it('T-238: reading its conversation in the messenger reads its reply and turn-end notices, not its asks', () => {
+    agtyHandleMessage({
+      type: 'messengerContacts',
+      contacts: [{ agentId: 7, name: 'veteran', replies: [`${T0}-a-0`], lastAt: T0 }],
+    });
+    agtyNotice(7, 'turnEnd', T0);
+    reply(T0 + NOTICE_COOLDOWN_MS);
+    agtyNotice(7, 'permission', T0 + NOTICE_COOLDOWN_MS + 1_000);
+    agtyNotice(8, 'permission', T0 + NOTICE_COOLDOWN_MS + 2_000); // another character's
+    expect(unreadCount(noticeSnapshot().items)).toBe(4);
+    openMessenger(7);
+    expect(noticeSnapshot().items.filter((n) => !n.read).map((n) => [n.agentId, n.cause])).toEqual([
+      [8, 'permission'],
+      [7, 'permission'],
+    ]);
+  });
+
   it('its conversation on screen: listed as read, no toast', () => {
     openMessenger(7);
     reply(T0);
