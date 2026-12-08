@@ -1,0 +1,67 @@
+/* T-255 the dream bubble: office world, pixel art in both screen styles (.ui-world on the root). Never a
+   press: nothing in it takes the pointer, nothing is focusable. */
+.dream {
+  position: fixed;
+  pointer-events: none;
+  user-select: none;
+  /* nothing of it shows before its first pose (the animation frame sets it visible) */
+  visibility: hidden;
+}
+.dream * {
+  pointer-events: none;
+}
+.dream canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  image-rendering: pixelated;
+}
+/* the caption: face 30, gap 8, name, gap 8, what happened (the mockup's pixel caption) */
+.dream-cap {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px 0 4px;
+  white-space: nowrap;
+  font-family: 'FS Pixel Sans', 'Galmuri11', sans-serif;
+  font-size: 16px;
+  line-height: 1;
+  background: var(--dream-cap-bg);
+  border: 2px solid var(--dream-cap-line);
+  box-shadow: 4px 4px 0 var(--dream-cap-drop);
+}
+.dream-face {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  background: var(--dream-face-bg);
+  box-shadow: inset 0 0 0 1px var(--dream-face-line);
+}
+.dream-face canvas {
+  position: static;
+}
+.dream-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dream-cap-name);
+}
+.dream-words {
+  flex: none;
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  color: var(--dream-cap-words);
+}
+.dream-words b {
+  font-weight: 400;
+  color: var(--dream-cap-gold);
+}
+/* the trail's squares and the card's ring: a canvas of their own, over the party */
+.dream-trail {
+  image-rendering: pixelated;
+}

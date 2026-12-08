@@ -15,6 +15,7 @@ import { lookNameOf, openLooks, useCharacterLooks } from './agent-tycoon/charact
 import { DevroomTools } from './agent-tycoon/devroom/devroomData.js';
 import { DevroomPalette } from './agent-tycoon/devroom/DevroomPalette.js';
 import { DevFxBar } from './agent-tycoon/director/DevFxBar.js';
+import { DreamBubble } from './agent-tycoon/dream/DreamBubble.js';
 import { engineOpenForm } from './agent-tycoon/engineStore.js';
 import { StatDetailSheet } from './agent-tycoon/ez/StatCard.js';
 import { FloorLayer } from './agent-tycoon/FloorControls.js';
@@ -1340,6 +1341,10 @@ function App() {
       </div>
 
       {agtyMode && <ActionLayer />}
+      {/* T-255: a moment shown small while another screen is in front (not in the editor). */}
+      {agtyMode && !isDebugMode && !editor.isEditMode && (
+        <DreamBubble officeState={officeState} phone={isMobile} />
+      )}
       <PerfReadout />
       <DevFxBar getOfficeState={getOfficeState} />
       {agtyMode && <StatDetailSheet officeState={officeState} />}

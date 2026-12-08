@@ -300,6 +300,15 @@
      모던 puts Galmuri11 first for printable ASCII (fonts.css), the face that draws the Hangul, as the
      canvas does (constants.ts PIXEL_FONT_FAMILY_READABLE): the office world's DOM parts (.ui-world, the billboard). */
   --pixel-font-stack: 'FS Pixel Sans', 'Galmuri11', sans-serif;
+  /* T-255 the dream bubble's caption (office world: one look in both screen styles, dream3-pixel.png). */
+  --dream-cap-bg: #15142b;
+  --dream-cap-line: #8f7cec;
+  --dream-cap-drop: #0a0a14;
+  --dream-cap-name: #ffffff;
+  --dream-cap-words: rgba(255, 255, 255, 0.62);
+  --dream-cap-gold: #ffd66b;
+  --dream-face-bg: #2c2b3f;
+  --dream-face-line: rgba(255, 255, 255, 0.12);
 }
 :root,
 .ui-world {

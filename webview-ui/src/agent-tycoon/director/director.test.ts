@@ -129,6 +129,58 @@ describe('the director', () => {
     expect(log.filter((l) => l === 'draw levelUpC')).toHaveLength(2);
   });
 
+  it('T-255: a gate that says no holds the request: no moment, no full rate, nothing drawn; yes plays it', () => {
+    const log: string[] = [];
+    const d = new Director(() => false, fake(log, 2));
+    let open = false;
+    const asked: string[] = [];
+    d.gate = (_id, req) => (asked.push(req.kind), open);
+    d.play(1, { kind: 'levelUpA', count: 2 });
+    for (let i = 0; i < 3; i++) d.step(world(1), 0.016);
+    expect(log).toEqual([]);
+    expect(d.busy()).toBe(false);
+    expect(d.active(1)).toBeNull();
+    expect(d.playing(1)).toBe(true);
+    expect(d.drawables({ id: 1 } as Character, { x: 0, y: 0, zoom: 2, h: 26 }, 0)).toEqual([]);
+    open = true;
+    d.step(world(1), 0.016);
+    expect(log).toEqual(['make levelUpA', 'step levelUpA']);
+    expect(d.active(1)).not.toBeNull();
+    expect(d.busy()).toBe(true);
+    expect(asked).toHaveLength(4); // asked until it said yes, never once it plays
+    d.step(world(1), 0.016);
+    expect(d.active(1)).toBeNull();
+    expect(d.playing(1)).toBe(false);
+  });
+
+  it('T-255: a gate that throws lets the moment play; with no gate it plays at once (as before)', () => {
+    const log: string[] = [];
+    const d = new Director(() => false, fake(log, 1));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    d.gate = () => {
+      throw new Error('bug');
+    };
+    d.play(1, { kind: 'coffee' });
+    d.step(world(1), 0.016);
+    expect(log).toEqual(['make coffee', 'step coffee']);
+    d.gate = null;
+    d.play(1, { kind: 'levelUpB' });
+    d.step(world(1), 0.016);
+    expect(log.slice(2)).toEqual(['make levelUpB', 'step levelUpB']);
+    vi.restoreAllMocks();
+  });
+
+  it('T-255: a tap on a held request drops it before it ever plays', () => {
+    const log: string[] = [];
+    const d = new Director(() => false, fake(log, 2));
+    d.gate = () => false;
+    d.play(1, { kind: 'levelUpA' });
+    d.step(world(1), 0.016);
+    expect(d.skip(world(1), 1)).toBe(true);
+    expect(d.playing(1)).toBe(false);
+    expect(log).toEqual([]);
+  });
+
   it('reduced motion: the factory is asked for the still version, which never asks for full rate', () => {
     const log: string[] = [];
     const d = new Director(() => true, fake(log, 100));

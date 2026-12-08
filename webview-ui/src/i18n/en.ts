@@ -2630,6 +2630,10 @@ export const en = {
   'game.motion.title': 'Game effects',
   'game.motion.help':
     'Shows game motion such as stamps and counters. Off, or with reduced motion on this device, everything shows its end state at once.',
+  'dream.option.title': 'Dream bubble',
+  'dream.option.help':
+    "While you look at another screen, a character's level-up, rebirth or rest plays in front of it in a small dream bubble. This browser only.",
+  'dream.announce': '{name} · {what}',
   'game.led.on': 'Confirmed',
   'game.led.half': 'Reported only',
   'game.led.off': 'None',

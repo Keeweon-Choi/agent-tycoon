@@ -89,7 +89,8 @@ function setBusy(b: boolean, a: boolean): void {
   ambient = a;
 }
 
-const isEditable = (t: EventTarget | null) =>
+/** A field that takes typed text (the keys are its, not the office's; the dream bubble keeps clear of it). */
+export const isEditable = (t: EventTarget | null): t is HTMLElement =>
   t instanceof HTMLElement &&
   (t.isContentEditable ||
     t.tagName === 'INPUT' ||

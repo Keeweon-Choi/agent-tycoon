@@ -1652,6 +1652,11 @@ export const FX_TITLE_PX_PER_ZOOM = 18;
 export const FX_SUB_PX_PER_ZOOM = 9;
 /** Words and bubbles keep this far (CSS px, the nameplate's height) above the nameplate's foot. */
 export const FX_PLATE_CLEAR_PX = 34;
+/** The highest settled title over Pen.top (world px, middle baseline): R3's grand title
+ *  (Constellation). The others settle lower: R1 36 and R2 34 (grand titles), level-ups A/B/C 22 and
+ *  the inherit stamp 14-22 (smaller or level-up fonts). A title set higher must raise this: the
+ *  dream bubble frames its scene by it (titleReach). */
+export const FX_TOP_TITLE_RISE_PX = 40;
 /** Text outline thickness in device px. */
 export const FX_TEXT_OUTLINE_PX = 2;
 export const FX_COLORS = {
@@ -2087,3 +2092,151 @@ export const SIDE_ANSWER_MAX = 20_000;
  *  ceremony 2 minutes) and fetched again this often while the button is on screen. */
 export const PASSKEY_PRIMED_FRESH_MS = 90_000;
 export const PASSKEY_PRIME_REFRESH_MS = 60_000;
+
+// ── T-255 (agent-tycoon/dream): the dream bubble, a moment shown small while the owner reads elsewhere ──
+/** Its motion moves in steps this often (pixel art), its pop (recipe B) lasts this many steps. */
+export const DREAM_STEP_FPS = 12;
+export const DREAM_POP_STEPS = 8;
+/** Its phases (s): it opens, a breath before the moment starts, a breath after it ends, it pops. */
+export const DREAM_SEC = {
+  enter: 0.9,
+  lead: 0.25,
+  hold: 0.45,
+  exit: DREAM_POP_STEPS / DREAM_STEP_FPS,
+} as const;
+/** A bubble shows at most this long (s): a rest's walk, a compaction's held drink. */
+export const DREAM_SHOW_MAX_SEC = 45;
+/** Level-ups and rebirths that may wait behind the bubble showing, and for how long at most (s);
+ *  past either they play unseen in the office, as without a bubble. */
+export const DREAM_QUEUE_MAX = 2;
+export const DREAM_WAIT_MAX_SEC = 8;
+/** At most one rest bubble this often (s): compactions are the frequent, small ones. */
+export const DREAM_REST_GAP_SEC = 180;
+/** Its box (CSS px, the mockup's): `capB` the caption's bottom, `picY` where the character's
+ *  look-up point lands; the cloud is drawn on cells of DREAM_CELL_PX. */
+export const DREAM_SIZE = {
+  desktop: { w: 384, h: 360, capB: 308, picY: 162 },
+  phone: { w: 320, h: 284, capB: 240, picY: 124 },
+} as const;
+export const DREAM_CELL_PX = 4;
+/** The camera centres this far (world px) above the character's feet, so the title over its head
+ *  and the ring at its feet both show. */
+export const DREAM_LOOK_UP_PX = 29;
+/** The highest title's top stays on solid cells (ring >= DREAM_SOLID_RING) for this far either
+ *  side of the middle (CSS px, the top lobe's crown); the feet keep this much room (world px, the
+ *  rings at the feet) above the caption. */
+export const DREAM_TITLE_CROWN_PX = 24;
+export const DREAM_FEET_ROOM_PX = 8;
+/** The scene's zoom: this many device px a world px per device pixel ratio, whole. */
+export const DREAM_ZOOM_PER_DPR = { desktop: 1.5, phone: 1 } as const;
+/** The scene draws at most this often. */
+export const DREAM_FPS = 30;
+/** Where it sits: left of the character's party card by this gap (the trail's room), at least
+ *  this far inside the room, this far above a composer it would cover; a phone's this far above
+ *  the screen's middle. */
+export const DREAM_TRAIL_GAP_PX = 56;
+export const DREAM_EDGE_PX = 8;
+export const DREAM_PHONE_LIFT_PX = 74;
+/** Over the desktop's HUD layer (48) and the phone's pages, under dialogs (50+). */
+export const DREAM_Z = 49;
+/** Its cells (ring = cells to the outside): the scene shows fully from ring 3, dithered on 2 and 1;
+ *  the top inner shade runs over this share of its height. */
+export const DREAM_SOLID_RING = 3;
+export const DREAM_SHADE_SHARE = 1 / 3;
+/** The outline's colour band drifts this many turns a second, in this many bands a turn. */
+export const DREAM_BAND_TURNS_PER_SEC = 0.04;
+export const DREAM_BAND_STEPS = 10;
+/** The glint on the upper-left lobe: a ring of cells this far inside the lobe's edge (CSS px), over
+ *  these angles (deg, a brighter middle). */
+export const DREAM_GLINT = { inner: 16, outer: 10, from: 200, to: 250, midFrom: 210, midTo: 240 } as const;
+/** The mockup's M3 motion on the cell grid (dream4-build.mjs pixelPose; shares of the enter, s):
+ *  it sways one cell on two slow sines, its trail squares bob one cell; it rises from the card (or
+ *  `rise` px below its place) from `riseFrom` over `riseShare` while its cells grow over
+ *  `growShare`; the trail squares leave the card one by one (`trail`: from, to), in `trailSteps`;
+ *  the ring comes at `ringFrom`, the caption at `capFrom`. */
+export const DREAM_MOTION = {
+  swaySec: [4.3, 3.1],
+  swayPhase: 0.6,
+  bobSec: 2.4,
+  bobPhase: 1.3,
+  riseFrom: 0.1,
+  riseShare: 0.65,
+  growShare: 0.7,
+  growSlack: 1.02,
+  rise: 150,
+  trail: [
+    [0.2, 0.75],
+    [0.1, 0.6],
+    [0, 0.45],
+  ],
+  trailSteps: 6,
+  ringFrom: 0.05,
+  capFrom: 0.85,
+} as const;
+/** The trail (trailHtml): three squares from the bubble's lower right (`fromRight`, `fromBottom`
+ *  px in) toward the card (`toCard` px left of it), at these shares of the way, of these radii
+ *  (CSS px, drawn `side` times as wide, up to whole cells); a ring `ring.out` px round the card,
+ *  `ring.w` px wide. */
+export const DREAM_TRAIL = {
+  at: [0.3, 0.58, 0.83],
+  r: [9, 6.5, 4.5],
+  side: 1.4,
+  fromRight: 14,
+  fromBottom: 30,
+  toCard: 6,
+  line: 2,
+  ring: { out: 3, w: 2 },
+} as const;
+/** The pop, recipe B of the fourth mockup round (dream4-build.mjs RECIPES.B, paintPop): a tear at
+ *  `tearAngle` (rad) after `tearSteps` (the step before it squashed), a hole crossing the film in
+ *  `crossSec`; `shards` shards flung `reach` cells (less up to `reachLess` by chance), mixing the
+ *  outline's way and outward (`along`, `out`), alive at most `shardSec`, the recipe lasting
+ *  `recipeSec`; the shock ring by every `ringEvery`th outline cell `ringOff` cells out per step;
+ *  `babies` baby bubbles spread over `babySpread` rad, `babyFrom` cells out, popping from
+ *  `babyAt` s after the tear, `babyGap` s apart; the after-mist's share of cells per step; the
+ *  caption goes before the hole comes within `capClear` px; the effect canvas reaches `pad` px. */
+export const DREAM_POP = {
+  tearAngle: -0.9,
+  tearSteps: 1,
+  crossSec: 0.25,
+  recipeSec: 0.7,
+  shards: 20,
+  reach: 8,
+  reachLess: 1.5,
+  along: 0.72,
+  out: 0.7,
+  shardSec: 0.3,
+  tail: 1.5,
+  ringEvery: 3,
+  ringOff: [2, 4, 6, 7],
+  ringSteps: 4,
+  babies: 4,
+  babySpread: 0.9,
+  babyFrom: 2,
+  babyAt: 0.2,
+  babyGap: 0.06,
+  mist: [0.01, 0.004],
+  capClear: 12,
+  pad: 48,
+} as const;
+/** Its canvas colours (the mockup's pixel branch, dream3-build.mjs). */
+export const DREAM_COLORS = {
+  drop: '#0a0a14',
+  fill: '#1a1736',
+  shade: '#3b3478',
+  band: ['#a9e4ff', '#c4b0ff', '#e9b6ee', '#efdcae', '#b7a6ff'],
+  /** The growing or torn edge, the card's ring. */
+  edge: '#b7a6ff',
+  /** A trail square's inside. */
+  trail: '#1e1a3e',
+  white: '#ffffff',
+  glint: '#ffffff',
+  glintAlpha: 0.9,
+  glintSoftAlpha: 0.5,
+  mask: '#ffffff',
+} as const;
+/** The caption's height (CSS px) and the ring it stays on at least (clear of the dither). */
+export const DREAM_CAP_H = 38;
+export const DREAM_CAP_RING = 2;
+/** The face in its caption (CSS px). */
+export const DREAM_FACE_PX = 30;

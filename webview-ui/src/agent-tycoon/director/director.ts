@@ -56,7 +56,14 @@ export interface FxAction {
   skip(world: FxWorld, ch: Character): void;
   /** Its pictures: `back` is drawn just behind the character, `front` over the whole office. */
   draw(layer: 'back' | 'front', ctx: CanvasRenderingContext2D, at: FxSpot): void;
+  /** T-255: the part worth watching is over while it still plays (a coffee break once its
+   *  휴식 +1 has shown: the walk back follows). Absent: only its end says so. */
+  readonly settled?: boolean;
 }
+
+/** T-255: asked before a queued request becomes a moment; false: it waits (the dream bubble opens
+ *  first). A gate that throws is a yes. */
+export type FxGate = (id: number, req: FxRequest) => boolean;
 
 export interface FxRequest {
   kind: FxKind;
@@ -89,6 +96,8 @@ export class Director {
   private readonly spots = new Map<number, FxSpot>();
   private make: FxFactory | null;
   private readonly reduced: () => boolean;
+  /** T-255: the dream bubble's gate while it is mounted; null: every request plays at once. */
+  gate: FxGate | null = null;
 
   constructor(reduced: () => boolean = () => false, factory?: FxFactory) {
     this.reduced = reduced;
@@ -140,6 +149,12 @@ export class Director {
     return true;
   }
 
+  /** T-255: the moment playing now on character `id` (null: none, or a request still waiting). */
+  active(id: number): FxAction | null {
+    const head = this.queues.get(id)?.[0];
+    return head && 'step' in head ? head : null;
+  }
+
   /** The game loop's vote for the full frame rate. */
   busy(): boolean {
     for (const q of this.queues.values()) {
@@ -176,9 +191,19 @@ export class Director {
       return null;
     }
     if ('step' in head) return head;
+    if (this.gate && !this.asks(id, head)) return null;
     const action = this.make!(head, this.reduced());
     q[0] = action;
     return action;
+  }
+
+  private asks(id: number, req: FxRequest): boolean {
+    try {
+      return this.gate!(id, req);
+    } catch (e) {
+      console.error('[Webview] dream gate failed', e); // a gate bug never holds a moment
+      return true;
+    }
   }
 
   private next(id: number, q: Array<FxRequest | FxAction>): void {

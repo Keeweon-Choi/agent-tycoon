@@ -45,6 +45,7 @@ import {
   FX_SUB_PX_PER_ZOOM,
   FX_TEXT_OUTLINE_PX,
   FX_TITLE_PX_PER_ZOOM,
+  FX_TOP_TITLE_RISE_PX,
   LOUNGE_FIGURE_PX,
   OWNER_CHARACTER_ID,
   PIXEL_FONT_CRISP_STEP_PX,
@@ -106,10 +107,7 @@ class Pen {
     this.ctx = ctx;
     this.at = at;
     const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
-    // the plate's bottom: STATUS_DETAILS_RISE_PX over the feet (a figure taller than the classic
-    // one lifts it as much), the higher of its two places (CharacterLabel.tsx)
-    const plate = STATUS_DETAILS_RISE_PX + Math.max(0, at.h - LOUNGE_FIGURE_PX);
-    this.top = -Math.max(at.h, plate) - (FX_PLATE_CLEAR_PX * dpr) / at.zoom;
+    this.top = -plateClear(at.h, at.zoom, dpr);
   }
 
   rect(x: number, y: number, w: number, h: number, color: string, alpha = 1): void {
@@ -273,6 +271,21 @@ class Pen {
 /** A pixel-font size for this zoom: whole crisp steps, at least two (the title must read). */
 const fontPx = (zoom: number, perZoom: number, min: number) =>
   Math.max(min, Math.round((zoom * perZoom) / PIXEL_FONT_CRISP_STEP_PX)) * PIXEL_FONT_CRISP_STEP_PX;
+
+/** World px from the feet of a figure `h` tall up to the clear line over its nameplate (Pen.top,
+ *  negated): the plate's bottom is STATUS_DETAILS_RISE_PX over the feet (a figure taller than the
+ *  classic one lifts it as much), the higher of its two places (CharacterLabel.tsx). */
+export function plateClear(h: number, zoom: number, dpr: number): number {
+  const plate = STATUS_DETAILS_RISE_PX + Math.max(0, h - LOUNGE_FIGURE_PX);
+  return Math.max(h, plate) + (FX_PLATE_CLEAR_PX * dpr) / zoom;
+}
+
+/** T-255: world px from the feet up to the top of the highest settled title of any moment (R3's
+ *  grand title, middle baseline, with its outline): what the dream bubble keeps inside its cloud. */
+export function titleReach(h: number, zoom: number, dpr: number): number {
+  const half = fontPx(zoom, FX_GRAND_TITLE_PX_PER_ZOOM, 2) / 2 + FX_TEXT_OUTLINE_PX;
+  return plateClear(h, zoom, dpr) + FX_TOP_TITLE_RISE_PX + half / zoom;
+}
 
 function withPen(ctx: CanvasRenderingContext2D, at: FxSpot, fn: (p: Pen) => void): void {
   ctx.save();
@@ -1051,11 +1064,11 @@ class Constellation extends GrandRebirth {
       }
     }
     this.orbit(p, t, cy, aura, false);
-    // the title, spelled out
+    // the title, spelled out (the highest of all: the dream bubble frames by it)
     const chars = Math.floor((b - 0.4) / 0.15) + 1;
     this.grandTitle(
       p,
-      p.top - 40,
+      p.top - FX_TOP_TITLE_RISE_PX,
       window01(t, B + 0.4, end, 0.01, 0.5),
       window01(t, B + 1.4, end, 0.2, 0.5),
       FX_COLORS.white,
@@ -1160,6 +1173,11 @@ class CoffeeBreak implements FxAction {
     }
     const popping = this.plusAt !== null && this.t - this.plusAt < FX_PLUS_SEC;
     return (r ? !this.ended : this.plusAt === null) || popping;
+  }
+
+  /** T-255: its 휴식 +1 has finished showing (the walk back follows). */
+  get settled(): boolean {
+    return this.plusAt !== null && this.t - this.plusAt >= FX_PLUS_SEC;
   }
 
   private pop(): void {

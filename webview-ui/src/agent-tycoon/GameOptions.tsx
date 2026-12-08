@@ -12,6 +12,7 @@ import { SecurityButton } from './auth/SecurityPanel.js';
 import { UpdateOption } from './auth/UpdateOption.js';
 import { bypassReadOnly, chooseBypass, preferredBypassMode, useBypass } from './bypass.js';
 import { isDesktopApp, pageFillsScreen, toggleAppFullscreen } from './desktopApp.js';
+import { setDreamBubble, useDreamBubble } from './dream/dreamOption.js';
 import { PixelSprite } from './ez/PixelSprite.js';
 import { rankSprite } from './ez/rankSprites.js';
 import { nameplatesOn, setNameplates } from './ez/useNameplates.js';
@@ -446,6 +447,7 @@ export function GameOptions({ phoneRows, trigger = true }: { phoneRows?: PhoneRo
   const uiTheme = useUiTheme();
   const summary = useSummaryStyle();
   const gameEffects = useGameEffects();
+  const dreamBubble = useDreamBubble();
   const [open, setOpen] = useState(false);
   const [edge, setEdge] = useState(isEdgeScrollOn);
   const [plates, setPlates] = useState(nameplatesOn);
@@ -689,6 +691,10 @@ export function GameOptions({ phoneRows, trigger = true }: { phoneRows?: PhoneRo
                   {/* GAME-UI-0: one switch for every game animation (gameMotion.ts decides, with reduced motion). */}
                   <SettingRow testId="game-motion-option" title={t('game.motion.title')} help={t('game.motion.help')}>
                     <OnOff label={t('game.motion.title')} on={gameEffects} onChange={setGameEffects} />
+                  </SettingRow>
+                  {/* T-255: the dream bubble, a moment shown small while another screen is in front. */}
+                  <SettingRow testId="dream-bubble-option" title={t('dream.option.title')} help={t('dream.option.help')}>
+                    <OnOff label={t('dream.option.title')} on={dreamBubble} onChange={setDreamBubble} />
                   </SettingRow>
                   <SettingGroup title={t('opts.group.office')} />
                   <SettingRow testId="floor-view-option" title={t('settings.floors.title')} help={t('settings.floors.help')}>

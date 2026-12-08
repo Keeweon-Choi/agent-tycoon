@@ -120,12 +120,13 @@ export function isoScene(os: OfficeState): { stack: IsoStack; scenes: IsoFloorSc
     built = { layout, tileMap: os.tileMap, stack, scenes };
     ground.clear();
     storeys.clear();
+    isoViewDone();
   }
   return built;
 }
 
 /** The floor character `ch` stands on, or null (between floors). */
-function floorOf(stack: IsoStack, ch: Character): IsoFloor | null {
+export function floorOf(stack: IsoStack, ch: Character): IsoFloor | null {
   return stack.floors.find((f) => ch.tileRow >= f.row && ch.tileRow < f.row + f.rows) ?? null;
 }
 
@@ -676,6 +677,16 @@ const ground = new Map<string, FloorCache>();
 const pavement = new Map<string, FloorCache>();
 /** The closed storeys, at density 1 (their facade is drawn in iso px). */
 const storeys = new Map<string, FloorCache>();
+/** T-255: the same three for a second view (the dream bubble), dropped when it is done, so the
+ *  office's own caches are never redrawn at the other view's density. */
+const viewCaches = {
+  ground: new Map<string, FloorCache>(),
+  pavement: new Map<string, FloorCache>(),
+  storeys: new Map<string, FloorCache>(),
+};
+export function isoViewDone(): void {
+  for (const m of Object.values(viewCaches)) m.clear();
+}
 
 /** A floor's cache bounds (iso px): its plate and walls (and a roof), the pavement for floor 1. */
 function cacheBox(stack: IsoStack, level: number): IsoStack['box'] {
@@ -731,6 +742,7 @@ let frame: {
   focus: IsoFloor;
   scenes: IsoFloorScene[];
   billboard: BillboardBox;
+  night: boolean;
 } | null = null;
 
 export interface IsoSelection {
@@ -742,6 +754,9 @@ export interface IsoSelection {
 /**
  * Draw the building into `ctx` (device px `w`×`h`). `centre` is the iso px the pan is about
  * (the camera's reference), `focusId` the floor in focus. Returns false while the art loads.
+ * `view` (T-255, the dream bubble): a second view that records nothing (what the office picks,
+ * places and counts stays the office canvas's last frame), keeps caches of its own, is lit as the
+ * office's last frame, and draws no lifted-floor outlines, labels or billboard.
  */
 export function renderIso(
   ctx: CanvasRenderingContext2D,
@@ -755,6 +770,7 @@ export function renderIso(
   sel: IsoSelection,
   /** BACKGROUND: the surroundings drawn under the building (null: the plain void). */
   background: { settings: BackgroundSettings; night: boolean } | null = null,
+  view = false,
 ): boolean {
   const imgs = isoImages();
   ctx.clearRect(0, 0, w, h);
@@ -767,8 +783,9 @@ export function renderIso(
     drawIsoBackground(ctx, w, h, o, zoom, stack, background.settings, background.night);
   const chars = os.getCharacters();
   const live = target(ctx, o, zoom);
-  const night = background?.night ?? false;
-  hits = [];
+  const night = view ? (frame?.night ?? false) : (background?.night ?? false);
+  const caches = view ? viewCaches : { ground, pavement, storeys };
+  if (!view) hits = [];
   ctx.imageSmoothingEnabled = false;
   const blit = (c: FloorCache, box: IsoStack['box'], d: number) =>
     ctx.drawImage(
@@ -792,10 +809,10 @@ export function renderIso(
     if (floor.level < focus.level) {
       if (floor.level === 0) {
         const d = live.d;
-        const pc = cacheCanvas(pavement, floor.id, box, d);
+        const pc = cacheCanvas(caches.pavement, floor.id, box, d);
         blit(filled(pc, String(d), (c) => drawPavement(target(c, { x: -box.x0 * d, y: -box.y0 * d }, d), stack, imgs)), box, d);
       }
-      const sc = cacheCanvas(storeys, floor.id, box, 1);
+      const sc = cacheCanvas(caches.storeys, floor.id, box, 1);
       const key = `${night}`;
       if (sc.key !== key) isoStats.storeyRenders++;
       filled(sc, key, (c) => {
@@ -813,7 +830,7 @@ export function renderIso(
     }
     // The ground at the density this zoom draws (its cache is redrawn when that changes).
     const d = live.d;
-    const g = cacheCanvas(ground, floor.id, box, d);
+    const g = cacheCanvas(caches.ground, floor.id, box, d);
     if (g.key !== `${d}|${night}`) isoStats.groundRenders++;
     filled(g, `${d}|${night}`, (c) => {
       drawGround({ ctx: c, o: { x: -box.x0 * d, y: -box.y0 * d }, s: d, d }, stack, scene, imgs);
@@ -824,13 +841,14 @@ export function renderIso(
     blit(g, box, d);
     const pieces = [...wallDrawns(scene, stack, imgs), ...itemDrawns(scene, stack, imgs, os)];
     const list = depthOrder([...pieces, ...characterDrawns(chars, stack, floor, sel, zoom)], pieces.length);
-    drawDepthList(list, live, imgs, true);
+    drawDepthList(list, live, imgs, !view);
   }
+  if (view) return true;
   const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
   drawOutlines(ctx, o, zoom, dpr, stack.cols, stack.depth, stack.lifts[focus.level] ?? 0, above, night);
   const billboard = billboardBox(stack);
   drawBillboard(live, billboard, dpr, night);
-  frame = { o, s: zoom, stack, focus, scenes, billboard };
+  frame = { o, s: zoom, stack, focus, scenes, billboard, night };
   isoStats.frames++;
   isoStats.ms += performance.now() - started;
   return true;
