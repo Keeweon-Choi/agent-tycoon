@@ -993,3 +993,133 @@
   letter-spacing: 2px;
   color: var(--color-accent-text);
 }
+
+/* ── T-240 맡긴 일 (mockup B, artifacts/mockups-1208/runs-inline-b-*): the sub-agents and Codex tasks a Lead handed work to,
+   in a column right of its conversation (a sheet from the bottom on a phone). What runs now is the status blue. ── */
+.runs-wrap {
+  container: runs / inline-size;
+}
+.runs-panel {
+  background: var(--surface-body);
+  border-left: var(--ui-bw) solid var(--color-devroom-card-line);
+}
+/* A pane too narrow for both (the messenger as a window, or split in 2 or 4): the 384 px column plus the 360 px a
+   conversation keeps readable beside it (the side question's own floor). Under that the panel covers the conversation. */
+@container runs (max-width: 743px) {
+  .runs-side {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    width: auto;
+    border-left: 0;
+  }
+}
+.runs-sheet {
+  border-left: 0;
+  border-top: var(--ui-bw) solid var(--color-devroom-box-line);
+  border-radius: var(--ui-r-win) var(--ui-r-win) 0 0;
+  box-shadow: var(--shadow-pixel-3);
+}
+.runs-dim {
+  background: var(--run-dim);
+}
+.runs-head {
+  border-bottom: var(--ui-bw) solid var(--color-devroom-card-line);
+}
+.runs-back,
+.runs-more {
+  color: var(--color-accent-text);
+}
+.runs-live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--ui-r-pill);
+  background: var(--color-status-active);
+  box-shadow: 0 0 0 3px var(--run-live-bg);
+}
+.run-state[data-state='live'] {
+  color: var(--run-live-text);
+}
+.run-state[data-state='live'] .runs-live-dot {
+  width: 7px;
+  height: 7px;
+}
+.run-state[data-state='done'] svg {
+  color: var(--color-status-success);
+}
+.run-state[data-state='bad'] {
+  color: var(--run-bad-text);
+}
+/* The head's button and the list's closed line: the same words, blue while something runs. On a phone the
+   button stands on the head's second row, right of the state line. */
+.msg-head-phone > .runs-btn {
+  grid-row: 2;
+  grid-column: 3;
+  justify-self: end;
+}
+.msg-head-phone:has(> .runs-btn) .msg-head-state {
+  grid-column: 2;
+}
+.runs-btn {
+  border-radius: var(--ui-r-card);
+  border: var(--ui-bw) solid var(--color-devroom-card-line);
+  background: var(--surface-head);
+  color: var(--color-text);
+  font-weight: var(--ui-weight-strong);
+  box-shadow: var(--bevel);
+}
+.runs-btn[data-live] {
+  border-color: var(--run-live-line);
+  background: var(--run-live-bg);
+  color: var(--run-live-text);
+}
+.runs-btn[aria-expanded='true'] {
+  box-shadow: inset 0 0 0 var(--ui-bw) var(--color-status-active);
+}
+.runs-line {
+  color: var(--color-text-muted);
+}
+.runs-line[data-live] {
+  color: var(--run-live-text);
+}
+.runs-line:hover {
+  color: var(--color-text);
+}
+.runs-group {
+  color: var(--color-text-muted);
+  list-style: none;
+}
+.runs-group strong {
+  color: var(--color-text);
+  font-weight: var(--ui-weight-strong);
+}
+.runs-group::-webkit-details-marker {
+  display: none;
+}
+.runs-today[open] .runs-chev {
+  transform: rotate(90deg);
+}
+.runs-row {
+  border-radius: var(--ui-r-card);
+}
+.runs-row:hover {
+  background: var(--surface-head);
+}
+.runs-row-title {
+  color: var(--color-devroom-title);
+  font-weight: var(--ui-weight-strong);
+}
+.runs-row[data-live] {
+  background: color-mix(in srgb, var(--color-status-active) 7%, transparent);
+  box-shadow: inset 3px 0 0 var(--color-status-active);
+}
+.runs-row:not([data-live]) .runs-row-title {
+  color: var(--color-text);
+  font-weight: normal;
+}
+.runs-row:not([data-live]) [data-testid='sender-face'] {
+  opacity: 0.6;
+  filter: saturate(0.5);
+}

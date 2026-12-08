@@ -39,6 +39,7 @@ import { composerHeight } from '../composerGrow.js';
 import { SenderFace } from '../Faces.js';
 import { placeRecords, questionText, setTypewriter, useTypewriter } from '../gameMessenger.js';
 import { shownName } from '../goneNames.js';
+import { LeadRunsButton, LeadRunsPanel } from '../LeadRunsPanel.js';
 import { Library } from '../Library.js';
 import { Line, QuotePeek, ReplyChip } from '../Line.js';
 import { messageCharacterCount, prepareMessage } from '../longMessage.js';
@@ -239,6 +240,9 @@ export function Conversation({
   // T-0111: one line to start with, growing with the text up to 8 lines (a third of the
   // screen on a phone), then scrolling inside; empty after sending, it shrinks back.
   const phone = useIsMobile();
+  // T-240: a Lead's own conversation (not a Worker's, not inside a 개발실 pane) has the 맡긴 일 button and panel.
+  const lead = !pane && !!contact && !contact.project;
+  const runsOpen = lead && m.runPanel[name] !== undefined;
   const [composerFocused, setComposerFocused] = useState(false);
   // A press inside the footer (chip, 첨부, 보내기, padding) blurs the box, but the box must
   // not shrink under the pointer: the layout shifts and the click misses. Once pressed in,
@@ -546,9 +550,11 @@ export function Conversation({
 
   return (
     <AttachmentGallery files={viewerFiles} ticketFor={viewerTicketFor}>
+      {/* T-240: a Lead's 맡긴 일 panel stands right of its whole conversation (over it where the pane is narrow). */}
+      <div className="runs-wrap relative flex-1 min-h-0 flex">
       <section
         aria-label={t('messenger.conversation', { name: shown })}
-        className="relative flex-1 min-h-0 flex flex-col"
+        className="relative flex-1 min-w-0 min-h-0 flex flex-col"
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes('Files')) event.preventDefault();
         }}
@@ -600,6 +606,7 @@ export function Conversation({
             className="msg-head-tools ml-auto shrink-0 flex items-center gap-10"
             data-touch-compact={phone || undefined}
           >
+            {lead && !phone && <LeadRunsButton lead={name} />}
             {/* GAME-UI-1 G1 (01): 타자 효과 켬 / 끔 (this browser; a phone keeps its header for the name). */}
             {!phone && (
               <button
@@ -626,7 +633,8 @@ export function Conversation({
                 <Icon name="git-branch" size={16} pixel={<span className="material-symbols-sharp text-[16px]" aria-hidden="true">
                   call_split
                 </span>} />
-                {!phone && t('sideq.open')}
+                {/* The 맡긴 일 panel takes the width: this one keeps its icon only (mockup B). */}
+                {!phone && !runsOpen && t('sideq.open')}
               </Button>
             )}
             <Button
@@ -671,6 +679,8 @@ export function Conversation({
             )}
             {onClose && <PaneClose onClose={onClose} />}
           </span>
+          {/* A phone's first row has no room left: the button stands right of the state line. */}
+          {lead && phone && <LeadRunsButton lead={name} />}
         </header>
         )}
         {searchOpen && (
@@ -1354,6 +1364,7 @@ export function Conversation({
         {sideShown && sideAvailable && (
           <SideQuestion agentId={agentId} name={shown} phone={phone} working={typing} canForward={canSend && !store.officeReadOnly} />
         )}
+        {phone && lead && <LeadRunsPanel lead={name} phone />}
         </div>
         <Modal isOpen={askDelete} onClose={() => setAskDelete(false)} title={shown} zIndex={62}>
           <div className="px-10 pb-8" role="alertdialog" aria-label={t('projectData.deleteConversationQuestion')}>
@@ -1389,6 +1400,8 @@ export function Conversation({
           />
         )}
       </section>
+      {!phone && lead && <LeadRunsPanel lead={name} phone={false} />}
+      </div>
     </AttachmentGallery>
   );
 }

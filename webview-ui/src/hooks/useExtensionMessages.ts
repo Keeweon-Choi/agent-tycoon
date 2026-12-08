@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { ContextLimitBasis, HooksConsentRequest, ServerMessage } from '../../../core/src/messages.js';
-import { agtyNotice } from '../agent-tycoon/notify/notices.js';
+import { agtyNotice, waitingNoticeCause } from '../agent-tycoon/notify/notices.js';
 import { agtyGetSnapshot, agtyHandleMessage, rowOf, virtualAgentId } from '../agent-tycoon/officeStore.js';
 import { syncUnattachedActive } from '../agent-tycoon/restSync.js';
 import {
@@ -674,9 +674,10 @@ export function useExtensionMessages(
         if (status === 'waiting') {
           os.showWaitingBubble(id, msg.awaitingInput === true);
           // agty (T-0039): the agty office says who and why (toast, pulse, bell).
-          const cause = msg.awaitingInput === true || msg.question === true ? 'question' : 'turnEnd';
+          const cause = waitingNoticeCause(msg);
           // WAITING-PERSIST: a question given back after a restart is shown, not announced.
-          if (msg.restored !== true && Date.now() >= quietUntil && !agtyNotice(id, cause)) playDoneSound();
+          if (cause !== null && msg.restored !== true && Date.now() >= quietUntil && !agtyNotice(id, cause))
+            playDoneSound();
         }
       } else if (msg.type === 'agentToolPermission') {
         const id = msg.id as number;

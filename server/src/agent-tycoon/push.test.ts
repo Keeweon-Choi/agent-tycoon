@@ -937,6 +937,19 @@ describe('U-49: a message from an agent is a push with its text', () => {
   const turnEnd = (t: ReturnType<typeof setup>, id: number) =>
     t.agents.broadcast({ type: 'agentStatus', id, status: 'waiting' });
 
+  it('does not push an idle prompt after a turn end, while a real question still pushes', async () => {
+    const { t, b } = subscribed();
+    turnEnd(t, 10);
+    t.agents.broadcast({ type: 'agentStatus', id: 10, status: 'waiting', awaitingInput: true });
+    await flush();
+    expect(payloads(t, b).map((p) => p.tag)).toEqual(['turnEnd']);
+
+    const asking = subscribed();
+    asking.t.agents.broadcast({ type: 'agentStatus', id: 10, status: 'waiting', question: true });
+    await flush();
+    expect(payloads(asking.t, asking.b).map((p) => p.tag)).toEqual(['attention:10']);
+  });
+
   it('WAITING-PERSIST: a question turn is one push carrying what was asked, opening its chat or room', async () => {
     const { t, b } = subscribed();
     t.texts[10] = '카드 결제를 먼저 할까요, 계좌 이체를 먼저 할까요?';

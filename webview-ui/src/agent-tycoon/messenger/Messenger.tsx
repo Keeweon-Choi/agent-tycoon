@@ -16,14 +16,13 @@ import { useChatView } from './chatView.js';
 import { Conversation } from './conversation/Conversation.js';
 import { EmptyRowText } from './conversation/HistoryGone.js';
 import { shownName } from './goneNames.js';
-import { runName, useRunRow } from './leadRuns.js';
+import { LeadRunsLine } from './LeadRunsPanel.js';
 import { MessengerLooks } from './looksContext.js';
 import {
   closeConversation,
   closeMessenger,
   closeMessengerPane,
   closeRoomTab,
-  closeRunTab,
   contactKey,
   conversationSections,
   focusMessengerPane,
@@ -35,15 +34,12 @@ import {
   showConversation,
   showMessengerList,
   showRoom,
-  showRun,
   unreadCount,
   useMessenger,
 } from './messengerStore.js';
 import { PANE_LAYOUTS, panesShown, paneTarget } from './panes.js';
 import { clock, type MessengerProps, Mug, PinButton, senderLabel, StateDot } from './parts.js';
 import { GroupRooms, RoomConversation, RoomRow } from './rooms/GroupRooms.js';
-import { RunConversation } from './RunConversation.js';
-import { RunFold } from './RunFold.js';
 import { keepPlacesOf } from './useKeepPlace.js';
 
 
@@ -89,7 +85,7 @@ function MessengerBody({ mobile, visualViewportHeight, statusFor, getAppearance 
         style={pageStyle}
       >
         {subs}
-        {m.active === null && !room && m.activeRun === null ? (
+        {m.active === null && !room ? (
           <>
             <header className="msg-head shrink-0 px-12 py-8 flex items-center justify-between">
               <strong className="text-lg text-devroom-title">{t('messenger.title')}</strong>
@@ -117,13 +113,8 @@ function MessengerBody({ mobile, visualViewportHeight, statusFor, getAppearance 
               {m.openRooms.map((id) => (
                 <RoomTab key={id} roomId={id} chip />
               ))}
-              {m.openRuns.map((id) => (
-                <RunTab key={id} execution={id} />
-              ))}
             </nav>
-            {m.activeRun !== null ? (
-              <RunConversation key={m.activeRun} execution={m.activeRun} />
-            ) : room ? (
+            {room ? (
               <RoomConversation key={room.id} room={room} />
             ) : (
               <Conversation
@@ -153,7 +144,7 @@ function MessengerBody({ mobile, visualViewportHeight, statusFor, getAppearance 
           <Contacts statusFor={statusFor} getAppearance={getAppearance} />
         </div>
         <div className="flex-1 min-w-0 flex flex-col min-h-0">
-          {(m.splitWide || (m.open.length + m.openRooms.length + m.openRuns.length > 0)) && (
+          {(m.splitWide || (m.open.length + m.openRooms.length > 0)) && (
             <div className="msg-tabs shrink-0 flex items-center gap-6 px-10 py-6">
               {shown === 1 && (
                 <nav
@@ -165,9 +156,6 @@ function MessengerBody({ mobile, visualViewportHeight, statusFor, getAppearance 
                   ))}
                   {m.openRooms.map((id) => (
                     <RoomTab key={id} roomId={id} />
-                  ))}
-                  {m.openRuns.map((id) => (
-                    <RunTab key={id} execution={id} />
                   ))}
                 </nav>
               )}
@@ -206,8 +194,6 @@ function MessengerBody({ mobile, visualViewportHeight, statusFor, getAppearance 
                 />
               ))}
             </div>
-          ) : m.activeRun !== null ? (
-            <RunConversation key={m.activeRun} execution={m.activeRun} />
           ) : m.active === null && !room ? (
             <p className="msg-timeline flex-1 text-sm text-text-muted p-16">{t('messenger.chooseLead')}</p>
           ) : room ? (
@@ -243,7 +229,7 @@ function useSplitWide() {
   }, []);
 }
 
-/** MSG-SPLIT: one pane: the single conversation view of its lead, room or run, or a hint when empty.
+/** MSG-SPLIT: one pane: the single conversation view of its lead or room, or a hint when empty.
  *  A press or focus inside gives it the focus (the accent border). */
 function Pane({
   index,
@@ -268,9 +254,7 @@ function Pane({
       onPointerDownCapture={take}
       onFocusCapture={take}
     >
-      {target && 'run' in target ? (
-        <RunConversation key={target.run} execution={target.run} onClose={close} />
-      ) : room ? (
+      {room ? (
         <RoomConversation key={room.id} room={room} onClose={close} />
       ) : target && 'agentId' in target ? (
         <Conversation
@@ -291,7 +275,7 @@ function Pane({
 function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) {
   const m = useMessenger();
   const { officeReadOnly, officeSnapshot } = useAgtyStore();
-  const now = useNow(); // the runs' elapsed times and 오늘 (RunFold)
+  const now = useNow(); // the runs' 오늘 (LeadRunsLine)
   // FEAT-MESSENGER-GPT-LOOK: the list's find field keeps the rooms and people whose name holds the words.
   const [findText, setFindText] = useState('');
   const find = findText.trim().toLocaleLowerCase();
@@ -370,7 +354,7 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
     );
   };
   // A Lead's row and, D3 (F-7), its project's Workers (an advanced chat) collapsed under it, wherever it stands;
-  // then (T-231) the sub-agents it handed work to, as closed.
+  // then (T-240) one closed line for the sub-agents it handed work to, which opens them beside its conversation.
   const withWorkers = (c: MessengerContact) => {
     const team = workers[c.name];
     return [
@@ -387,7 +371,7 @@ function Contacts({ statusFor, getAppearance }: Omit<MessengerProps, 'mobile'>) 
             </li>,
           ]
         : []),
-      ...(c.project ? [] : [<RunFold key={`runs:${c.name}`} lead={c.name} now={now} />]),
+      ...(c.project ? [] : [<LeadRunsLine key={`runs:${c.name}`} lead={c.name} agentId={c.agentId} now={now} />]),
     ];
   };
   return (
@@ -537,37 +521,6 @@ function RoomTab({ roomId }: { roomId: string; chip?: boolean }) {
         variant="ghost"
         aria-label={t('messenger.closeRoom', { name: serverLine(room.name) })}
         onClick={() => closeRoomTab(roomId)}
-      >
-        ×
-      </Button>
-    </span>
-  );
-}
-
-/** T-231: a sub-agent run or a Codex task kept in the tab row. */
-function RunTab({ execution }: { execution: string }) {
-  const m = useMessenger();
-  const name = runName(useRunRow(execution), execution);
-  const on = m.activeRun === execution;
-  const ref = useTabInSight(on);
-  return (
-    <span ref={ref} className="msg-tab text-xs" data-on={on || undefined}>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={on}
-        title={name}
-        data-testid="run-tab"
-        className="self-stretch flex items-center max-w-[160px] truncate"
-        onClick={() => showRun(execution)}
-      >
-        {name}
-      </button>
-      <Button
-        size="icon_md"
-        variant="ghost"
-        aria-label={t('messenger.closeConversation', { name })}
-        onClick={() => closeRunTab(execution)}
       >
         ×
       </Button>

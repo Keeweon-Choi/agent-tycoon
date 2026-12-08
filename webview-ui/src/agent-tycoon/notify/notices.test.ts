@@ -39,6 +39,7 @@ import {
   setNoticeSettings,
   syncNoticesFromStorage,
   unreadCount,
+  waitingNoticeCause,
 } from './notices.js';
 import { openTarget } from './openTarget.js';
 
@@ -49,6 +50,14 @@ const ev = (over: Partial<Parameters<typeof noticeVerdict>[0]> = {}) => ({
   who: 'orchestrator' as const,
   at: T0,
   ...over,
+});
+
+describe('waiting status notice causes', () => {
+  it('separates questions from idle prompts', () => {
+    expect(waitingNoticeCause({ question: true })).toBe('question');
+    expect(waitingNoticeCause({ awaitingInput: true })).toBeNull();
+    expect(waitingNoticeCause({})).toBe('turnEnd');
+  });
 });
 
 describe('notice rules (T-0039, FR-NTF-003/005)', () => {

@@ -1,12 +1,14 @@
 /**
- * T-231: a Lead's sub-agents in the messenger. alpha (with a Worker beside it) hands work to two: one is still
- * at it, one is done. Under alpha's row 맡긴 일 · 1 실행 중 opens into the running one, then those that ended
- * today (five shown, the rest in the 타임라인). The running one's screen shows alpha's prompt, its words and
- * its tool work, and a composer whose words go through alpha; the ended one's, its final report; one whose
- * file is gone says so; one of alpha's older conversation says that nothing can be passed on any more. The
- * sub-agents' own files are written into this test's temp HOME beside alpha's transcript, as Claude Code does.
- * A Codex task of alpha's that ended today is a row among them and reads the same way, without a composer: its
- * record and output are written into the temp HOME as the engine and Codex write them (no codex runs).
+ * T-231, T-240: a Lead's sub-agents in the messenger. alpha (with a Worker beside it) hands work to two: one is
+ * still at it, one is done. Under alpha's row one closed line 맡긴 일 · 1 실행 중 opens alpha's conversation with
+ * the 맡긴 일 panel beside it (a sheet on a phone): what runs now, then those that ended today (five shown, the
+ * rest in the 타임라인). A row turns the panel into that run's conversation: alpha's prompt, its words and its
+ * tool work, and a composer whose words go through alpha; the ended one's, its final report; one whose file is
+ * gone says so; one of alpha's older conversation says that nothing can be passed on any more. Where the pane is
+ * too narrow for both (split in two), the panel covers the conversation. The sub-agents' own files are written
+ * into this test's temp HOME beside alpha's transcript, as Claude Code does. A Codex task of alpha's that ended
+ * today is a row among them and reads the same way, without a composer: its record and output are written into
+ * the temp HOME as the engine and Codex write them (no codex runs).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,7 +33,7 @@ import {
   buildUserToolResultRecord,
 } from '../../helpers/team';
 
-const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t231');
+const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t240');
 const RUNNING = { id: 'toolu_e2erunning', desc: '메신저 목록 다시 그리기', prompt: '메신저 목록을 새로 그려 줘. 안 읽은 표시는 건드리지 마.' };
 const ENDED = { id: 'toolu_e2eended', desc: '어젯밤 로그 조사', prompt: '어젯밤 로그에서 실패한 배포를 찾아 줘.' };
 const SAYS = '목록을 그리는 곳을 먼저 읽고 있어요.';
@@ -203,14 +205,17 @@ async function handOver(page: Page, standalone: StandaloneSession): Promise<Side
   return files!;
 }
 
-const foldOf = (messenger: Locator) => messenger.getByTestId('runs-alpha');
-const rowOf = (messenger: Locator, desc: string) => foldOf(messenger).getByTestId('run-row').filter({ hasText: desc });
+/** The closed line under alpha's row; the panel beside alpha's conversation, its rows, back to its list. */
+const lineOf = (messenger: Locator) => messenger.getByTestId('runs-alpha');
+const panelOf = (messenger: Locator) => messenger.getByTestId('lead-runs-panel');
+const rowOf = (messenger: Locator, desc: string) => panelOf(messenger).getByTestId('run-row').filter({ hasText: desc });
+const backOf = (messenger: Locator) => panelOf(messenger).getByTestId('runs-back');
 
 /** The running one: the prompt as alpha's, its words, its tool work, and a box whose words go through alpha. */
 async function expectRunning(pane: Locator, press: (l: Locator) => Promise<void>): Promise<void> {
   await expect(pane.locator('[data-from="peer"]').first()).toContainText(RUNNING.prompt, { timeout: 15_000 });
   await expect(pane.getByText(SAYS)).toBeVisible();
-  await expect(pane.getByTestId('run-facts')).toContainText('alpha가 맡김 · 실행 중');
+  await expect(pane.getByTestId('run-facts')).toContainText(/ · 실행 중/);
   const steps = pane.getByTestId('devroom-sub-steps');
   await expect(steps).toContainText('명령 1');
   await press(steps.getByRole('button').first());
@@ -218,12 +223,13 @@ async function expectRunning(pane: Locator, press: (l: Locator) => Promise<void>
   await press(steps.getByRole('button').first());
   await expect(boxOf(pane)).toHaveAttribute('placeholder', 'alpha를 거쳐 전해요');
   await expect(pane.getByText(CANNOT)).toHaveCount(0);
+  await expect(pane.getByTestId('run-working')).toHaveText('… 일하는 중');
 }
 
 /** The Codex task: what it was asked, what it said and did (no times), the sentence in place of a composer. */
 async function expectCodex(pane: Locator, press: (l: Locator) => Promise<void>): Promise<void> {
   await expect(pane.locator('[data-from="peer"]').first()).toContainText('잘못된 비밀번호 안내가 안 보여', { timeout: 15_000 });
-  await expect(pane.getByTestId('run-facts')).toContainText(/^Codex · alpha가 맡김 · \d\d:\d\d 시작 · 끝남 \d\d:\d\d$/);
+  await expect(pane.getByTestId('run-facts')).toHaveText(/^Codex · 끝남 \d\d:\d\d$/);
   await expect(pane.getByText(CODEX.says)).toBeVisible();
   const steps = pane.getByTestId('devroom-sub-steps');
   await expect(steps).toContainText('명령 1 · 고침 1');
@@ -241,9 +247,10 @@ const CANNOT = '이 일을 시킨 대화가 이어지는 동안에만 글을 전
 const boxOf = (pane: Locator) => pane.getByRole('textbox', { name: '전할 글' });
 
 test.describe('desktop', () => {
-  test.use({ viewport: { width: 1280, height: 800 }, standaloneOptions: OPTIONS });
+  // The mockup's size (runs-inline-b-desktop.png, 1440x900), the messenger maximized.
+  test.use({ viewport: { width: 1440, height: 900 }, standaloneOptions: OPTIONS });
 
-  test("a Lead's sub-agents are folded under its row and open as conversations @area:messenger", async ({ page, standalone }) => {
+  test("a Lead's sub-agents open in a panel beside its conversation @area:messenger", async ({ page, standalone }) => {
     test.slow();
     expect(standalone.port).not.toBe(18240); // a daemon of our own, never the real one
     const made = await standalone.agty(['worker', 'add', 'alpha', 'alpha-worker']);
@@ -251,55 +258,71 @@ test.describe('desktop', () => {
     await handOver(page, standalone);
 
     const messenger = await openMessenger(page);
-    const summary = foldOf(messenger).locator('summary');
-    await expect(summary).toHaveText('맡긴 일 · 1 실행 중', { timeout: 20_000 });
+    await page.getByTestId('hud-title-messenger').getByRole('button', { name: '최대화' }).click();
+    const line = lineOf(messenger);
+    await expect(line).toHaveText('맡긴 일 · 1 실행 중', { timeout: 20_000 });
     await expect(messenger.getByTestId('workers-alpha')).toBeVisible();
-    await expect(rowOf(messenger, RUNNING.desc)).toBeHidden(); // closed until pressed
-    await messenger.getByTestId('workers-alpha').locator('summary').click();
-    await summary.click();
-    const rows = foldOf(messenger).getByTestId('run-row');
+    await expect(messenger.getByTestId('run-tab')).toHaveCount(0); // no run tabs any more
+    await line.click();
+    const conv = messenger.getByRole('region', { name: 'alpha 대화' });
+    const button = conv.getByTestId('runs-open');
+    await expect(button).toHaveText('맡긴 일 · 1 실행 중');
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    const panel = panelOf(messenger);
+    const rows = panel.getByTestId('run-row');
     await expect(rows).toHaveCount(6); // the running one and five of the seven that ended today
     await expect(rows.first()).toContainText(RUNNING.desc);
     await expect(rows.first()).toContainText('실행 중');
     await expect(rows.nth(1)).toContainText(ENDED.desc);
     await expect(rows.nth(1)).toContainText(/끝남 \d\d:\d\d/);
-    const more = foldOf(messenger).getByTestId('runs-more');
+    const more = panel.getByTestId('runs-more');
     await expect(more).toHaveText('타임라인에서 더 보기');
+    // A column on the right of the same pane: the conversation stays whole beside it.
+    const [convBox, panelBox] = [(await conv.boundingBox())!, (await panel.boundingBox())!];
+    expect(convBox.x + convBox.width).toBeLessThanOrEqual(panelBox.x + 1);
+    expect(convBox.width).toBeGreaterThanOrEqual(360);
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(ARTIFACTS, 'panel-list-desktop.png') });
 
     await rows.first().click();
-    const pane = messenger.getByTestId('run-conversation');
+    const pane = panel.getByTestId('run-conversation');
     await expectRunning(pane, (l) => l.click());
-    await expect(messenger.getByTestId('run-tab')).toHaveText(RUNNING.desc);
-    await page.mouse.move(640, 10);
-    await page.screenshot({ path: path.join(ARTIFACTS, 'list-desktop.png') });
+    await expect(conv.getByRole('textbox', { name: '보낼 글' })).toBeVisible(); // the Lead's own composer stays
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(ARTIFACTS, 'panel-run-desktop.png') });
 
+    await backOf(messenger).click();
     await rows.nth(1).click();
     await expect(pane.getByText('인증서가 끝난 게 이유였어요.')).toBeVisible({ timeout: 15_000 });
-    await expect(pane.getByTestId('run-facts')).toContainText(/alpha가 맡김 · \d\d:\d\d 시작 · 끝남 \d\d:\d\d/);
+    await expect(pane.getByTestId('run-facts')).toContainText(/ · 끝남 \d\d:\d\d$/);
     await expect(pane.getByText('끝난 게 이유였어요.')).toHaveCount(1); // the report is said once
-    await page.screenshot({ path: path.join(ARTIFACTS, 'pane-desktop.png') });
 
+    await backOf(messenger).click();
     await expect(rows.nth(2)).toContainText(CODEX.title);
     await expect(rows.nth(2)).toContainText(/Codex · 끝남 \d\d:\d\d/);
     await rows.nth(2).click();
     await expectCodex(pane, (l) => l.click());
-    await expect(messenger.getByTestId('run-tab').last()).toHaveText(CODEX.title);
-    await expect(messenger.getByTestId('run-tab').last()).toBeInViewport({ ratio: 1 }); // the fourth tab of the row
-    await page.mouse.move(640, 10);
-    await page.screenshot({ path: path.join(ARTIFACTS, 'codex-desktop.png') });
-    await messenger.getByRole('button', { name: `${CODEX.title} 대화 닫기` }).click();
 
+    await backOf(messenger).click();
     await rowOf(messenger, GONE_DESC).click();
     await expect(pane.getByTestId('run-nothing')).toHaveText('이 일의 기록이 남아 있지 않아요', { timeout: 15_000 });
     await expect(pane.getByText(CANNOT)).toHaveCount(0); // it says already why there is nothing
     await expect(pane.getByRole('textbox')).toHaveCount(0);
-    await page.screenshot({ path: path.join(ARTIFACTS, 'gone-desktop.png') });
 
-    // Its tab closes; the last run left comes up, and alpha's own conversation is still there.
-    await messenger.getByRole('button', { name: `${GONE_DESC} 대화 닫기` }).click();
-    await expect(messenger.getByTestId('run-tab')).toHaveCount(2);
-    await messenger.getByRole('tab', { name: 'alpha', exact: true }).click();
-    await expect(messenger.getByRole('textbox', { name: '보낼 글' })).toBeVisible();
+    // The head's button closes it and opens it again on its list.
+    await button.click();
+    await expect(panel).toHaveCount(0);
+    await button.click();
+    await expect(rows).toHaveCount(6);
+
+    // Split in two, the pane is too narrow for both: the panel covers alpha's conversation inside its pane.
+    await messenger.getByTestId('split-layout-2').click();
+    const first = messenger.getByTestId('split-pane-0');
+    await expect(first.getByTestId('lead-runs-panel')).toBeVisible();
+    const [paneBox, coverBox] = [(await first.getByRole('region', { name: 'alpha 대화' }).boundingBox())!, (await first.getByTestId('lead-runs-panel').boundingBox())!];
+    expect(Math.abs(coverBox.x - paneBox.x)).toBeLessThanOrEqual(1);
+    expect(coverBox.width).toBeGreaterThanOrEqual(paneBox.width - 1);
+    await messenger.getByTestId('split-layout-1').click();
 
     await more.click();
     const board = page.locator('[data-hud-window="office"]');
@@ -311,10 +334,10 @@ test.describe('desktop', () => {
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-ui-theme', 'pixel');
     const again = await openMessenger(page);
-    await foldOf(again).locator('summary').click();
-    await rowOf(again, RUNNING.desc).click();
-    await expect(again.getByTestId('run-conversation').getByText(SAYS)).toBeVisible({ timeout: 15_000 });
-    await page.screenshot({ path: path.join(ARTIFACTS, 'pane-pixel.png') });
+    await lineOf(again).click();
+    await expect(rowOf(again, RUNNING.desc)).toBeVisible({ timeout: 15_000 });
+    await page.mouse.move(720, 10);
+    await page.screenshot({ path: path.join(ARTIFACTS, 'panel-pixel.png') });
   });
 
   test('the owner writes to a sub-agent through its Lead and sees it passed on @area:messenger', async ({ page, standalone }) => {
@@ -322,29 +345,27 @@ test.describe('desktop', () => {
     expect(standalone.port).not.toBe(18240);
     const files = await handOver(page, standalone);
     const messenger = await openMessenger(page);
-    await foldOf(messenger).locator('summary').click();
+    await page.getByTestId('hud-title-messenger').getByRole('button', { name: '최대화' }).click();
+    await lineOf(messenger).click();
     await rowOf(messenger, RUNNING.desc).click();
-    const pane = messenger.getByTestId('run-conversation');
+    const pane = panelOf(messenger).getByTestId('run-conversation');
     await boxOf(pane).fill(WORDS);
     // Another run and back: the words are still there.
+    await backOf(messenger).click();
     await rowOf(messenger, OLD.desc).click();
     await expect(pane.getByText(OLD.report)).toBeVisible({ timeout: 15_000 });
     await expect(pane.getByText(CANNOT)).toBeVisible();
     await expect(pane.getByRole('textbox')).toHaveCount(0);
-    await page.mouse.move(640, 10);
-    await page.screenshot({ path: path.join(ARTIFACTS, 'cannot-tell-desktop.png') });
+    await backOf(messenger).click();
     await rowOf(messenger, RUNNING.desc).click();
     await expect(boxOf(pane)).toHaveValue(WORDS);
     await expect(pane.getByText(SAYS)).toBeVisible({ timeout: 15_000 });
-    await page.mouse.move(640, 10);
-    await page.screenshot({ path: path.join(ARTIFACTS, 'composer-desktop.png') });
 
     await boxOf(pane).press('Enter');
     const sent = pane.getByTestId('run-sent');
     await expect(sent).toContainText('alpha에게 보냈어요 · 전하면 여기에 보여요', { timeout: 20_000 });
     await expect(boxOf(pane)).toHaveValue('');
     await expect(pane.getByText(WORDS)).toHaveCount(0); // never shown as said to it before alpha passed it on
-    await page.screenshot({ path: path.join(ARTIFACTS, 'sent-desktop.png') });
 
     // What alpha got: its own transcript in this HOME.
     const prompt = () =>
@@ -359,17 +380,18 @@ test.describe('desktop', () => {
     expect(line).toContain(`서브에이전트 e2e0a ("${RUNNING.desc}")에게 전할 글이에요. SendMessage 로`);
     expect(words).toEqual([WORDS]);
 
+    // 대화 열기: the panel steps aside for alpha's conversation.
     await sent.getByRole('button', { name: '대화 열기' }).click();
+    await expect(panelOf(messenger)).toHaveCount(0);
     const conv = messenger.getByRole('region', { name: 'alpha 대화' });
     const bubble = conv.locator('[data-from="boss"]').filter({ hasText: WORDS });
     await expect(bubble.getByTestId('to-run')).toHaveText(`→ ${RUNNING.desc}`, { timeout: 20_000 });
     await expect(bubble).not.toContainText('SendMessage');
     await expect(conv.getByText(PASSING_ON).first()).toBeVisible({ timeout: 20_000 });
-    await page.mouse.move(640, 10);
-    await page.screenshot({ path: path.join(ARTIFACTS, 'label-desktop.png') });
 
     // alpha passes it on: its words come up in the run, and the line goes.
-    await messenger.getByRole('tab', { name: RUNNING.desc }).click();
+    await conv.getByTestId('runs-open').click();
+    await rowOf(messenger, RUNNING.desc).click();
     await expect(sent).toBeVisible();
     appendSubagent(files.running.file, { agentId: 'e2e0a', at: files.at }, [{ lead: WORDS }], files.running.next);
     await expect(pane.locator('[data-from="peer"]').filter({ hasText: WORDS })).toBeVisible({ timeout: 15_000 });
@@ -380,20 +402,25 @@ test.describe('desktop', () => {
 test.describe('phone', () => {
   test.use({ ...PHONE, standaloneOptions: OPTIONS });
 
-  test("on a phone a sub-agent's run is a screen of its own, back to the list and the next @area:mobile", async ({ page, standalone }) => {
+  test("on a phone a Lead's sub-agents come up in a sheet over its conversation @area:mobile", async ({ page, standalone }) => {
     test.slow();
     expect(standalone.port).not.toBe(18240);
     await handOver(page, standalone);
     const messenger = await openMessenger(page);
-    const list = messenger.getByRole('button', { name: '‹ 목록' });
-    await list.tap();
-    await expect(foldOf(messenger).locator('summary')).toHaveText('맡긴 일 · 1 실행 중', { timeout: 20_000 });
-    await foldOf(messenger).locator('summary').tap();
-    await rowOf(messenger, RUNNING.desc).tap();
-    const pane = messenger.getByTestId('run-conversation');
-    await expectRunning(pane, (l) => l.tap());
+    await messenger.getByRole('button', { name: '‹ 목록' }).tap();
+    await expect(lineOf(messenger)).toHaveText('맡긴 일 · 1 실행 중', { timeout: 20_000 });
+    await lineOf(messenger).tap();
+    const panel = panelOf(messenger);
+    const rows = panel.getByTestId('run-row');
+    await expect(rows.filter({ visible: true })).toHaveCount(1); // 오늘 끝남 starts folded on a phone
+    await expect(panel.getByTestId('runs-today')).not.toHaveAttribute('open');
+    await expect(messenger.getByRole('region', { name: 'alpha 대화' }).getByTestId('runs-open')).toBeVisible();
     await expect(page.getByTestId('update-notice')).toHaveCount(0, { timeout: 40_000 }); // it lies over the tabs, and leaves by itself
-    await page.screenshot({ path: path.join(ARTIFACTS, 'pane-phone.png') });
+    await page.screenshot({ path: path.join(ARTIFACTS, 'panel-list-phone.png') });
+
+    await rows.first().tap();
+    const pane = panel.getByTestId('run-conversation');
+    await expectRunning(pane, (l) => l.tap());
     // The composer fits the screen, its button a finger wide.
     const composer = pane.getByTestId('run-composer');
     const [box, button] = [(await composer.boundingBox())!, (await composer.getByRole('button', { name: '보내기' }).boundingBox())!];
@@ -401,18 +428,18 @@ test.describe('phone', () => {
     expect(box.x + box.width).toBeLessThanOrEqual(PHONE.viewport.width);
     expect(box.y + box.height).toBeLessThanOrEqual(PHONE.viewport.height);
     expect(button.height).toBeGreaterThanOrEqual(44);
-    await boxOf(pane).fill(WORDS);
-    await page.screenshot({ path: path.join(ARTIFACTS, 'composer-phone.png') });
-    await list.tap();
-    await foldOf(messenger).locator('summary').tap();
+    await page.screenshot({ path: path.join(ARTIFACTS, 'panel-run-phone.png') });
+
+    await backOf(messenger).tap();
+    await panel.getByTestId('runs-today').locator('summary').tap();
     await rowOf(messenger, ENDED.desc).tap();
     await expect(pane.getByText('인증서가 끝난 게 이유였어요.')).toBeVisible({ timeout: 15_000 });
     await expect(boxOf(pane)).toHaveValue(''); // an ended one can be told too, and keeps its own words
-    await list.tap();
-    await foldOf(messenger).locator('summary').tap();
+    await backOf(messenger).tap();
+    await panel.getByTestId('runs-today').locator('summary').tap();
     await rowOf(messenger, CODEX.title).tap();
     await expectCodex(pane, (l) => l.tap());
-    await expect(messenger.getByTestId('run-tab').last()).toBeInViewport({ ratio: 1 });
-    await page.screenshot({ path: path.join(ARTIFACTS, 'codex-phone.png') });
+    await panel.getByRole('button', { name: '맡긴 일 닫기' }).tap();
+    await expect(panel).toHaveCount(0);
   });
 });

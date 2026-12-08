@@ -106,6 +106,12 @@ export interface Notice {
   target?: NoticeTarget;
 }
 
+/** An idle prompt changes the waiting bubble but has no new owner-facing notice. */
+export function waitingNoticeCause(msg: { awaitingInput?: boolean; question?: boolean }): 'question' | 'turnEnd' | null {
+  if (msg.question === true) return 'question';
+  return msg.awaitingInput === true ? null : 'turnEnd';
+}
+
 // ── Store ─────────────────────────────────────────────────────
 
 const SETTINGS_KEY = 'agty.notice-settings';

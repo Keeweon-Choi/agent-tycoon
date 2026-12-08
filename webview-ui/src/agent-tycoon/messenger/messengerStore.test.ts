@@ -19,7 +19,7 @@ import {
   clearSearchAll,
   closeConversation,
   closeRoomTab,
-  closeRunTab,
+  closeRunPanel,
   contactKey,
   conversationSections,
   dismissSend,
@@ -53,6 +53,7 @@ import {
   openConversation,
   openMessenger,
   openRoomAt,
+  openRunPanel,
   questLabel,
   requestHistory,
   requestSearch,
@@ -64,7 +65,6 @@ import {
   showConversation,
   showMessengerList,
   showRoom,
-  showRun,
   sortConversations,
   startsEarlierSession,
   syncReadFromStorage,
@@ -369,30 +369,22 @@ it('room rows keep a preview and unread activity, and room/back navigation is se
   expect(snap()).toMatchObject({ activeRoom: null, openRooms: [] });
 });
 
-it('T-231: a run opens as a tab beside the conversations and each of them brings itself up alone', () => {
-  contacts([contact('alpha', 1, [1])]);
+it("T-240: a Lead's handed-over panel opens on its list or on one run, per Lead, and never touches the open conversations", () => {
+  contacts([contact('alpha', 1, [1]), contact('beta', 2, [1])]);
   openMessenger(1);
-  showRun('claude:a');
-  expect(snap()).toMatchObject({ active: null, activeRoom: null, activeRun: 'claude:a', openRuns: ['claude:a'], open: [1] });
-  showRun('claude:b');
-  showRun('claude:a');
-  expect(snap().openRuns).toEqual(['claude:a', 'claude:b']); // no second tab
+  openRunPanel('alpha');
+  expect(snap()).toMatchObject({ active: 1, open: [1], runPanel: { alpha: null } });
+  openRunPanel('alpha', 'claude:a');
+  openRunPanel('beta', 'codex:c');
+  expect(snap().runPanel).toEqual({ alpha: 'claude:a', beta: 'codex:c' });
+  showConversation(2);
   showConversation(1);
-  expect(snap()).toMatchObject({ active: 1, activeRun: null, openRuns: ['claude:a', 'claude:b'] });
-  showRun('claude:a');
-  showRoom('release');
-  expect(snap()).toMatchObject({ activeRoom: 'release', activeRun: null });
-  closeRoomTab('release');
-  showRun('claude:a');
-  closeRunTab('claude:a');
-  expect(snap()).toMatchObject({ activeRun: 'claude:b', openRuns: ['claude:b'] });
-  closeRunTab('claude:b');
-  expect(snap()).toMatchObject({ activeRun: null, active: 1, openRuns: [] });
-  showRun('claude:c');
-  showMessengerList();
-  expect(snap()).toMatchObject({ active: null, activeRun: null, openRuns: ['claude:c'] });
-  for (const id of ['d', 'e', 'f', 'g']) showRun(`claude:${id}`);
-  expect(snap().openRuns).toEqual(['claude:d', 'claude:e', 'claude:f', 'claude:g']); // the oldest tab leaves
+  expect(snap().runPanel.alpha).toBe('claude:a'); // the run chosen stays while its Lead's tab is away
+  openRunPanel('alpha'); // back to the list
+  expect(snap().runPanel.alpha).toBeNull();
+  closeRunPanel('alpha');
+  expect(snap().runPanel).toEqual({ beta: 'codex:c' });
+  expect(snap()).toMatchObject({ active: 1, open: [1], split: { panes: ['alpha', null, null, null] } }); // no pane or tab of its own
 });
 
 it('a closed conversation counts new replies; opening it marks them read, per device', () => {

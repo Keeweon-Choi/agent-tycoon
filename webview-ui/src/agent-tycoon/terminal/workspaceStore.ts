@@ -12,6 +12,8 @@ import {
   closeTab,
   emptyWorkspace,
   focusPane,
+  followAgents,
+  type LiveAgent,
   openTab,
   restore,
   serialize,
@@ -73,6 +75,8 @@ export const workspaceActions = {
   closePane: (row: number, col: number) => set(closePane(state, row, col)),
   /** Detach: the tab goes, what ran in it does not. */
   close: (key: string) => set(closeTab(state, key)),
+  /** T-245: agent tabs move to their agents' current sessions. */
+  follow: (agents: readonly LiveAgent[]) => set(followAgents(state, agents)),
 };
 
 /** Tests: a fresh page. */

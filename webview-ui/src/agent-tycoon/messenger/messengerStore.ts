@@ -158,10 +158,9 @@ export interface MessengerSnapshot {
   activeRoom: string | null;
   /** MSG-UI2: rooms kept as tabs beside the open conversations (a room left for the list stays here). */
   openRooms: string[];
-  /** T-231: a Lead's sub-agent run shown in its own conversation screen, by its execution. */
-  activeRun: string | null;
-  /** T-231: runs kept as tabs, at most MAX_OPEN (the oldest leaves). */
-  openRuns: string[];
+  /** T-240: the 맡긴 일 panel beside a Lead's conversation, by the Lead's name: there while open, with the run
+   *  chosen in it (null: its list). This page only. */
+  runPanel: Record<string, string | null>;
   items: Record<number, ChatItem[]>;
   canSend: Record<number, boolean>;
   slashCommands: Record<number, SlashCommandsList['commands']>;
@@ -223,7 +222,7 @@ export interface MessengerSnapshot {
   picker: Record<number, true>;
   /** T-231: the words to a sub-agent's run, by its execution (this page only). */
   runTells: Record<string, RunTell>;
-  /** MSG-SPLIT: the panes (per viewer); the focused one mirrors `active`/`activeRoom`/`activeRun`. */
+  /** MSG-SPLIT: the panes (per viewer); the focused one mirrors `active`/`activeRoom`. */
   split: PaneState;
   /** MSG-SPLIT: the desktop messenger is wide enough for its panes (the phone never is). */
   splitWide: boolean;
@@ -287,8 +286,7 @@ const initial = (): MessengerSnapshot => ({
   active: null,
   activeRoom: null,
   openRooms: [],
-  activeRun: null,
-  openRuns: [],
+  runPanel: {},
   items: {},
   canSend: {},
   slashCommands: {},
@@ -1236,22 +1234,18 @@ function syncRead(): void {
  *  tab, notice) goes to the focused pane; after a reload the focused pane's comes back; every
  *  lead in a pane on screen is an open conversation (one chatView each, as a tab is). */
 function syncPanes(prev: MessengerSnapshot): void {
-  let { split, active, activeRoom, activeRun, open, openRooms, openRuns } = snapshot;
+  let { split, active, activeRoom, open, openRooms } = snapshot;
   const shown = panesShown(split, snapshot.splitWide);
-  const none = active === null && activeRoom === null && activeRun === null;
-  if (!none || active !== prev.active || activeRoom !== prev.activeRoom || activeRun !== prev.activeRun) {
+  const none = active === null && activeRoom === null;
+  if (!none || active !== prev.active || activeRoom !== prev.activeRoom) {
     // A lead not listed yet is placed when the list comes (this runs on every change).
-    const key =
-      activeRun !== null ? `run:${activeRun}` : activeRoom !== null ? `room:${activeRoom}` : active === null ? null : nameOf(active);
+    const key = activeRoom !== null ? `room:${activeRoom}` : active === null ? null : nameOf(active);
     if (key !== undefined) split = placeInPane(split, key, shown);
   } else if (snapshot.splitWide) {
     const back = paneTarget(split.panes[split.focus], snapshot.contacts, snapshot.rooms);
     if (back && 'room' in back) {
       activeRoom = back.room;
       if (!openRooms.includes(back.room)) openRooms = [...openRooms, back.room];
-    } else if (back && 'run' in back) {
-      activeRun = back.run;
-      if (!openRuns.includes(back.run)) openRuns = [...openRuns, back.run];
     } else if (back) active = back.agentId;
   }
   const leads = (shown > 1 ? split.panes.slice(0, shown) : [])
@@ -1260,7 +1254,7 @@ function syncPanes(prev: MessengerSnapshot): void {
   if (active !== null && active !== snapshot.active) leads.push(active);
   open = keepOpen(open, leads, MAX_OPEN);
   if (split !== prev.split) savePanes(split);
-  snapshot = { ...snapshot, split, active, activeRoom, activeRun, open, openRooms, openRuns };
+  snapshot = { ...snapshot, split, active, activeRoom, open, openRooms };
 }
 
 // ── Actions ─────────────────────────────────────────────────
@@ -1278,7 +1272,6 @@ export function openMessenger(
     open: openConversation(snapshot.open, agentId),
     active: agentId,
     activeRoom: null,
-    activeRun: null,
     terminalHint: opts.terminal ? agentId : null,
     pendingJump:
       opts.at === undefined
@@ -1377,7 +1370,7 @@ export function closeMessenger(): void {
 
 /** Show an open conversation, or the list (null; the phone's back). */
 export function showConversation(agentId: number | null): void {
-  set({ active: agentId, activeRoom: null, activeRun: null });
+  set({ active: agentId, activeRoom: null });
 }
 
 /** C3: open room `id` (a notice's click); false while the room list does not have it. */
@@ -1393,7 +1386,6 @@ export function showRoom(roomId: string): void {
   set({
     active: null,
     activeRoom: roomId,
-    activeRun: null,
     openRooms: snapshot.openRooms.includes(roomId) ? snapshot.openRooms : [...snapshot.openRooms, roomId],
   });
 }
@@ -1410,33 +1402,20 @@ export function closeRoomTab(roomId: string): void {
   });
 }
 
-/** T-231: open a sub-agent run as a peer of the conversations (phone back returns to the list). */
-export function showRun(execution: string): void {
-  openWindow('messenger');
-  set({
-    active: null,
-    activeRoom: null,
-    activeRun: execution,
-    openRuns: snapshot.openRuns.includes(execution) ? snapshot.openRuns : [...snapshot.openRuns, execution].slice(-MAX_OPEN),
-  });
+/** T-240: open the 맡긴 일 panel beside `lead`'s conversation, on its list or (`execution`) on one run. */
+export function openRunPanel(lead: string, execution: string | null = null): void {
+  set({ runPanel: { ...snapshot.runPanel, [lead]: execution } });
 }
 
-/** T-231: close a run's tab; when it was the one shown, the last run, conversation or room left comes up. */
-export function closeRunTab(execution: string): void {
-  const openRuns = snapshot.openRuns.filter((id) => id !== execution);
-  if (snapshot.activeRun !== execution) return set({ openRuns });
-  const activeRun = openRuns.at(-1) ?? null;
-  const active = activeRun === null ? (snapshot.open.at(-1) ?? null) : null;
-  set({
-    openRuns,
-    activeRun,
-    active,
-    activeRoom: activeRun === null && active === null ? (snapshot.openRooms.at(-1) ?? null) : null,
-  });
+export function closeRunPanel(lead: string): void {
+  if (!(lead in snapshot.runPanel)) return;
+  const runPanel = { ...snapshot.runPanel };
+  delete runPanel[lead];
+  set({ runPanel });
 }
 
 export function showMessengerList(): void {
-  set({ active: null, activeRoom: null, activeRun: null });
+  set({ active: null, activeRoom: null });
 }
 
 /** MSG-SPLIT: the desktop messenger got wide enough for panes (or lost it, or left the screen). */
@@ -1456,7 +1435,6 @@ export function focusMessengerPane(index: number): void {
     split: { ...snapshot.split, focus: index },
     active: to && 'agentId' in to ? to.agentId : null,
     activeRoom: to && 'room' in to ? to.room : null,
-    activeRun: to && 'run' in to ? to.run : null,
   });
 }
 
@@ -1468,8 +1446,7 @@ export function closeMessengerPane(index: number): void {
     split: closePane(snapshot.split, index),
     ...(to && 'agentId' in to && { open: snapshot.open.filter((id) => id !== to.agentId) }),
     ...(to && 'room' in to && { openRooms: snapshot.openRooms.filter((id) => id !== to.room) }),
-    ...(to && 'run' in to && { openRuns: snapshot.openRuns.filter((id) => id !== to.run) }),
-    ...(focused && { active: null, activeRoom: null, activeRun: null }),
+    ...(focused && { active: null, activeRoom: null }),
   });
 }
 
@@ -1707,7 +1684,7 @@ export function messengerCancel(
 
 const setRunTell = (execution: string, tell: RunTell) => set({ runTells: { ...snapshot.runTells, [execution]: tell } });
 
-/** T-231: the words typed to a run (kept while the page lives, whatever tab is shown). */
+/** T-231: the words typed to a run (kept while the page lives, whichever run is shown). */
 export function runTellType(execution: string, text: string): void {
   setRunTell(execution, { ...snapshot.runTells[execution], text, error: undefined });
 }

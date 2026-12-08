@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { QUESTION_TAG, stripQuestionTags } from '../../core/src/agent-tycoon/questionTag.js';
 import { QUESTION_RECONCILE_MAX_BYTES, QUESTIONS_FILE_NAME, QUESTIONS_MAX } from './constants.js';
 import { officeFile } from './officeFolder.js';
 import type { AgentState } from './types.js';
@@ -17,12 +18,19 @@ import type { AgentState } from './types.js';
 
 /** Trailing whitespace, markdown emphasis, closing quotes and brackets (never a backtick). */
 const TRAILING = /[\s*_~"'”’»」』)\]}>]+$/u;
+const CODE_CONTENT = /```[\s\S]*?```|`[^`\n]*`/g;
+
+/** Tags in code are examples, not an owner's question. */
+function hasQuestionTag(text: string): boolean {
+  return text.replace(CODE_CONTENT, '').match(QUESTION_TAG) !== null;
+}
 
 /** A text that ends asking: '?' or '？' once the trailing marks are stripped. A text that ends with
  *  code (inline `isReady?`, a closing fence) or inside an open fence is no question. */
 export function endsWithQuestion(text: string | undefined): boolean {
   if (!text || (text.match(/```/g)?.length ?? 0) % 2 === 1) return false;
-  const last = text.replace(TRAILING, '').at(-1);
+  if (hasQuestionTag(text)) return true;
+  const last = stripQuestionTags(text).replace(TRAILING, '').at(-1);
   return last === '?' || last === '？';
 }
 

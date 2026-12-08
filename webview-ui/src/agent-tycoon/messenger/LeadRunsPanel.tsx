@@ -1,0 +1,179 @@
+/**
+ * T-240: the sub-agents and Codex tasks a Lead handed work to (맡긴 일), in a panel beside its conversation
+ * (mockup B, agent-tycoon/artifacts/mockups-1208/runs-inline-b-*): a column on the right of the pane on a desktop,
+ * over the conversation where the pane is too narrow for both (gameMessenger.css .runs-wrap), a sheet from the
+ * bottom on a phone. Its list is what runs now, then what ended today (leadRuns, the 현황판's own count and
+ * midnight); a row turns the panel into that run's conversation (RunConversation), ‹ 맡긴 일 back.
+ * Nothing is read for the list.
+ */
+import { Button } from '../../components/ui/Button.js';
+import { t } from '../../i18n/index.js';
+import { openTimelineToday } from '../game/openJobs.js';
+import { Icon } from '../icons/Icon.js';
+import { useAgtyStore } from '../officeStore.js';
+import { hostMidnight } from '../panels/timeline.js';
+import { useNow } from '../workbench/workbenchStore.js';
+import { SenderFace } from './Faces.js';
+import { foldHead, type LeadRun, type LeadRuns, leadRuns, runName, runWho } from './leadRuns.js';
+import { closeRunPanel, openMessenger, openRunPanel, useMessenger } from './messengerStore.js';
+import { RunConversation, RunStateMark } from './RunConversation.js';
+
+function useLeadRuns(lead: string, now: number): LeadRuns {
+  const { subagentRuns, codexTasks, hostInfo } = useAgtyStore();
+  return leadRuns(subagentRuns, lead, hostMidnight(now, hostInfo?.utcOffsetMin ?? -new Date().getTimezoneOffset()), codexTasks?.tasks);
+}
+
+const LiveDot = () => <span className="runs-live-dot" aria-hidden="true" />;
+
+/** Under a Lead's row in the list: the one closed line; it opens the Lead's conversation with the panel open. */
+export function LeadRunsLine({ lead, agentId, now }: { lead: string; agentId: number; now: number }) {
+  const runs = useLeadRuns(lead, now);
+  const head = foldHead(runs);
+  if (head === null) return null;
+  return (
+    <li>
+      <button
+        type="button"
+        className="runs-line flex items-center gap-6 ml-8 pl-52 pr-8 py-4 text-xs text-left pointer-coarse:min-h-44"
+        data-live={runs.running.length > 0 || undefined}
+        data-testid={`runs-${lead}`}
+        onClick={() => {
+          openMessenger(agentId);
+          openRunPanel(lead);
+        }}
+      >
+        {runs.running.length > 0 && <LiveDot />}
+        {head}
+      </button>
+    </li>
+  );
+}
+
+/** The conversation head's button: the same words; it opens and closes the panel. */
+export function LeadRunsButton({ lead }: { lead: string }) {
+  const runs = useLeadRuns(lead, useNow());
+  const open = useMessenger().runPanel[lead] !== undefined;
+  const head = foldHead(runs);
+  if (head === null) return null;
+  return (
+    <button
+      type="button"
+      className="runs-btn shrink-0 inline-flex items-center gap-6 h-28 px-9 text-xs whitespace-nowrap pointer-coarse:min-h-40"
+      data-live={runs.running.length > 0 || undefined}
+      aria-expanded={open}
+      data-testid="runs-open"
+      onClick={() => (open ? closeRunPanel(lead) : openRunPanel(lead))}
+    >
+      {runs.running.length > 0 && <LiveDot />}
+      {head}
+    </button>
+  );
+}
+
+export function LeadRunsPanel({ lead, phone }: { lead: string; phone: boolean }) {
+  const chosen = useMessenger().runPanel[lead];
+  const now = useNow();
+  const runs = useLeadRuns(lead, now);
+  const { tempStaff } = useAgtyStore();
+  // Closed, or nothing left to list (a new day) with no run chosen.
+  if (chosen === undefined || (chosen === null && foldHead(runs) === null)) return null;
+  const close = () => closeRunPanel(lead);
+  const row = (r: LeadRun) => {
+    const title = runName(r, r.execution);
+    const employee = tempStaff.find((e) => e.employeeId === r.run?.employeeId);
+    const who = runWho(!!r.task, employee);
+    return (
+      <li key={r.execution}>
+        <button
+          type="button"
+          className="runs-row w-full min-w-0 flex items-center gap-10 p-8 text-left"
+          data-live={r.running || undefined}
+          data-testid="run-row"
+          title={title}
+          onClick={() => openRunPanel(lead, r.execution)}
+        >
+          <SenderFace name={who} employee={employee} />
+          <span className="flex-1 min-w-0 flex flex-col gap-3">
+            <span className="runs-row-title text-sm truncate">{title}</span>
+            <span className="flex items-center gap-4 min-w-0 text-2xs text-text-muted whitespace-nowrap">
+              <span className="shrink-0">{who}</span>
+              {' · '}
+              <RunStateMark state={r} now={now} />
+            </span>
+          </span>
+          <Icon name="chevron-right" size={14} className="shrink-0 text-text-muted" pixel="›" />
+        </button>
+      </li>
+    );
+  };
+  return (
+    <>
+      {phone && <div className="runs-dim absolute inset-0 z-30" aria-hidden="true" onClick={close} />}
+      <aside
+        role="complementary"
+        aria-label={t('msgRun.panelTitle')}
+        data-testid="lead-runs-panel"
+        className={`runs-panel flex flex-col min-h-0 ${phone ? `runs-sheet absolute inset-x-0 bottom-0 z-30 ${chosen ? 'top-56' : 'max-h-[88%]'}` : 'runs-side w-384 shrink-0'}`}
+      >
+        {phone && <span className="sideq-handle shrink-0 self-center mt-8 mb-2" aria-hidden="true" />}
+        <header className="runs-head shrink-0 h-46 flex items-center gap-8 pl-16 pr-10">
+          {chosen ? (
+            <button
+              type="button"
+              className="runs-back inline-flex items-center gap-4 text-sm pointer-coarse:min-h-44"
+              aria-label={t('msgRun.backToList')}
+              data-testid="runs-back"
+              onClick={() => openRunPanel(lead)}
+            >
+              <Icon name="chevron-left" size={15} pixel="‹" />
+              {t('msgRun.panelTitle')}
+            </button>
+          ) : (
+            <strong className="text-base text-devroom-title">{t('msgRun.panelTitle')}</strong>
+          )}
+          <span className="flex-1" />
+          <Button size="icon_md" variant="ghost" aria-label={t('msgRun.panelClose')} onClick={close}>
+            <Icon name="x" size={15} pixel="×" />
+          </Button>
+        </header>
+        {chosen ? (
+          <RunConversation key={chosen} execution={chosen} />
+        ) : (
+          <div className="min-h-0 overflow-y-auto px-8 pt-8 pb-12 flex flex-col gap-2" data-testid="runs-list">
+            {runs.running.length > 0 && (
+              <section aria-label={t('msgRun.panelRunning')}>
+                <h3 className="runs-group flex items-center gap-7 h-32 px-8 text-sm">
+                  <LiveDot />
+                  <strong>{t('msgRun.panelRunning')}</strong>
+                  <span className="text-text-muted tabular-nums">{runs.running.length}</span>
+                </h3>
+                <ul className="flex flex-col gap-2">{runs.running.map(row)}</ul>
+              </section>
+            )}
+            {runs.today.length > 0 && (
+              // Open on a desktop, folded on a phone (the sheet stays short).
+              <details className="runs-today mt-6" open={phone ? undefined : true} data-testid="runs-today">
+                <summary className="runs-group flex items-center gap-7 h-32 px-8 text-sm cursor-pointer">
+                  <Icon name="chevron-right" size={13} className="runs-chev" pixel={<span className="runs-chev inline-block">›</span>} />
+                  <strong>{t('msgRun.panelToday')}</strong>
+                  <span className="text-text-muted tabular-nums">{runs.today.length}</span>
+                </summary>
+                <ul className="flex flex-col gap-2">{runs.shownToday.map(row)}</ul>
+                {runs.today.length > runs.shownToday.length && (
+                  <button
+                    type="button"
+                    className="runs-more p-8 text-xs pointer-coarse:min-h-44"
+                    data-testid="runs-more"
+                    onClick={() => openTimelineToday(lead)}
+                  >
+                    {t('msgRun.more')}
+                  </button>
+                )}
+              </details>
+            )}
+          </div>
+        )}
+      </aside>
+    </>
+  );
+}

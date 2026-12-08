@@ -29,6 +29,13 @@ describe('a question is a turn that ends asking', () => {
     for (const t of ['Check `isReady?`', 'Run:\n```ts\nif (ok?) go()\nready?\n```', 'Run:\n```\nready?'])
       expect(endsWithQuestion(t), t).toBe(false);
   });
+
+  it('recognizes owner question tags outside code', () => {
+    expect(endsWithQuestion('A or B? ⟨q:notice-ui⟩')).toBe(true);
+    expect(endsWithQuestion('Please review this ⟨q:notice-ui⟩')).toBe(true);
+    expect(endsWithQuestion('```text\n⟨q:notice-ui⟩\n```')).toBe(false);
+    expect(endsWithQuestion('Please review this')).toBe(false);
+  });
 });
 
 describe('WAITING-PERSIST: the question state, its store and a restart', () => {

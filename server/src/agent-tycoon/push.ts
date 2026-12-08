@@ -658,9 +658,7 @@ export class PushService {
         if (this.turnPushed.has(m.id)) return;
         this.turnPushed.add(m.id);
         this.notifyAgent(m.id, 'question', undefined, true);
-      } else if (m.awaitingInput === true) {
-        this.notifyAgent(m.id, 'question'); // idle_prompt: the generic ask, as before
-      } else {
+      } else if (m.awaitingInput !== true) {
         this.turnPushed.add(m.id);
         this.notifyAgent(m.id, 'turnEnd');
       }

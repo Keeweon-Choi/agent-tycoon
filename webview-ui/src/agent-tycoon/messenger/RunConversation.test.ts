@@ -1,4 +1,4 @@
-// T-231: a sub-agent run's screen, and a Codex task's: its head, what is drawn, what it says when there is nothing to draw.
+// T-231, T-240: a sub-agent run's screen (in the handed-over panel), and a Codex task's: its head, what is drawn, what it says when there is nothing to draw.
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,6 +55,9 @@ const draw = (work: Partial<WorkSnapshot> & { run?: WorkRun }, r: LeadRun | null
   renderToStaticMarkup(
     createElement(RunView, { execution: 'claude:a', row: r, now: NOW, work: { open: null, items: null, title: null, error: null, ...work } }),
   );
+/** The head's facts as read: who does it · how it stands (its mark is drawn, not said). */
+const facts = (html: string) => /data-testid="run-facts">(.*?)<\/span><\/span><\/header>/.exec(html)?.[1].replace(/<[^>]+>/g, '');
+const mark = (html: string) => /class="run-state[^"]*" data-state="(\w+)"/.exec(html)?.[1];
 const run = (over: Partial<WorkRun> = {}): WorkRun => ({ state: 'running', fileMissing: false, spawner: 'alpha', ...over });
 
 describe('T-231: the run screen', () => {
@@ -71,7 +74,9 @@ describe('T-231: the run screen', () => {
       ],
     });
     expect(html).toContain('Log dig');
-    expect(html).toContain('handed over by alpha · Running 12 min');
+    expect(facts(html)).toBe('Sub-agent · Running 12 min'); // its panel is its Lead's: not who handed it over
+    expect(mark(html)).toBe('live');
+    expect(html).toContain(en['devroom.sub.working']); // the last line while it runs
     expect(html.indexOf('dig through the logs')).toBeLessThan(html.indexOf('looking now'));
     expect(html.match(/data-from="peer"/g)).toHaveLength(2);
     expect(html).not.toContain('data-from="boss"'); // the interruption is a notice, never the owner's bubble
@@ -83,11 +88,17 @@ describe('T-231: the run screen', () => {
     expect(html).not.toContain('data-testid="run-nothing"');
   });
 
-  it('finished and end not confirmed: the words and only the times there are', () => {
+  it('finished, failed and end not confirmed: the words, the end time there is, and the mark', () => {
     const ended = draw({ run: run({ state: 'finished' }), items: [lead('p'), item('assistant', 'all done')] }, row({ running: false, end: NOW - 2 * MIN }));
-    expect(ended).toContain(`handed over by alpha · started ${clock(NOW - 12 * MIN)} · Ended ${clock(NOW - 2 * MIN)}`);
+    expect(facts(ended)).toBe(`Sub-agent · Ended ${clock(NOW - 2 * MIN)}`);
+    expect(mark(ended)).toBe('done');
+    expect(ended).not.toContain(en['devroom.sub.working']);
+    const failed = draw({ run: run({ state: 'failed' }), items: [lead('p')] }, row({ running: false, end: NOW - MIN }));
+    expect(facts(failed)).toBe(`Sub-agent · Failed ${clock(NOW - MIN)}`);
+    expect(mark(failed)).toBe('bad');
     const unsure = draw({ run: run({ state: 'endUnconfirmed' }), items: [lead('p')] }, row({ running: false, start: null }));
-    expect(unsure).toContain('handed over by alpha · End not confirmed');
+    expect(facts(unsure)).toBe('Sub-agent · End not confirmed');
+    expect(mark(unsure)).toBe('unknown'); // no ✓ for an end nobody saw
   });
 
   it('a file that is gone, or nothing said yet: one sentence, never an empty pane', () => {
@@ -132,7 +143,7 @@ describe('T-231: a Codex task on the same screen', () => {
   it('what it is, who handed it over, how it stands; what it was asked, said and did; an error as a notice; no composer, one sentence', () => {
     const html = codex({ run: { state: 'running', fileMissing: false }, items });
     expect(html).toContain('Fix the login');
-    expect(html).toContain('Codex \u00b7 handed over by alpha \u00b7 Running 12 min');
+    expect(facts(html)).toBe('Codex \u00b7 Running 12 min');
     const order = ['fix it', 'reading first', 'Commands 1', 'usage limit reached', '>fixed'].map((x) => html.indexOf(x));
     expect(order.every((x) => x >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -147,7 +158,7 @@ describe('T-231: a Codex task on the same screen', () => {
     expect(codex({ run: { state: 'running', fileMissing: false }, items: items.slice(1) })).not.toContain('data-from="peer"');
     const gone = codex({ run: { state: 'stopped', fileMissing: true, ended: new Date(NOW - MIN).toISOString() }, items: [] }, null);
     expect(gone).toContain(en['msgRun.gone']);
-    expect(gone).toContain(`Codex \u00b7 Stopped ${clock(NOW - MIN)}`);
+    expect(facts(gone)).toBe(`Codex \u00b7 Stopped ${clock(NOW - MIN)}`);
     expect(gone).toContain(en['msgRun.codexNoMessages']);
   });
 });
@@ -183,10 +194,10 @@ describe('T-231: writing to it through its Lead', () => {
       expect(draw({ run: run({ state, fileMissing: true }), items: [] }, row({ running: state === 'running' }))).not.toContain(en['msgRun.cannotTell']);
   });
 
-  it('the typed words stay with their run over other tabs, and to be read once it cannot be told', () => {
+  it('the typed words stay with their run over other runs, and to be read once it cannot be told', () => {
     type('look at B');
-    store.showRun('claude:b');
-    store.showRun('claude:a');
+    store.openRunPanel('alpha', 'claude:b');
+    store.openRunPanel('alpha', 'claude:a');
     expect(box(draw({ run: told(), items: [] }))).toBe('look at B');
     expect(store.messengerGetSnapshot().runTells['claude:b']).toBeUndefined();
     const left = draw({ run: run(), items: [lead('p')] });

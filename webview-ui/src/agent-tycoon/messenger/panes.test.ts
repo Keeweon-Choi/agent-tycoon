@@ -63,7 +63,7 @@ describe('pane rules', () => {
     expect(paneTarget('shop', contacts, rooms)).toEqual({ agentId: 7 });
     expect(paneTarget('room:r1', contacts, rooms)).toEqual({ room: 'r1' });
     expect(paneTarget('room:gone', contacts, rooms)).toBeNull();
-    expect(paneTarget('run:claude:toolu_1', contacts, rooms)).toEqual({ run: 'claude:toolu_1' });
+    expect(paneTarget('run:claude:toolu_1', contacts, rooms)).toBeNull(); // T-240: a run pane kept from rc.15 is an empty pane
     expect(paneTarget('gone', contacts, rooms)).toBeNull();
     expect(paneTarget(null, contacts, rooms)).toBeNull();
   });

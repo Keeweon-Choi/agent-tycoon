@@ -228,6 +228,67 @@ export function closeTab(ws: Workspace, key: string): Workspace {
   return paneCount(rest) > 1 ? closePane(rest, at.row, at.col) : rest;
 }
 
+// ── An agent's tab follows its agent (T-245) ────────────────────────────────
+
+/** An agent of the office: its name and its background session now (null: none live). */
+export interface LiveAgent {
+  name: string;
+  bgId: string | null;
+  agentId?: number;
+  /** Its conversation runs (without a background session: in a terminal elsewhere). */
+  alive?: boolean;
+}
+
+/**
+ * Re-point every agent tab to its agent's current background session. A tab is matched by its
+ * title, the agent's name: the name is the engine project's key and outlives every session, while
+ * the background id changes with each one (a restart, a handover, `/clear`) and the character id is
+ * absent from a tab restored before the office loaded. A tab whose new session already has a tab of
+ * its own goes (that one takes its pane). Nothing changes: the same object back.
+ */
+export function followAgents(ws: Workspace, agents: readonly LiveAgent[]): Workspace {
+  let out = ws;
+  for (const agent of agents) {
+    if (!agent.bgId) continue;
+    const next = agentTab(agent.bgId, agent.name, agent.agentId);
+    for (const tab of out.tabs) {
+      if (tab.kind !== 'agent' || tab.title !== agent.name || tab.key === next.key) continue;
+      if (hasTab(out, next.key)) {
+        const at = paneOf(out, tab.key);
+        if (at && !paneOf(out, next.key)) out = showInPane(out, at.row, at.col, next.key);
+        out = closeTab(out, tab.key);
+        continue;
+      }
+      const swap = (k: string | null) => (k === tab.key ? next.key : k);
+      out = {
+        ...out,
+        tabs: out.tabs.map((t) => (t.key === tab.key ? { ...t, ...next } : t)),
+        rows: out.rows.map((r) => r.map(swap)),
+        recent: out.recent.map((k) => (k === tab.key ? next.key : k)),
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * What a closed agent pane offers (T-245), never a button that cannot work: `reconnect` while its
+ * agent has a live background session; `wake` when Claude retired it for idleness (T-210's
+ * 깨우기); `elsewhere` when its conversation runs in a terminal outside; `off` when it is off;
+ * `gone` when the office has no such agent. `agent` undefined with the office not loaded yet: reconnect.
+ */
+export type AgentPaneOverlay = 'reconnect' | 'wake' | 'elsewhere' | 'off' | 'gone';
+export function agentPaneOverlay(
+  agent: LiveAgent | undefined,
+  officeLoaded: boolean,
+  resting: boolean,
+): AgentPaneOverlay {
+  if (!agent) return officeLoaded ? 'gone' : 'reconnect';
+  if (agent.bgId) return 'reconnect';
+  if (resting) return 'wake';
+  return agent.alive ? 'elsewhere' : 'off';
+}
+
 // ── What is kept per device ─────────────────────────────────────────────────
 
 export function serialize(ws: Workspace): string {

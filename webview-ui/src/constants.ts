@@ -160,6 +160,9 @@ export const BOOT_STEPS = [
  *  says the conversation came up (the engine waits up to 30 s for the session to appear, after the
  *  ones queued before it); then the button is back. */
 export const WAKE_WAIT_MAX_MS = 90_000;
+/** T-245: a terminal's 다시 연결 shows 연결하는 중… at least this long, so a refusal that comes back
+ *  at once still reads as a new try. */
+export const TERMINAL_RECONNECT_FEEDBACK_MS = 800;
 /** BOOT-LOAD: a step still waiting this long after the start is skipped (it carries on behind the
  *  lobby, as before); the daemon's steps are never skipped. */
 export const BOOT_GIVE_UP_MS = 15_000;

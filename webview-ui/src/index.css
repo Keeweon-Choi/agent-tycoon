@@ -120,6 +120,12 @@
   --color-status-active: #3794ff;
   --color-status-success: #89d185;
   --color-status-error: var(--color-danger);
+  /* T-240 맡긴 일: what runs now in the status blue (the head's button, the panel's running rows), a failure in red. */
+  --run-live-text: #8fc2ff;
+  --run-live-line: #3d6fb8;
+  --run-live-bg: rgba(55, 148, 255, 0.14);
+  --run-bad-text: #ffaaa9;
+  --run-dim: rgba(8, 8, 16, 0.62); /* the phone sheet's shade over the conversation */
 
   /* P4 개발실 (agent-tycoon/artifacts/mockups-1101/devroom-W1b): the worktree rail, its cards and chips. */
   --color-devroom-rail: #1b1b2b;

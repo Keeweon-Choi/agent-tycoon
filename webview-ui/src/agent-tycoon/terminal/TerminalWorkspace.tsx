@@ -19,14 +19,16 @@ import { submitTerminalLine } from '../../components/mobileSend.js';
 import type { TerminalInputHandle } from '../../components/TerminalPane.js';
 import { TerminalPane } from '../../components/TerminalPane.js';
 import { Button } from '../../components/ui/Button.js';
-import { MOBILE_TERMINAL_FONT_SIZE_PX } from '../../constants.js';
+import { MOBILE_TERMINAL_FONT_SIZE_PX, TERMINAL_RECONNECT_FEEDBACK_MS } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { readClipboardText } from '../../terminal/clipboard.js';
 import type { TerminalConnectionStatus } from '../../terminal/terminalClient.js';
 import { transport } from '../../transport/index.js';
 import { authFetch, type Me, passkeyError, stepUpText } from '../auth/authApi.js';
 import { Relogin } from '../auth/Relogin.js';
+import { useEngineStore } from '../engineStore.js';
 import { FolderPicker } from '../FolderPicker.js';
+import { WakeButton } from '../messenger/parts.js';
 import { useAgtyStore } from '../officeStore.js';
 import {
   closeShell,
@@ -41,9 +43,11 @@ import {
   shellSocketPath,
 } from '../shell/shellApi.js';
 import {
+  agentPaneOverlay,
   agentTab,
   canSplitDown,
   canSplitRight,
+  type LiveAgent,
   paneCount,
   paneRects,
   phoneKey,
@@ -101,6 +105,7 @@ export function TerminalWorkspace({
 }) {
   const ws = useWorkspace();
   const { hostInfo, officeSnapshot } = useAgtyStore();
+  const engineProjects = useEngineStore().state?.projects;
   const [list, setList] = useState<ShellList | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [status, setStatus] = useState<Record<string, TerminalConnectionStatus>>({});
@@ -108,6 +113,8 @@ export function TerminalWorkspace({
   const [refusal, setRefusal] = useState<Record<string, string>>({});
   /** Bumped to mount a tab's terminal afresh (a new attach). */
   const [gens, setGens] = useState<Record<string, number>>({});
+  /** T-245: tabs whose 다시 연결 was just pressed (연결하는 중… whatever comes back). */
+  const [trying, setTrying] = useState<Record<string, true>>({});
   const [menu, setMenu] = useState(false);
   const [picking, setPicking] = useState(false);
   /** Waiting for a Face ID tap before `then` runs. */
@@ -228,11 +235,32 @@ export function TerminalWorkspace({
   const shellTabs = ws.tabs.filter((t) => t.kind === 'shell');
   const closedShells = own.filter((s) => !shellTabs.some((t) => t.ref === s.id));
   const agents = (officeSnapshot?.chat ? officeSnapshot.orchestrators : []).filter((o) => o.bg?.id);
+  /** T-245: every agent of the office and its session now; agent tabs follow it. */
+  const live: LiveAgent[] = (officeSnapshot?.orchestrators ?? []).map((o) => ({
+    name: o.name,
+    bgId: o.bg?.id ?? null,
+    alive: o.alive,
+    ...(o.agentId !== null && { agentId: o.agentId }),
+  }));
+  const liveSig = live.map((a) => `${a.name}\n${a.bgId ?? ''}`).join('\n');
+  useEffect(() => {
+    workspaceActions.follow(live);
+    // liveSig stands for live.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSig]);
 
   const remount = (key: string) => {
     setRefusal((r) => omit(r, key));
     setStatus((s) => omit(s, key));
     setGens((g) => ({ ...g, [key]: (g[key] ?? 0) + 1 }));
+  };
+
+  /** 다시 연결: to the agent's session now (a new one re-points the tab, which connects by itself). */
+  const reconnect = (key: string) => {
+    workspaceActions.follow(live);
+    remount(key);
+    setTrying((r) => ({ ...r, [key]: true }));
+    setTimeout(() => setTrying((r) => omit(r, key)), TERMINAL_RECONNECT_FEEDBACK_MS);
   };
 
   const openShellFolder = (cwd: string, input?: string) =>
@@ -492,6 +520,13 @@ export function TerminalWorkspace({
           const focused = !!at && at.row === ws.focus.row && at.col === ws.focus.col;
           const why = refusal[tab.key];
           const closed = status[tab.key] === 'closed';
+          const pressed = !!trying[tab.key] && status[tab.key] !== 'connected';
+          const agent = live.find((a) => a.name === tab.title);
+          const resting = !!engineProjects?.some(
+            (p) => p.name === tab.title && p.idleRetired && !p.live,
+          );
+          const offer =
+            tab.kind === 'agent' ? agentPaneOverlay(agent, !!officeSnapshot, resting) : null;
           return (
             <div
               key={tab.key}
@@ -543,12 +578,14 @@ export function TerminalWorkspace({
                 }}
                 {...(mobile && { fontSizePx: MOBILE_TERMINAL_FONT_SIZE_PX, autoFocus: false })}
               />
-              {at && closed && why && (
+              {at && ((closed && why) || pressed) && (
                 <div
                   className="absolute inset-0 flex flex-col items-center justify-center gap-8 p-12 text-center text-xs bg-bg/90"
                   data-testid="terminal-overlay"
                 >
-                  {why === 'proof' ? (
+                  {pressed ? (
+                    <span role="status">{t('terminal.connecting')}</span>
+                  ) : why === 'proof' ? (
                     <>
                       <span>{t('terminal.verifyReconnect')}</span>
                       <Button
@@ -570,10 +607,26 @@ export function TerminalWorkspace({
                         </span>
                       )}
                     </>
-                  ) : tab.kind === 'agent' && why === 'refused' ? (
-                    <Button size="sm" onClick={() => remount(tab.key)}>
+                  ) : offer === 'reconnect' ? (
+                    <Button size="sm" onClick={() => reconnect(tab.key)}>
                       {t('terminal.reconnect')}
                     </Button>
+                  ) : offer ? (
+                    <>
+                      <span>
+                        {t(
+                          offer === 'wake'
+                            ? 'terminal.agentResting'
+                            : offer === 'elsewhere'
+                              ? 'terminal.agentElsewhere'
+                              : offer === 'off'
+                                ? 'terminal.agentOff'
+                                : 'terminal.agentGone',
+                          { name: tab.title },
+                        )}
+                      </span>
+                      {offer === 'wake' && <WakeButton name={tab.title} />}
+                    </>
                   ) : null}
                 </div>
               )}

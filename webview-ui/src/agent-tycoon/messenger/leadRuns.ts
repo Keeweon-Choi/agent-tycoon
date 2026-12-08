@@ -3,9 +3,10 @@
  * through the 현황판's own model (timelineRuns), so the list never says another start, end or count than it does:
  * a start that was not seen and an end that was not seen are not drawn.
  */
-import type { CodexTask, SubagentRun, WorkRun } from '../../../../core/src/messages.js';
+import type { CodexTask, SubagentRun, TempEmployee, WorkRun } from '../../../../core/src/messages.js';
 import { MESSENGER_RUNS_TODAY_MAX, MSG_RUN_ELAPSED_MIN_MS } from '../../constants.js';
 import { t } from '../../i18n/index.js';
+import { employeeName } from '../employees.js';
 import { elapsedDuration } from '../kinds.js';
 import { useAgtyStore } from '../officeStore.js';
 import { codexKind, codexStatus } from '../panels/jobs.js';
@@ -76,7 +77,7 @@ export function runTitle(desc: string | undefined, start: number | null): string
   return [t('msgRun.who'), start !== null && t('runs.startedAt', { time: clock(start) })].filter(Boolean).join(' · ');
 }
 
-type RunState = Pick<LeadRun, 'running' | 'start' | 'end' | 'task' | 'finished' | 'outcome'>;
+export type RunState = Pick<LeadRun, 'running' | 'start' | 'end' | 'task' | 'finished' | 'outcome'>;
 
 /** How it stands, in words. `finished`: its own record says so, with no time the daemon saw. */
 export function runStateText({ running, start, end, task, finished, outcome }: RunState, now: number): string {
@@ -114,6 +115,10 @@ export function useRunRow(execution: string): LeadRun | null {
   return [...running, ...today].find((r) => r.execution === execution) ?? null;
 }
 
-/** The run's name in its row, its tab and its head. */
+/** The run's name in its row and its head. */
 export const runName = (row: LeadRun | null, execution: string): string =>
   isCodexRun(execution) ? (row?.task?.title ?? row?.task?.spec ?? t('msgRun.codex')) : runTitle(row?.run?.desc, row?.start ?? null);
+
+/** Who does it: Codex, the temporary employee the office gave the sub-agent, else what it is. */
+export const runWho = (codex: boolean, employee?: Pick<TempEmployee, 'nameId'>): string =>
+  codex ? t('msgRun.codex') : employee ? employeeName(employee) : t('msgRun.who');

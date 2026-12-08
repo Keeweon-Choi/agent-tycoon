@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  agentPaneOverlay,
   agentTab,
   canSplitDown,
   canSplitRight,
@@ -8,6 +9,7 @@ import {
   closeTab,
   emptyWorkspace,
   focusedKey,
+  followAgents,
   openTab,
   paneCount,
   paneOf,
@@ -236,5 +238,54 @@ describe('what is kept on the device', () => {
     });
     expect(ws.tabs).toHaveLength(1);
     expect(ws.tabs[0].title.length).toBe(120);
+  });
+});
+
+describe('T-245: an agent tab follows its agent', () => {
+  const beta2 = { name: 'beta', bgId: 'c0000009', agentId: 7, alive: true };
+
+  it('a tab on an old session moves to the new one: its key, its pane, recent, and what is saved', () => {
+    const ws = splitRight(open(a, c)); // c in (0,0), a in (0,1)
+    expect(ws.rows).toEqual([['agent:c0000001', 'shell:aaaa']]);
+    const next = followAgents(ws, [beta2]);
+    expect(next.tabs.map((t) => t.key)).toEqual(['shell:aaaa', 'agent:c0000009']);
+    expect(next.tabs[1]).toEqual(agentTab('c0000009', 'beta', 7));
+    expect(next.rows).toEqual([['agent:c0000009', 'shell:aaaa']]);
+    expect(next.recent).not.toContain('agent:c0000001');
+    expect(restore(serialize(next)).rows).toEqual([['agent:c0000009', 'shell:aaaa']]);
+  });
+
+  it('no duplicate: when the new session already has a tab, the old one goes and the new one takes its pane', () => {
+    const ws = showTab(open(c, agentTab('c0000009', 'beta', 7), a), 'agent:c0000001');
+    expect(focusedKey(ws)).toBe('agent:c0000001');
+    const next = followAgents(ws, [beta2]);
+    expect(next.tabs.map((t) => t.key)).toEqual(['agent:c0000009', 'shell:aaaa']);
+    expect(focusedKey(next)).toBe('agent:c0000009');
+  });
+
+  it('nothing to follow gives the same workspace back: a live tab, an agent with no session, another name', () => {
+    const ws = open(a, c, d);
+    expect(followAgents(ws, [{ name: 'beta', bgId: 'c0000001', agentId: 7 }])).toBe(ws);
+    expect(followAgents(ws, [{ name: 'beta', bgId: null, alive: false }])).toBe(ws);
+    expect(followAgents(ws, [{ name: 'delta', bgId: 'e0000003' }])).toBe(ws);
+  });
+
+  it('a shell tab named like an agent stays a shell', () => {
+    const ws = open(shellTab('ssss', 'beta'));
+    expect(followAgents(ws, [beta2])).toBe(ws);
+  });
+});
+
+describe('T-245: what a closed agent pane offers', () => {
+  it('a button only when it can work', () => {
+    const live = { name: 'beta', bgId: 'c0000009', alive: true };
+    expect(agentPaneOverlay(live, true, false)).toBe('reconnect');
+    expect(agentPaneOverlay({ name: 'beta', bgId: null, alive: false }, true, true)).toBe('wake');
+    expect(agentPaneOverlay({ name: 'beta', bgId: null, alive: false }, true, false)).toBe('off');
+    expect(agentPaneOverlay({ name: 'beta', bgId: null, alive: true }, true, false)).toBe(
+      'elsewhere',
+    );
+    expect(agentPaneOverlay(undefined, true, false)).toBe('gone');
+    expect(agentPaneOverlay(undefined, false, false)).toBe('reconnect');
   });
 });
