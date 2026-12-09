@@ -37,7 +37,7 @@ import { DraftChip, sentFiles } from '../BubbleAttachments.js';
 import { keepPhoneComposerFocus } from '../composerFocus.js';
 import { composerHeight } from '../composerGrow.js';
 import { SenderFace } from '../Faces.js';
-import { placeRecords, questionText, setTypewriter, useTypewriter } from '../gameMessenger.js';
+import { lastAssistant, placeRecords, questionText, setTypewriter, useTypewriter } from '../gameMessenger.js';
 import { shownName } from '../goneNames.js';
 import { LeadRunsButton, LeadRunsPanel } from '../LeadRunsPanel.js';
 import { Library } from '../Library.js';
@@ -1158,6 +1158,10 @@ export function Conversation({
               question={questionText(items)}
               arrival={arrival}
               onAnswer={canSend && !store.officeReadOnly && !noDirectChat ? () => box.current?.focus() : null}
+              onQuestionTag={(tag) => {
+                const from = lastAssistant(items);
+                if (from) openTag(tag, from.id);
+              }}
             />
           ) : (
             contact?.held && (

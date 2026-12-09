@@ -311,6 +311,7 @@ export function QuestionCard({
   question,
   arrival,
   onAnswer,
+  onQuestionTag,
 }: {
   agentId: number;
   name: string;
@@ -318,6 +319,8 @@ export function QuestionCard({
   /** Counts the arrivals at a message from outside (the conversation opened by a notice): on a phone each folds the card once. */
   arrival: number;
   onAnswer: (() => void) | null;
+  /** MSGQ: the question tag's chip goes to the message that first asked. On a phone the card folds first, so that message is not under it. */
+  onQuestionTag?: (name: string) => void;
 }) {
   const phone = useIsMobile();
   // The owner's fold belongs to one question; a new one opens unfolded.
@@ -345,7 +348,17 @@ export function QuestionCard({
       fold={{ folded, toggle: () => setFold({ question, folded: !folded }) }}
       request={
         <div className="quest-call" data-testid="question-request">
-          <Markdown text={question} className="text-sm [overflow-wrap:anywhere]" />
+          <Markdown
+            text={question}
+            className="text-sm [overflow-wrap:anywhere]"
+            onQuestionTag={
+              onQuestionTag &&
+              ((tag) => {
+                if (phone) setFold({ question, folded: true });
+                onQuestionTag(tag);
+              })
+            }
+          />
         </div>
       }
       foot={

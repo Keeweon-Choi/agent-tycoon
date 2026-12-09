@@ -9,12 +9,14 @@
  * T-252: a press on the question's bubble opens the messenger on that conversation at the message that holds the
  * question (marked, in view), answers nothing, and the one-line reply still answers afterwards (desktop, pixel
  * style and phone; pictures in agent-tycoon/artifacts/t252/).
+ * T-274: the chip of the question tag inside the waiting-question quest card goes to the message that first asked,
+ * out of view behind other messages (desktop at 125 %; on a phone the card folds first; agent-tycoon/artifacts/t274/).
  */
 import type { Locator, Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { expect, test } from '../../fixtures/standalone';
+import { expect, PHONE, test } from '../../fixtures/standalone';
 import { permissionRequest } from '../../helpers/hooks';
 import { openConversation, sendMessage } from '../../helpers/messenger';
 import { claudeScenario } from '../../helpers/mock-claude';
@@ -507,4 +509,134 @@ test.describe('a press on the words of a request', () => {
     await expect(phoneConv.getByText(ANSWER_TWO).first()).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('cc-bell-count')).toHaveCount(0, { timeout: 30_000 });
   });
+});
+
+// ── T-274: the quest card's tag chip goes to the original question ──
+const ARTIFACTS_274 = path.join(__dirname, '../../../agent-tycoon/artifacts/t274');
+const TAG = '\u27e8q:button-color\u27e9';
+const FIRST_MARK = 'FIRSTMSG';
+/** A long first message: it ends the turn on a tagged question. */
+const FIRST_ASK = [
+  `${FIRST_MARK} 로그인 화면을 손봤어요.`,
+  '버튼 두 개의 높이와 모서리를 맞췄어요.',
+  '입력칸 두 개의 간격도 같게 맞췄어요.',
+  '안내 문구의 줄 간격을 한 칸 줄였어요.',
+  `새 버튼 색은 지금처럼 보라로 둘까요? ${TAG}`,
+].join('\n\n');
+const FILLERS = [1, 2, 3, 4, 5, 6].map((n) => ({
+  prompt: `채움${n}`,
+  reply: [
+    `채움답${n} 첫 문단이에요.`,
+    '둘째 문단은 조금 더 길게 적어서 줄이 넘어가도록 해요.',
+    '셋째 문단으로 마무리해요.',
+  ].join('\n\n'),
+}));
+const ASK_AGAIN = `버튼 색은 보라로 둘까요? ${TAG}`;
+
+const repeatsTheQuestion = claudeScenario('alpha repeats a tagged question')
+  .forAgent('alpha')
+  .onPrompt('질문시작')
+  .at(300)
+  .appendJsonl(buildAssistantTextRecord(FIRST_ASK))
+  .at(400)
+  .appendJsonl(buildTurnDurationRecord());
+for (const { prompt, reply } of FILLERS)
+  repeatsTheQuestion
+    .onPrompt(prompt)
+    .at(300)
+    .appendJsonl(buildAssistantTextRecord(reply))
+    .at(400)
+    .appendJsonl(buildTurnDurationRecord());
+repeatsTheQuestion
+  .onPrompt('다시물어')
+  .at(300)
+  .appendJsonl(buildAssistantTextRecord(ASK_AGAIN))
+  .at(400)
+  .appendJsonl(buildTurnDurationRecord());
+const CARD_OPTIONS = { agents: [{ name: 'alpha' }], scenarios: [repeatsTheQuestion.build()] };
+
+/** The first message is seen, not only laid out: the element at the centre of its marked words is in its row
+ *  (the row's own top edge can lie under the conversation's head while its words are in view). */
+const firstRowSeen = (page: Page) =>
+  page.evaluate((mark) => {
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[data-chat-id]')).find((n) =>
+      n.textContent?.includes(mark),
+    );
+    if (!row) return false;
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent?.indexOf(mark) ?? -1;
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + mark.length);
+      const r = range.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!hit && row.contains(hit);
+    }
+    return false;
+  }, FIRST_MARK);
+
+async function cardChipGoesToTheFirstQuestion(
+  page: Page,
+  standalone: { port: number },
+  phone: boolean,
+) {
+  test.setTimeout(240_000);
+  expect(standalone.port).not.toBe(18240);
+  await idle(page, ['alpha']);
+  if (phone) await closeUpdateToast(page);
+  await page.waitForTimeout(4_000);
+  const conv = await sendMessage(page, 'alpha', '질문시작');
+  await expect(conv.getByText(FIRST_MARK).first()).toBeVisible({ timeout: 30_000 });
+  await expect(await ringOf(page, 'alpha')).toHaveAttribute('data-ring', 'waiting', {
+    timeout: 30_000,
+  }); // the tagged question waits
+  for (const { prompt, reply } of FILLERS) {
+    await sendMessage(page, 'alpha', prompt);
+    await expect(conv.getByText(reply.split(' ')[0]).first()).toBeAttached({ timeout: 30_000 });
+    await idle(page, ['alpha']);
+  }
+  await sendMessage(page, 'alpha', '다시물어');
+  const card = conv.getByTestId('question-card');
+  await expect(card.getByTestId('question-request')).toContainText('버튼 색은 보라로 둘까요?', {
+    timeout: 30_000,
+  });
+  // The card shows the one line with the chip, and no raw tag; the first message lies out of view above.
+  await expect(card.getByTestId('question-tag')).toHaveCount(1);
+  await expect(card.getByTestId('question-request')).not.toContainText('\u27e8q:');
+  expect(await firstRowSeen(page)).toBe(false);
+
+  const chip = card.getByTestId('question-tag');
+  // The typewriter is done (no 넘기기 left, the last bubble has its chip).
+  await expect(conv.getByRole('button', { name: '넘기기' })).toHaveCount(0, { timeout: 15_000 });
+  await expect(conv.locator('[data-chat-id]').last().getByTestId('question-tag')).toBeAttached({ timeout: 15_000 });
+  await page.waitForTimeout(600);
+  await shot(conv, phone ? 'phone' : 'desktop-125', ARTIFACTS_274); // the card with its chip, before the press
+  await (phone ? chip.tap() : chip.click());
+  await expect.poll(() => firstRowSeen(page), { timeout: 15_000 }).toBe(true);
+  if (phone) await expect(card).toHaveAttribute('data-folded', 'true');
+  else await expect(card).not.toHaveAttribute('data-folded', 'true');
+  await page.waitForTimeout(600); // the row's flash is over
+  await shot(conv, phone ? 'phone-after-press' : 'desktop-after-press', ARTIFACTS_274);
+}
+
+test.describe('the quest card names its original question (desktop at 125 %)', () => {
+  test.use({
+    viewport: { width: 1536, height: 864 },
+    deviceScaleFactor: 1.25,
+    standaloneOptions: CARD_OPTIONS,
+  });
+  test('a press on the chip in the waiting-question card goes to the message that first asked @area:messenger', async ({
+    page,
+    standalone,
+  }) => cardChipGoesToTheFirstQuestion(page, standalone, false));
+});
+
+test.describe('the quest card names its original question (phone)', () => {
+  test.use({ ...PHONE, standaloneOptions: CARD_OPTIONS });
+  test('a tap on the chip in the waiting-question card folds it and goes to the message that first asked @area:messenger', async ({
+    page,
+    standalone,
+  }) => cardChipGoesToTheFirstQuestion(page, standalone, true));
 });

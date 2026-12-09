@@ -712,6 +712,26 @@ describe('TERM-P1: agents in our PTY host', () => {
     expect(idle.calls.filter(([c]) => c === 'stop')).toEqual([]);
   });
 
+  it('T-272: an agent whose permission card waits is not stopped for idleness, however long it waits', async () => {
+    const idle = new IdleAgent();
+    let now = Date.now();
+    let asking = true;
+    const r = home('fake', { agents: [idle], timing: { ...FAST, idleStopMs: 60_000 }, now: () => now, asking: () => asking });
+    const e = r.boot();
+    expect(await r.act(e, 'start', 'alpha-a')).toMatchObject({ ok: true });
+    const watch = () => (e as unknown as { watch(): Promise<void> }).watch();
+    await watch();
+    now += 3 * 24 * 60 * 60_000;
+    await watch();
+    expect(idle.calls.filter(([c]) => c === 'stop')).toEqual([]);
+    // Answered: the idle clock starts from there.
+    asking = false;
+    await watch();
+    now += 61_000;
+    await watch();
+    expect(idle.calls.filter(([c]) => c === 'stop')).toHaveLength(1);
+  });
+
   it('a Claude agent switches between --bg and the PTY host while it is off; other kinds stay fixed', async () => {
     const r = home(undefined);
     const e = r.boot();

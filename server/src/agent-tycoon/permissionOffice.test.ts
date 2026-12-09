@@ -144,6 +144,13 @@ async function start() {
   };
 }
 
+/** TERM-P3: alpha (the fake claude --bg here) as a PTY agent; its terminal runs while `running()`
+ *  (T-272: a hook card ends with the session's terminal). */
+function ptyAgent(t: Awaited<ReturnType<typeof start>>, running = () => true) {
+  vi.spyOn(t.office.engine!, 'inPty').mockImplementation((name) => name === 'alpha');
+  vi.spyOn(t.office.engine!.pty, 'has').mockImplementation((id) => id === t.entry.bg!.id && running());
+}
+
 describe('PERM-PROMPT through the office', () => {
   it('notifies, shows the card, refuses a read-only answer and answers for the owner', async () => {
     const t = await start();
@@ -275,7 +282,7 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
   it('the same card and bubble; 허용 and 거부 are the hook\'s decision; no answer in time is none (its own dialog)', async () => {
     const t = await start();
     // alpha runs in the fake claude here; as a PTY agent its prompts come from the hook only.
-    vi.spyOn(t.office.engine!, 'inPty').mockImplementation((name) => name === 'alpha');
+    ptyAgent(t);
     const ask = (t.office as unknown as {
       askPermission(name: string, a: { tool: string; input: Record<string, unknown> }): Promise<string | null>;
     }).askPermission.bind(t.office);
@@ -319,7 +326,7 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
 
   it('FIX-PERM-RESTART: a dialog only its terminal holds is a card that offers only the terminal, until the terminal answers it', async () => {
     const t = await start();
-    vi.spyOn(t.office.engine!, 'inPty').mockImplementation((name) => name === 'alpha');
+    ptyAgent(t);
     const inner = t.office as unknown as {
       askPermission(name: string, a: { tool: string; input: Record<string, unknown>; waitMs?: number }): Promise<string | null>;
       permission: { syncPty(): void };
@@ -360,6 +367,78 @@ describe('TERM-P3: a PTY agent asks through its PermissionRequest hook', () => {
     terminal(false);
     terminal(true); // a later dialog is a new wait: its card once the gap after the answer is over
     await vi.waitFor(() => expect(t.card()).toEqual({ toolId: '', since: expect.any(Number) }), { timeout: PERMISSION_CARD_GAP_MS * 2 });
+  }, 90_000);
+
+  it('T-272: a hook card nobody answers keeps 허용/거부 for days; only after PTY_PERMISSION_WAIT_MS is it the terminal\'s', async () => {
+    const t = await start();
+    ptyAgent(t);
+    const inner = t.office as unknown as {
+      askPermission(name: string, a: { tool: string; input: Record<string, unknown> }): Promise<string | null>;
+      permission: { syncPty(): void };
+    };
+    const status = t.office.engine!.pty.host.status;
+    const call = { tool: 'Bash', input: { command: 'rm -rf build' } };
+    const answerable = () => expect(t.card()?.toolId).toMatch(/^hook:/); // the hook's card: 허용/거부
+    const MINUTE = 60_000;
+    const DAY = 24 * 60 * MINUTE;
+    // Found 4 min + 1 s later (the old wait), then 3 days later: still the hook's card; 허용 is its allow.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let decided: Promise<string | null>;
+    try {
+      decided = inner.askPermission('alpha', call);
+      answerable();
+      vi.advanceTimersByTime(4 * MINUTE + 1_000);
+      answerable();
+      vi.advanceTimersByTime(3 * DAY - (4 * MINUTE + 1_000));
+      answerable();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await t.answer(true, t.card()!.toolId)).toMatchObject({ ok: true, result: 'answered' });
+    expect(await decided).toBe('allow');
+    await gapOver();
+    // Never answered: the hook's card until the whole wait is over, then none (the hook gives no
+    // decision), and Claude's own dialog in the terminal is the terminal's card.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      decided = inner.askPermission('alpha', call);
+      vi.advanceTimersByTime(PTY_PERMISSION_WAIT_MS - 1_000);
+      inner.permission.syncPty();
+      answerable();
+      vi.advanceTimersByTime(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await decided).toBeNull();
+    expect(t.card()).toBeUndefined();
+    status.set(t.entry.bg!.id, { state: 'blocked', kind: 'permission' });
+    inner.permission.syncPty();
+    expect(t.card()).toEqual({ toolId: '', since: expect.any(Number) });
+  }, 90_000);
+});
+
+describe('T-272: a hook card, the session that asked it and the idle stop', () => {
+  it("the engine's idle-stop check (the office's closure) sees the card; a card whose session ended ends unanswered and stops holding it", async () => {
+    const t = await start();
+    let running = true;
+    ptyAgent(t, () => running);
+    const inner = t.office as unknown as {
+      askPermission(name: string, a: { tool: string; input: Record<string, unknown> }): Promise<string | null>;
+      permission: { syncPty(): void };
+    };
+    const asking = (t.office.engine as unknown as { opts: { asking(name: string): boolean } }).opts.asking;
+    expect(asking('alpha')).toBe(false);
+    const decided = inner.askPermission('alpha', { tool: 'Bash', input: { command: 'rm -rf build' } });
+    expect(t.card()?.toolId).toMatch(/^hook:/);
+    expect(asking('alpha')).toBe(true);
+    expect(asking('nobody')).toBe(false);
+    inner.permission.syncPty();
+    expect(t.card()?.toolId).toMatch(/^hook:/); // its session runs: untouched
+    running = false; // the session was stopped; its hook, started detached, lives on
+    inner.permission.syncPty();
+    expect(await decided).toBeNull();
+    expect(t.card()).toBeUndefined();
+    expect(asking('alpha')).toBe(false);
   }, 90_000);
 });
 

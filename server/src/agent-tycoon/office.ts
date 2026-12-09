@@ -884,6 +884,11 @@ export class Office {
           // K1 (G6): a renew waits while the agent's background sub-agents still run, and its
           // not_idle names them.
           subagents: (name) => this.renewSubagents(name)?.length ?? null,
+          // T-272: an agent whose permission card waits (maybe for days) is not retired as idle.
+          asking: (name) => {
+            const id = this.agentIdOfName(name);
+            return id !== null && !!this.permission.cardFor(id);
+          },
           subagentNames: (name) => (this.renewSubagents(name) ?? []).flatMap((s) => (s.description ? [s.description] : [])),
           // D3b: the new Lead's first prompt (Tasks, running work, recent events).
           briefing: (project) => ({
@@ -1159,6 +1164,7 @@ export class Office {
         const s = bg ? this.engine?.pty.host.status.get(bg) : undefined;
         return s?.state === 'blocked' && s.kind === 'permission';
       },
+      ptyAlive: (terminal) => !!this.engine?.pty.has(terminal),
     });
     // FIX-PERM-RESTART: a PTY terminal's permission dialog with no hook behind it is a card too.
     this.engine?.pty.host.onChange(() => this.permission.syncPty());
@@ -1208,7 +1214,7 @@ export class Office {
    */
   askPermission(
     name: string,
-    ask: { tool: string; input: Record<string, unknown>; waitMs?: number; gone?: AbortSignal },
+    ask: { tool: string; input: Record<string, unknown>; waitMs?: number; askedAt?: number; gone?: AbortSignal },
   ): Promise<'allow' | 'deny' | null> {
     return this.permission.ask(name, ask);
   }

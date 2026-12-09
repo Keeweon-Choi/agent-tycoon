@@ -386,8 +386,11 @@ export const PTY_MOVE_ALL_WAIT_MS = 30 * 60_000;
 /**
  * TERM-P3: how long a PTY agent's PermissionRequest hook waits for the owner's 허용/거부. With no
  * answer by then the hook gives no decision and Claude shows its own dialog in the agent's terminal.
+ * T-272: days, not minutes: the card stays answerable for as long as the owner may take (it was
+ * 4 min, and an approval found later could only be answered in the terminal). Every timer it feeds
+ * stays under a Node timer's 2^31-1 ms (24.8 days), past which a timer fires at once.
  */
-export const PTY_PERMISSION_WAIT_MS = 4 * 60_000;
+export const PTY_PERMISSION_WAIT_MS = 7 * 24 * 60 * 60_000;
 /** FIX-PERM-RESTART: a hook asking again right after our start may beat the engine finding its
  *  agent: for this long after the start its ask waits for the agent (looking this often). */
 export const PTY_PERMISSION_READY_MS = 30_000;
@@ -399,8 +402,11 @@ export const PERMISSION_CARD_GAP_MS = 1_500;
 /** T-242: a PTY terminal's dialog this long after the owner's answer through its hook is another
  *  request (the answered one has closed): it gets the terminal's card again. */
 export const PTY_PERMISSION_DECIDED_MS = 5_000;
-/** Claude Code's own limit on that hook (seconds): above our wait, so our "no decision" comes first. */
-export const PTY_PERMISSION_HOOK_S = 270;
+/** Claude Code's own limit on that hook (seconds): above our wait and the CLI's budget
+ *  (agty PERMISSION_HOOK_BUDGET_MS, 25 s over our wait), so our "no decision" comes first.
+ *  Claude Code takes any positive number (no upper bound in its schema) and clamps the hook's
+ *  timer at 2^31-1 ms (about 24.8 days, T-272 review): 7 days is far below it. */
+export const PTY_PERMISSION_HOOK_S = PTY_PERMISSION_WAIT_MS / 1000 + 30;
 /** T-241: Claude Code's limit on a sub-agent hook (seconds); the CLI gives up on the daemon well before. */
 export const PTY_SUBAGENT_HOOK_S = 10;
 /** T-241: the first Claude Code with every hook the owner's direct words need: SubagentStart (2.0.43),
@@ -426,8 +432,11 @@ export const DIRECT_DESC_MAX = 200;
 export const DIRECT_LEAD_GRACE_MS = 10_000;
 /** TERM-P3: a move's rollback waits this long for the agent's host terminals to close (SIGKILL after TERMINAL_KILL_GRACE_MS). */
 export const PTY_CLOSE_WAIT_MS = 10_000;
-/** A control-socket request that may wait this long (that hook, a move): longer than both. */
+/** A control-socket move-pty may stay quiet this long (a stop and a resume). */
 export const CONTROL_LONG_MS = 5 * 60_000;
+/** T-272: a control-socket permission hook may stay quiet this long: past the daemon's own wait,
+ *  so the socket's idle limit never ends a card the owner may still answer. */
+export const CONTROL_PERMISSION_MS = PTY_PERMISSION_WAIT_MS + CONTROL_LONG_MS;
 
 // ── P4 dev room (agent-tycoon/devroom.ts) ──
 /** The dev room footer's stats (daemon and PTY host memory, terminals) while anyone has it open. */

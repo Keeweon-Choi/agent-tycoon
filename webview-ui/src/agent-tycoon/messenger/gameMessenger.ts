@@ -65,11 +65,15 @@ function cutQuestionText(text: string, max: number): string {
   return sentences.length > max ? `\u2026${sentences.slice(-max).join('').trim()}` : text;
 }
 
+/** The item the question card's words come from: the lead's last text. */
+export const lastAssistant = <T extends Pick<ChatItem, 'kind'>>(items: readonly T[] | undefined): T | undefined =>
+  [...(items ?? [])].reverse().find((i) => i.kind === 'assistant');
+
 /** A question wait's request: what the lead's last text asks (core whatItAsks, the 알림 window's words
  *  too), MSG_QUESTION_SENTENCES sentences at most: the asking line kept (its end when it alone is longer),
  *  the lines after it cut at the tail. */
 export function questionText(items: readonly Pick<ChatItem, 'kind' | 'text'>[] | undefined): string {
-  const last = [...(items ?? [])].reverse().find((i) => i.kind === 'assistant')?.text.trim() ?? '';
+  const last = lastAssistant(items)?.text.trim() ?? '';
   // A tag is no sentence of its own: the sentences are counted line by line without them.
   const sentences = (text: string) => text.split('\n').reduce((n, line) => n + splitSentences(stripQuestionTags(line)).length, 0);
   return cutAsked(whatItAsks(last), MSG_QUESTION_SENTENCES, sentences, cutQuestionText);

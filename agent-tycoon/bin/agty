@@ -1256,9 +1256,10 @@ async function worker(rest) {
 
 // ── TERM-P3: a PTY agent's PermissionRequest hook (claudePty.ts permissionHooks) ──
 
-/** Our whole wait: under the hook's own limit (PTY_PERMISSION_HOOK_S, 270 s), so our "no decision"
- *  comes before Claude ends the hook. */
-const PERMISSION_HOOK_BUDGET_MS = 265_000;
+/** Our whole wait: over the daemon's (PTY_PERMISSION_WAIT_MS, 7 days) and under the hook's own limit
+ *  (PTY_PERMISSION_HOOK_S, 7 days + 30 s), so the daemon's "no decision" comes first and ours before
+ *  Claude ends the hook. T-272: days, so a card stays answerable however late the owner comes. */
+const PERMISSION_HOOK_BUDGET_MS = 7 * 24 * 60 * 60_000 + 25_000;
 /** FIX-PERM-RESTART: how long a daemon that went (a deploy restarts it) may stay away while we wait,
  *  and how often we look for the next one. */
 // ponytail: AGTY_PERMISSION_GONE_MS is the tests' (control.test.ts), never set by us; the budget caps it.
@@ -1288,14 +1289,16 @@ async function permissionHook() {
   }
   if (!ask || typeof ask.tool_name !== 'string') return exitAfterFlush(0);
   const input = ask.tool_input && typeof ask.tool_input === 'object' ? ask.tool_input : {};
-  const end = Date.now() + PERMISSION_HOOK_BUDGET_MS;
+  // T-272: when we first asked, sent with every ask: a card asked again after a restart keeps it.
+  const askedAt = Date.now();
+  const end = askedAt + PERMISSION_HOOK_BUDGET_MS;
   let behavior = null;
   let reached = false;
   let goneSince = 0;
   for (;;) {
     const left = end - Date.now();
     if (left <= PERMISSION_RETRY_MS) break;
-    const r = await request('permission-hook', { tool: ask.tool_name, input, waitMs: left - PERMISSION_RETRY_MS }, left);
+    const r = await request('permission-hook', { tool: ask.tool_name, input, waitMs: left - PERMISSION_RETRY_MS, askedAt }, left);
     if (r && r.ok) {
       behavior = r.decision;
       break;

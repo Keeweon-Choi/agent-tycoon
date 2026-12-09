@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // deliberately exercises its real socket client.
 // @ts-expect-error no declaration file for the JavaScript manager
 import { realDeps as managerDeps } from '../../../../agent-tycoon/install/manager.mjs';
+import { CONTROL_LONG_MS, PTY_PERMISSION_WAIT_MS } from '../../constants.js';
 import { controlEndpoint } from '../configPath.js';
 import { ensureOwnerToken, ownerTokenMatches } from '../controlIdentity.js';
 import { DirectWords } from '../office/directWords.js';
@@ -209,6 +211,35 @@ describe('local control channel', () => {
       await daemon(h);
       expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
       expect(fs.statSync(controlPath(h)).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    "T-272: a waiting permission-hook keeps its socket past the old 5 minutes: its idle limit is past the daemon's wait",
+    async () => {
+      // A socket's idle timer runs on Node's internal timers (vitest cannot fake them): read the
+      // limits the server sets on the connection instead.
+      const h = home();
+      const limits: number[] = [];
+      const real = net.Socket.prototype.setTimeout;
+      const spy = vi.spyOn(net.Socket.prototype, 'setTimeout').mockImplementation(function (this: net.Socket, ms: number, cb?: () => void) {
+        limits.push(ms);
+        return real.call(this, ms, cb);
+      });
+      cleanup.push(() => spy.mockRestore());
+      const server = await listenControl(controlPath(h), () => new Promise<Reply>(() => undefined), () => undefined);
+      if (!server) throw new Error('no socket');
+      cleanup.push(() => server.close());
+      limits.length = 0; // listenControl's own probe of an older socket
+      const c = net.connect(controlPath(h));
+      cleanup.push(() => c.destroy());
+      await new Promise((r) => c.once('connect', r));
+      c.write(`${JSON.stringify({ v: 1, cmd: 'permission-hook', cwd: h, args: { tool: 'Bash', input: {} } })}\n`);
+      await vi.waitFor(() => expect(limits).toHaveLength(2));
+      expect(limits[0]).toBe(120_000); // every request's, until its line is read
+      expect(limits[1]).toBeGreaterThan(PTY_PERMISSION_WAIT_MS); // the hook's: past the card's wait
+      expect(limits[1]).toBeGreaterThan(CONTROL_LONG_MS);
+      expect(c.destroyed).toBe(false);
     },
   );
 
@@ -800,11 +831,12 @@ describe('agty CLI', () => {
       expect(await hook()).toEqual({ code: 0, out: '', err: '' });
       expect(Date.now() - t0).toBeLessThan(5_000);
       const asked: Array<number | undefined> = [];
+      const askedAt: Array<number | undefined> = [];
       let gone: (() => void) | null = null;
       const first = await daemon(h, {
         agentOf: (t) => (t === token ? 'alpha' : null),
         // The first daemon never answers: it goes (a restart) with the wait open.
-        permission: (_agent, ask) => (asked.push(ask.waitMs), gone?.(), new Promise(() => undefined)),
+        permission: (_agent, ask) => (asked.push(ask.waitMs), askedAt.push(ask.askedAt), gone?.(), new Promise(() => undefined)),
       });
       const socks: import('net').Socket[] = [];
       first.server.on('connection', (s) => socks.push(s));
@@ -819,7 +851,7 @@ describe('agty CLI', () => {
       await restarted;
       await daemon(h, {
         agentOf: (t) => (t === token ? 'alpha' : null),
-        permission: (_agent, ask) => (asked.push(ask.waitMs), Promise.resolve('allow')),
+        permission: (_agent, ask) => (asked.push(ask.waitMs), askedAt.push(ask.askedAt), Promise.resolve('allow')),
       });
       const out = await r;
       expect(out.code).toBe(0);
@@ -827,6 +859,9 @@ describe('agty CLI', () => {
       expect(asked).toHaveLength(2);
       expect(asked[0]).toBeGreaterThan(250_000);
       expect(asked[1]).toBeLessThan(asked[0]!);
+      // T-272: both asks carry the first one's time (the card keeps its start across the restart).
+      expect(askedAt[0]).toBeGreaterThanOrEqual(t0);
+      expect(askedAt[1]).toBe(askedAt[0]);
     },
     30_000,
   );

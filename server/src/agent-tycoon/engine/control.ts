@@ -32,7 +32,7 @@ import type {
   EngineActionResult,
   EngineProject,
 } from '../../../../core/src/messages.js';
-import { CONTROL_LONG_MS } from '../../constants.js';
+import { CONTROL_LONG_MS, CONTROL_PERMISSION_MS } from '../../constants.js';
 import { CLI_NAME } from '../cliName.js';
 import { controlEndpoint } from '../configPath.js';
 import { jobDescription } from '../jobNames.js';
@@ -60,7 +60,11 @@ const MOVE_PTY_USAGE = `사용법: ${CLI_NAME} move-pty <이름> | move-pty --al
 const TRUST_USAGE = `사용법: ${CLI_NAME} trust [--start] <프로젝트 이름 또는 폴더>`;
 
 const REQUEST_MAX = 1024 * 1024;
-const LONG_COMMANDS = new Set(['permission-hook', 'move-pty']);
+/** How long a request of these may stay quiet on its socket (every other one: 120 s). */
+const LONG_COMMANDS = new Map([
+  ['permission-hook', CONTROL_PERMISSION_MS],
+  ['move-pty', CONTROL_LONG_MS],
+]);
 const SOURCE_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 /** Sources only the app's authenticated routes inside the daemon may use (the owner's headers). */
 export const OWNER_SOURCE = /^(messenger|gui):/;
@@ -203,7 +207,7 @@ export interface ControlDeps {
    *  answer, or null (no answer in time, or no card for it: Claude shows its own dialog). */
   permission?(
     agent: string,
-    ask: { tool: string; input: Record<string, unknown>; waitMs?: number },
+    ask: { tool: string; input: Record<string, unknown>; waitMs?: number; askedAt?: number },
   ): Promise<'allow' | 'deny' | null>;
   /** T-241: a PTY agent's sub-agent hook (`agty subagent-hook`): `event` fired inside its sub-agent
    *  (`agent`: what that sub-agent is to read, the owner's mark announced or his words), or its own at the
@@ -491,7 +495,14 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
       const input = a.input && typeof a.input === 'object' && !Array.isArray(a.input) ? (a.input as Record<string, unknown>) : {};
       // FIX-PERM-RESTART: a hook asking again after our restart has only the rest of its time.
       const waitMs = typeof a.waitMs === 'number' && Number.isFinite(a.waitMs) ? a.waitMs : undefined;
-      const decision = await d.permission(agent, { tool: tool.slice(0, 200), input, ...(waitMs !== undefined && { waitMs }) });
+      // T-272: when the hook first asked (its card's `since`, kept across our restarts).
+      const askedAt = typeof a.askedAt === 'number' && Number.isFinite(a.askedAt) ? a.askedAt : undefined;
+      const decision = await d.permission(agent, {
+        tool: tool.slice(0, 200),
+        input,
+        ...(waitMs !== undefined && { waitMs }),
+        ...(askedAt !== undefined && { askedAt }),
+      });
       return { ok: true, decision };
     }
     case 'subagent-hook': {
@@ -598,7 +609,8 @@ export async function listenControl(
       done = true;
       const req = parseControl(buf.slice(0, nl));
       // TERM-P3: a permission hook waits for the owner, a move for a stop and a resume.
-      if (!('ok' in req) && LONG_COMMANDS.has(req.cmd)) socket.setTimeout(CONTROL_LONG_MS);
+      const long = 'ok' in req ? undefined : LONG_COMMANDS.get(req.cmd);
+      if (long) socket.setTimeout(long);
       const answer =
         'ok' in req
           ? Promise.resolve(req)

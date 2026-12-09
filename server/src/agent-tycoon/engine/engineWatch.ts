@@ -38,6 +38,8 @@ export interface EngineWatchDeps {
   notReady: (p: ProjectRecord) => string | null;
   /** A renewal of `name` is pending (Renewals). */
   renewing: (name: string) => boolean;
+  /** T-272: `name` waits on the owner's answer to a permission card (it may wait days). */
+  asking: (name: string) => boolean;
   reviveBudget: (name: string, backoff?: boolean) => 'go' | 'wait' | 'stop';
   reviveOne: (p: ProjectRecord, cause: 'reboot' | 'restart' | 'died', firstPrompt?: boolean) => Promise<Outcome>;
   patch: (name: string, fields: Partial<ProjectRecord>) => void;
@@ -273,13 +275,15 @@ export class EngineWatch {
    * write), with no one watching its terminal, is stopped and marked idleRetired: the wantRunning
    * agent then rests until a message wakes it (wake: `--resume`). Its transcript cannot tell this
    * time: Claude Code touches it about an hour after the session starts (the mtime moves, nothing
-   * is appended), which held every stop back (T-168). An always-on agent is never stopped.
+   * is appended), which held every stop back (T-168). An always-on agent is never stopped, nor one
+   * whose permission card waits for the owner (T-272: its hook may wait days while a background
+   * sub-agent asks and the main turn reads as over; a stop would take the request with it).
    */
   private async idleStops(): Promise<void> {
     for (const p of this.deps.projects()) {
       const h = this.deps.holder(p);
       const watched = !h?.agent.viewed || h.agent.viewed(h);
-      if (!h || watched || !turnEnded(h.status) || p.alwaysOn || this.deps.running.has(p.name) || this.deps.renewing(p.name)) {
+      if (!h || watched || !turnEnded(h.status) || p.alwaysOn || this.deps.running.has(p.name) || this.deps.renewing(p.name) || this.deps.asking(p.name)) {
         this.idleSince.delete(p.name);
         continue;
       }

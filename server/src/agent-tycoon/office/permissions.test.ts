@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentStateStore } from '../../agentStateStore.js';
-import { PERMISSION_CARD_GAP_MS, PTY_PERMISSION_DECIDED_MS } from '../../constants.js';
+import { PERMISSION_CARD_GAP_MS, PTY_PERMISSION_DECIDED_MS, PTY_PERMISSION_WAIT_MS } from '../../constants.js';
 import type { AgentEntry } from '../providers/types.js';
 import { OfficePermissions } from './permissions.js';
 
@@ -14,26 +14,37 @@ const ID = 7;
 const entry = { key: 'engine:alpha', name: 'alpha', bg: { id: 't1', state: 'busy' } } as unknown as AgentEntry;
 
 function make(
-  o: { agentKnown?: () => boolean; pty?: () => boolean; asks?: () => boolean; claudePath?: string } = {},
+  o: {
+    agentKnown?: () => boolean;
+    pty?: () => boolean;
+    asks?: () => boolean;
+    claudePath?: string;
+    /** T-272: the agent's PTY terminal now, and which terminals still run (default: t1, running). */
+    terminal?: () => string;
+    alive?: (terminal: string) => boolean;
+    chat?: boolean;
+  } = {},
 ) {
   const store = new AgentStateStore();
   const broadcasts: Array<Record<string, unknown>> = [];
   store.on('broadcast', (m) => broadcasts.push(m));
   const known = o.agentKnown ?? (() => true);
+  const current = () => (o.terminal ? { ...entry, bg: { ...entry.bg!, id: o.terminal() } } : entry);
   const perms = new OfficePermissions({
     // A path registers the agentRemoved listener (makeWaits); nothing is spawned unless a lead waits.
     claudePath: o.claudePath ?? null,
     store,
     conversations: { republish: () => undefined, viewing: () => false },
     typist: undefined,
-    chat: true,
-    entryOf: (id) => (id === ID && known() ? entry : null),
+    chat: o.chat ?? true,
+    entryOf: (id) => (id === ID && known() ? current() : null),
     agentIdOfName: (name) => (name === 'alpha' && known() ? ID : null),
-    agents: () => (known() ? [entry] : []),
+    agents: () => (known() ? [current()] : []),
     idOf: () => ID,
     employeeOf: () => undefined,
     inPty: (name) => name === 'alpha' && (o.pty ?? (() => true))(),
     ptyAsks: o.asks ?? (() => false),
+    ptyAlive: o.alive ?? (() => true),
     acp: (name) => name === 'alpha',
   });
   const answer = (toolId: string, allow = true) =>
@@ -101,6 +112,73 @@ describe('OfficePermissions.ask (TERM-P3 hook cards)', () => {
     expect(await decided).toBeNull();
     expect(perms.cardFor(ID)).toBeUndefined();
     expect(await answer(id)).toMatchObject({ result: 'gone' });
+  });
+});
+
+describe('T-272: chat off', () => {
+  it('no card and no wait: the hook gets no decision at once (Claude shows its own dialog); chat on, the card', async () => {
+    const off = make({ chat: false });
+    expect(await off.perms.ask('alpha', call('make'))).toBeNull();
+    expect(off.perms.cardFor(ID)).toBeUndefined();
+    expect(off.broadcasts.filter((m) => m.type === 'agentToolPermission')).toEqual([]);
+    const on = make();
+    void on.perms.ask('alpha', call('make'));
+    expect(on.perms.cardFor(ID)?.toolId).toMatch(/^hook:/);
+  });
+});
+
+describe('T-272: a hook card ends with the session that asked', () => {
+  /** What `p` has settled to once the microtasks ran (setImmediate is not faked), or 'pending'. */
+  const pending = async <T>(p: Promise<T>) => {
+    await new Promise((r) => setImmediate(r));
+    return Promise.race([p, Promise.resolve('pending' as const)]);
+  };
+
+  it("its session's terminal closed: no decision, the card goes, the next session's request is the card after the gap", async () => {
+    fakeTime();
+    let terminal = 't1';
+    const alive = new Set(['t1']);
+    const o = make({ terminal: () => terminal, alive: (t) => alive.has(t) });
+    const dead = o.perms.ask('alpha', call('make a'));
+    const old = o.perms.cardFor(ID)!.toolId;
+    // The session is stopped (its hook, started detached, lives on) and the next one asks.
+    alive.delete('t1');
+    terminal = 't2';
+    alive.add('t2');
+    const next = o.perms.ask('alpha', call('make b'));
+    expect(o.perms.cardFor(ID)).toMatchObject({ toolId: old, more: 1 });
+    o.perms.syncPty(); // the host's exit event, or the next refresh
+    expect(await pending(dead)).toBeNull(); // the daemon answers: no decision (the orphan hook exits)
+    expect(o.perms.cardFor(ID)).toBeUndefined(); // T-242's gap
+    expect(await o.answer(old)).toMatchObject({ result: 'gone' });
+    await gapOver();
+    expect(o.perms.cardFor(ID)).toMatchObject({ detail: 'make b' });
+    expect(o.perms.cardFor(ID)?.more).toBeUndefined();
+    expect(await pending(next)).toBe('pending');
+  });
+
+  it('alone, it leaves no card (nothing holds the idle stop), and the terminal card comes only from a dialog', async () => {
+    fakeTime();
+    const alive = new Set(['t1']);
+    const o = make({ alive: (t) => alive.has(t) });
+    const dead = o.perms.ask('alpha', call('make a'));
+    alive.delete('t1');
+    o.perms.syncPty();
+    expect(await pending(dead)).toBeNull();
+    expect(o.perms.cardFor(ID)).toBeUndefined();
+    expect(o.broadcasts.filter((m) => m.type === 'agentToolPermissionClear')).toHaveLength(1);
+  });
+
+  it('a card whose session still runs is untouched, however often the office looks', async () => {
+    fakeTime();
+    const o = make({ alive: (t) => t === 't1' });
+    const live = o.perms.ask('alpha', call('make a'));
+    const id = o.perms.cardFor(ID)!.toolId;
+    for (let i = 0; i < 3; i++) o.perms.syncPty();
+    expect(o.perms.cardFor(ID)?.toolId).toBe(id);
+    expect(await pending(live)).toBe('pending');
+    expect(await o.answer(id)).toMatchObject({ result: 'answered' });
+    expect(await live).toBe('allow');
   });
 });
 
@@ -215,6 +293,22 @@ describe('T-242: since when a request waits', () => {
     expect(await o.answer(o.perms.cardFor(ID)!.toolId)).toMatchObject({ result: 'answered' });
     await gapOver();
     expect(o.perms.cardFor(ID)).toMatchObject({ detail: 'make b', since: 1_060_000 });
+  });
+});
+
+describe('T-272: a card asked again after our restart keeps its start', () => {
+  it("since is the hook's first ask, never in the future, never older than the wait", () => {
+    fakeTime();
+    vi.setSystemTime(10 * PTY_PERMISSION_WAIT_MS);
+    const now = Date.now();
+    const at = (askedAt: number) => {
+      const o = make();
+      void o.perms.ask('alpha', { ...call('make'), askedAt });
+      return o.perms.cardFor(ID)?.since;
+    };
+    expect(at(now - 3 * 24 * 60 * 60_000)).toBe(now - 3 * 24 * 60 * 60_000);
+    expect(at(now + 60_000)).toBe(now);
+    expect(at(now - 2 * PTY_PERMISSION_WAIT_MS)).toBe(now - PTY_PERMISSION_WAIT_MS);
   });
 });
 

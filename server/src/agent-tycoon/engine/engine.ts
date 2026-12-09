@@ -265,6 +265,8 @@ export interface EngineOptions {
   /** K1 (G6): the background sub-agents agent `name`'s live session still runs (the office's
    *  AgentStateStore); a renew waits until there are none, and while it is not known (null). */
   subagents?: (name: string) => number | null;
+  /** T-272: agent `name` has a permission card up (the office's); the idle stop leaves it alone. */
+  asking?: (name: string) => boolean;
   /** The counted sub-agents' names (sidecar descriptions), for a renew's not_idle reason. */
   subagentNames?: (name: string) => string[];
   briefing?: (project: string) => {
@@ -429,6 +431,7 @@ export class Engine {
       notReady: (p) => this.notReady(p),
       // K1 (B4): one a renew could not start stays down until a person starts it (no retry).
       renewing: (name) => this.renewals.has(name) || this.renewals.failedStart(name),
+      asking: (name) => this.opts.asking?.(name) ?? false,
       reviveBudget: (name, backoff) => this.reviveBudget(name, backoff),
       reviveOne: (p, cause, firstPrompt) => this.reviveOne(p, cause, firstPrompt),
       patch: (name, fields) => this.patch(name, fields),

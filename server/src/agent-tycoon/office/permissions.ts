@@ -47,6 +47,8 @@ interface PermissionEntry {
   options?: PermissionOption[];
   /** FIX-PERM-RESTART: a PTY terminal's own dialog, answered only there (syncPty keeps it). */
   terminal?: true;
+  /** T-272: the PTY terminal (the session) whose hook asked: the card ends with it (syncPty). */
+  pty?: string;
 }
 
 /** What the permission cards need from the office: closures, so late-bound members and the replaced
@@ -68,6 +70,8 @@ export interface PermissionDeps {
   acp?(name: string): boolean | undefined;
   /** FIX-PERM-RESTART: the PTY agent's terminal holds a permission dialog now (OSC 7501 blocked:kind=permission). */
   ptyAsks(id: number): boolean;
+  /** T-272: PTY terminal `terminal` still runs (its session has not ended). */
+  ptyAlive(terminal: string): boolean;
 }
 
 /**
@@ -215,8 +219,13 @@ export class OfficePermissions {
   async ask(
     name: string,
     /** `gone`: the hook hung up (Claude ended it): its card goes, unanswered. */
-    ask: { tool: string; input: Record<string, unknown>; waitMs?: number; gone?: AbortSignal },
+    /** `askedAt`: when the hook first asked (T-272: the card's `since`, the same after our restart). */
+    ask: { tool: string; input: Record<string, unknown>; waitMs?: number; askedAt?: number; gone?: AbortSignal },
   ): Promise<'allow' | 'deny' | null> {
+    // T-272: chat off (--allow-chat not given: a bare install.mjs, while agty and the desktop app
+    // install with chat on), nobody may answer a card
+    // (answer() refuses chat_off): no card and no wait, Claude's own dialog in the terminal at once.
+    if (!this.deps.chat) return null;
     // The hook's time runs from its ask, our wait for the agent included.
     const until = Date.now() + Math.min(PTY_PERMISSION_WAIT_MS, Math.max(0, ask.waitMs ?? PTY_PERMISSION_WAIT_MS));
     const agent = () => {
@@ -228,7 +237,10 @@ export class OfficePermissions {
       await new Promise((r) => setTimeout(r, PTY_PERMISSION_READY_POLL_MS));
     const id = agent();
     if (id === null || ask.gone?.aborted) return null;
-    const d = await this.card(id, name, ask, 'hook', until, ask.gone);
+    // Never in the future, never older than the wait (a hook's clock is this machine's, but bounded).
+    const now = Date.now();
+    const since = ask.askedAt === undefined ? now : Math.min(now, Math.max(now - PTY_PERMISSION_WAIT_MS, ask.askedAt));
+    const d = await this.card(id, name, { ...ask, pty: this.deps.entryOf(id)?.bg?.id, since }, 'hook', until, ask.gone);
     return d ? (d.allow ? 'allow' : 'deny') : null;
   }
 
@@ -259,7 +271,7 @@ export class OfficePermissions {
   private card(
     id: number,
     name: string,
-    ask: { tool: string; input: Record<string, unknown>; options?: PermissionOption[] },
+    ask: { tool: string; input: Record<string, unknown>; options?: PermissionOption[]; pty?: string; since?: number },
     via: 'hook' | 'acp',
     until: number | null,
     signal?: AbortSignal,
@@ -307,10 +319,11 @@ export class OfficePermissions {
       timer?.unref?.();
       const entry: PermissionEntry = {
         wait,
-        since: Date.now(),
+        since: ask.since ?? Date.now(),
         transcript: { toolId: `${via}:${this.boot}:${wait}`, tool: call.tool, ...(detail && { detail: maskText(detail) }), match: [] },
         screen: 'done',
         hook: done,
+        ...(ask.pty && { pty: ask.pty }),
         ...(ask.options && { options: ask.options.map((o) => ({ optionId: o.optionId, name: maskText(o.name), kind: o.kind })) }),
       };
       if (queued) this.behind.set(id, [...(this.behind.get(id) ?? []), entry]);
@@ -328,6 +341,15 @@ export class OfficePermissions {
    * from the card is closing: no terminal card for it.
    */
   syncPty(): void {
+    // T-272: a hook card ends with the session that asked, unanswered (the hook gets no decision and
+    // exits). Claude Code starts hooks detached: a session stopped, renewed or killed under a waiting
+    // hook can leave its `agty permission-hook` running for days, its card up and the next session's
+    // requests behind it. Every way a session ends closes its terminal (the host's exit -> here).
+    for (const p of [...this.permissions.values(), ...[...this.behind.values()].flat()])
+      if (p.pty && p.hook && !this.deps.ptyAlive(p.pty)) {
+        console.log(`[agty engine] a permission card ends with its session (terminal ${p.pty} closed)`);
+        p.hook(null);
+      }
     let changed = false;
     for (const a of this.deps.agents()) {
       const id = a.key.startsWith('engine:') ? this.deps.idOf(a.key) : null;
