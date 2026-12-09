@@ -4,6 +4,7 @@ import {
   DREAM_CAP_H,
   DREAM_CAP_RING,
   DREAM_CELL_PX,
+  DREAM_EDGE_PX,
   DREAM_FEET_ROOM_PX,
   DREAM_LOOK_UP_PX,
   DREAM_SEC,
@@ -11,11 +12,13 @@ import {
   DREAM_SOLID_RING,
   DREAM_STEP_FPS,
   DREAM_TITLE_CROWN_PX,
+  DREAM_TRAIL,
+  DREAM_TRAIL_GAP_PX,
   DREAM_ZOOM_PER_DPR,
   LOUNGE_FIGURE_PX,
 } from '../../constants.js';
 import { titleReach } from '../director/actions.js';
-import { captionRoom, dreamCells, dreamFeetY, dreamPose, grownCells, titleTop } from './cloud.js';
+import { captionRoom, dreamCells, dreamFeetY, dreamPose, grownCells, titleTop, trailAnchor, trailSquares } from './cloud.js';
 
 /** The mockup's widest caption (the phone's rebirth with its 5th fresh start, dream2-notes.md). */
 const MOCKUP_WIDEST_CAPTION_PX = 215;
@@ -174,6 +177,45 @@ describe('the dream cloud (T-255)', () => {
         expect(f.feet + DREAM_FEET_ROOM_PX).toBeLessThanOrEqual(f.capTop);
         expect(f.feet - (f.size.picY + DREAM_LOOK_UP_PX)).toBeLessThanOrEqual(2 * DREAM_CELL_PX);
       }
+    });
+  });
+
+  describe('the trail without a card (T-257)', () => {
+    const view = { w: 1280, limit: 700 };
+    it('desktop: the card-seen picture minus the card, the end where a card would be', () => {
+      const size = DREAM_SIZE.desktop;
+      const card = { x: 1100, y: 300, w: 80, h: 50 };
+      const [bx, by] = [card.x - DREAM_TRAIL_GAP_PX - size.w, card.y + card.h / 2 - size.h];
+      const a = trailAnchor(bx, by, size, false, view)!;
+      expect(a).toMatchObject({ x: card.x, y: by + size.h, w: 0, h: 0 });
+      const [withCard, without] = [trailSquares(bx, by, size, card), trailSquares(bx, by, size, a)];
+      expect(without.from[0]).toBe(withCard.from[0]);
+      expect(without.from[1]).toBe(card.y + card.h / 2);
+      expect(without.at.map((q) => q[2])).toEqual(withCard.at.map((q) => q[2]));
+    });
+
+    it('desktop: every square stays inside the viewport, the anchor moves in at the edge', () => {
+      const size = DREAM_SIZE.desktop;
+      const bx = view.w - size.w - DREAM_EDGE_PX;
+      const a = trailAnchor(bx, 200, size, false, view)!;
+      const t = trailSquares(bx, 200, size, a);
+      for (const [x, , q] of t.at) expect(x + q / 2).toBeLessThanOrEqual(view.w - DREAM_EDGE_PX);
+    });
+
+    it('phone: down from the cloud leaning right, clear of the bottom limit; none without room', () => {
+      const size = DREAM_SIZE.phone;
+      const v = { w: 390, limit: 700 };
+      const bx = (v.w - size.w) / 2;
+      const a = trailAnchor(bx, 180, size, true, v)!;
+      expect(a.y).toBeGreaterThan(180 + size.h);
+      expect(a.y).toBeLessThanOrEqual(v.limit - DREAM_TRAIL.room);
+      expect(a.x - DREAM_TRAIL.toCard).toBeGreaterThan(bx + size.w - DREAM_TRAIL.fromRight);
+      expect(a.x - DREAM_TRAIL.toCard).toBeLessThanOrEqual(v.w - DREAM_EDGE_PX - DREAM_TRAIL.room);
+      for (const [x, y, q] of trailSquares(bx, 180, size, a).at) {
+        expect(x + q / 2).toBeLessThan(v.w - DREAM_EDGE_PX);
+        expect(y + q / 2).toBeLessThan(v.limit);
+      }
+      expect(trailAnchor(bx, 180, size, true, { w: 390, limit: 180 + size.h })).toBeNull();
     });
   });
 });

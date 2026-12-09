@@ -72,21 +72,27 @@ export const sipAnchorOf = (palette: number): readonly [number, number] =>
 
 export class RestWatch {
   private readonly seen = new Map<number, number>();
+  private readonly convs = new Map<number, string | null | undefined>();
   private readonly started = new Map<number, number>();
   private quietUntil = -Infinity;
 
   /** A (re)connect handshake: what comes next is the daemon's replay, not news. */
   connected(nowMs: number): void {
     this.seen.clear();
+    this.convs.clear();
     this.quietUntil = nowMs + REST_SETTLE_MS;
   }
 
   /** A character's count (휴식, or 환생 for C1) as the screen sees it now. True: it went up live
-   *  (the caller hands the moment to the director, agent-tycoon/director). */
-  observe(id: number, count: number, nowMs: number): boolean {
+   *  (the caller hands the moment to the director, agent-tycoon/director). T-258 `conv`: the
+   *  conversation the count belongs to; a count first seen for one (a woken row, a renew, a swap)
+   *  is a baseline, as a page load's is, and null (an off row) has no conversation running to rise. */
+  observe(id: number, count: number, nowMs: number, conv?: string | null): boolean {
     const before = this.seen.get(id);
+    const same = conv !== null && this.convs.get(id) === conv;
     this.seen.set(id, count);
-    return before !== undefined && count > before && nowMs >= this.quietUntil;
+    this.convs.set(id, conv);
+    return same && before !== undefined && count > before && nowMs >= this.quietUntil;
   }
 
   /** The drink at the mouth starts now (C1: the coffee break with no machine on the floor). */

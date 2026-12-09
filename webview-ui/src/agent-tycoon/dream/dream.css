@@ -1,5 +1,6 @@
-/* T-255 the dream bubble: office world, pixel art in both screen styles (.ui-world on the root). Never a
-   press: nothing in it takes the pointer, nothing is focusable. */
+/* T-255 the dream bubble: office world, pixel art in both screen styles (.ui-world on the root). Only the
+   cloud's body and the caption (.dream-hit, T-257) take a press, which pops the bubble; the rest of the box,
+   the trail and the pop's shards let it through, nothing is focusable, and while it leaves (exit) none does. */
 .dream {
   position: fixed;
   pointer-events: none;
@@ -9,6 +10,23 @@
 }
 .dream * {
   pointer-events: none;
+}
+.dream .dream-hit {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.dream[data-phase='exit'] .dream-hit {
+  pointer-events: none;
+}
+/* the cloud's body: an ellipse inset in the box (hit-testing honours the radius).
+   ponytail: it approximates the cell silhouette; its lobes and the corners round them stay outside it */
+.dream-hit-cloud {
+  position: absolute;
+  left: 8%;
+  top: 12%;
+  width: 84%;
+  height: 76%;
+  border-radius: 50%;
 }
 .dream canvas {
   position: absolute;

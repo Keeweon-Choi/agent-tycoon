@@ -12,6 +12,7 @@ import {
   DREAM_CAP_RING,
   DREAM_CELL_PX,
   DREAM_COLORS,
+  DREAM_EDGE_PX,
   DREAM_FEET_ROOM_PX,
   DREAM_GLINT,
   DREAM_LOOK_UP_PX,
@@ -23,6 +24,7 @@ import {
   DREAM_STEP_FPS,
   DREAM_TITLE_CROWN_PX,
   DREAM_TRAIL,
+  DREAM_TRAIL_GAP_PX,
 } from '../../constants.js';
 import type { DreamPhase } from './queue.js';
 
@@ -431,4 +433,30 @@ export function trailSquares(
       Math.ceil((T.r[i] * T.side) / DREAM_CELL_PX) * DREAM_CELL_PX,
     ]),
   };
+}
+
+/**
+ * Where the trail goes when the character's party card is not seen (a zero-size box standing where a
+ * card would be, for `trailSquares`), or null for no trail. `view.w` is the viewport's width and
+ * `view.limit` the lowest y the trail may reach (above the bottom bar and the composer typed in).
+ * Desktop: the point `DREAM_TRAIL_GAP_PX` right of the bubble's lower corner, as with a card, kept
+ * `DREAM_TRAIL.room` inside the viewport. Phone: down from the cloud's lower right, leaning right.
+ * ponytail: with the party list on screen and the card merely scrolled out, the anchor is still
+ * this default point, not the list's edge.
+ */
+export function trailAnchor(
+  bx: number,
+  by: number,
+  size: { w: number; h: number },
+  phone: boolean,
+  view: { w: number; limit: number },
+): { x: number; y: number; w: 0; h: 0 } | null {
+  const T = DREAM_TRAIL;
+  const maxX = view.w - DREAM_EDGE_PX - T.room;
+  const bottom = by + size.h;
+  if (!phone) return { x: Math.min(bx + size.w + DREAM_TRAIL_GAP_PX - T.toCard, maxX) + T.toCard, y: bottom, w: 0, h: 0 };
+  const fy = Math.min(bottom + T.phone.drop, view.limit - T.room);
+  if (fy - (bottom - T.fromBottom) < T.phone.minRun) return null;
+  const fx = Math.min(bx + size.w - T.fromRight + T.phone.lean, maxX);
+  return { x: fx + T.toCard, y: fy, w: 0, h: 0 };
 }

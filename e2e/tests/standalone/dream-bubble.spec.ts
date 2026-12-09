@@ -1,10 +1,13 @@
 /**
  * T-255: the dream bubble. While the owner reads the messenger (a desktop window, the phone's page), a
  * real level-up (seeded experience, one turn of alpha's) plays small in front of it: a bubble with
- * alpha's name and "Lv 2" that takes no press, leaves the composer its focus and its place, and is gone
- * within 10 s, through its pop; on a desktop it has a trail to alpha's party card and a ring round
- * the card, on the phone none; after it a click on alpha in the office (top-down or iso) still picks
- * alpha. With no window open the same level-up shows no bubble. Rebirths and rests are the dev
+ * alpha's name and "Lv 2" that leaves the composer its focus and its place; on a desktop it has a
+ * trail to alpha's party card and a ring round the card, with no card seen (T-257) the same trail to
+ * where a card would be, on the phone a trail down from the cloud above the composer. A press on the
+ * cloud pops it at once (the press is consumed and moves no focus), a press on the corner of its box
+ * reaches the page below; the others are gone within 10 s, through their pop; after it a click on
+ * alpha in the office (top-down or iso) still picks alpha. With no window open the same level-up
+ * shows no bubble. Rebirths and rests are the dev
  * trigger's (?fx=1, runners only).
  */
 import fs from 'node:fs';
@@ -20,6 +23,7 @@ import type { LaunchStandaloneOptions } from '../../helpers/standalone';
 import { buildAssistantTextRecord, buildTurnDurationRecord } from '../../helpers/team';
 
 const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t255');
+const ARTIFACTS_257 = path.join(__dirname, '../../../agent-tycoon/artifacts/t257');
 const PROMPT = '알려 줘';
 const REPLY = '알겠어요.';
 /** Lv 2 starts at 100 XP (server levels.ts); one answered prompt of this scenario adds 20 (measured
@@ -157,7 +161,7 @@ async function oneTurnShort(page: Page, home: string): Promise<void> {
   expect(xpOf(home)).toBeLessThan(XP_SEED + 15);
 }
 
-/** The bubble is alpha's Lv 2, takes no press, and keeps clear of the focused composer. */
+/** The bubble is alpha's Lv 2 and keeps clear of the focused composer. */
 async function expectBubbleOverComposer(page: Page, box: Locator): Promise<void> {
   const b = bubble(page);
   await expect(b).toBeVisible({ timeout: 20_000 });
@@ -166,13 +170,6 @@ async function expectBubbleOverComposer(page: Page, box: Locator): Promise<void>
   await expect(b).toContainText('Lv 2');
   await expect(b).toHaveCSS('pointer-events', 'none');
   await expect(b).toHaveClass(/ui-world/);
-  // a press where it is reaches what is under it
-  const under = await b.evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return !!hit && !el.contains(hit);
-  });
-  expect(under).toBe(true);
   expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
   const [r, c] = [await b.boundingBox(), await box.boundingBox()];
   expect(r && c).toBeTruthy();
@@ -180,14 +177,76 @@ async function expectBubbleOverComposer(page: Page, box: Locator): Promise<void>
   expect(overlaps).toBe(false);
 }
 
+type ClickWindow = { dreamClicks: Array<{ inBubble: boolean; tag: string }> };
+/** Records where every click lands (capture phase): inside the bubble, or on what element of the page. */
+const recordClicks = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as ClickWindow;
+    w.dreamClicks = [];
+    document.addEventListener(
+      'click',
+      (e) => {
+        const el = e.target as Element;
+        w.dreamClicks.push({ inBubble: !!el.closest('.dream'), tag: el.tagName });
+      },
+      true,
+    );
+  });
+const clicksOf = (page: Page) => page.evaluate(() => (window as unknown as ClickWindow).dreamClicks);
+
+/** The middle of the cloud's body (the hit ellipse), and a corner of the bubble's box (CSS px). */
+async function cloudAndCorner(page: Page): Promise<{ cloud: { x: number; y: number }; corner: { x: number; y: number } }> {
+  const b = (await bubble(page).boundingBox())!;
+  return { cloud: { x: b.x + b.width / 2, y: b.y + b.height * 0.35 }, corner: { x: b.x + 4, y: b.y + 4 } };
+}
+
+/** The squares of the trail canvas: how many opaque pixels, and the page px their lowest and rightmost reach. */
+const trailPixels = (page: Page) =>
+  page.evaluate(() => {
+    const c = document.querySelector<HTMLCanvasElement>('[data-testid="dream-trail"]')!;
+    const px = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+    const r = c.getBoundingClientRect();
+    const k = r.width / c.width;
+    let n = 0;
+    let right = 0;
+    let bottom = 0;
+    for (let i = 0; i < px.length / 4; i++)
+      if (px[i * 4 + 3] > 0) {
+        n++;
+        right = Math.max(right, r.left + ((i % c.width) + 1) * k);
+        bottom = Math.max(bottom, r.top + (Math.floor(i / c.width) + 1) * k);
+      }
+    return { n, right, bottom };
+  });
+
 const DESKTOP = { width: 1280, height: 800 };
 // the clips the owner is sent: unscaled (one size for the file, room for both pages)
 test.use({ video: { mode: 'on', size: { width: DESKTOP.width, height: PHONE.viewport.height } } });
 
+/** The card is out of sight (scrolled out of the list, under a window, none): the trail still goes to where one would be. */
+async function noCardTrail({ page, standalone }: { page: Page; standalone: { tmpHome: string } }): Promise<void> {
+  await oneTurnShort(page, standalone.tmpHome);
+  await page.locator('[data-portrait]').first().evaluate((el) => ((el as HTMLElement).style.visibility = 'hidden'));
+  await sendMessage(page, 'alpha', PROMPT);
+  await expect(bubble(page)).toBeVisible({ timeout: 20_000 });
+  await expect(bubble(page)).toHaveAttribute('data-phase', 'play', { timeout: 5_000 });
+  await expect(trail(page)).toBeVisible();
+  await expect(trail(page)).toHaveCSS('pointer-events', 'none');
+  await page.waitForTimeout(1_200);
+  const drawn = await trailPixels(page);
+  expect(drawn.n).toBeGreaterThan(0);
+  const b = (await bubble(page).boundingBox())!;
+  expect(drawn.right).toBeGreaterThan(b.x + b.width); // it reaches out of the cloud's lower right
+  expect(drawn.right).toBeLessThanOrEqual(DESKTOP.width);
+  const dpr = await page.evaluate(() => window.devicePixelRatio);
+  await page.screenshot({ path: path.join(ARTIFACTS_257, `desktop-no-card-trail${dpr === 1 ? '' : '-125'}.png`) });
+  await expect(bubble(page)).toHaveCount(0, { timeout: 10_000 });
+}
+
 test.describe('desktop', () => {
   test.use({ viewport: DESKTOP, standaloneOptions: OPTIONS });
 
-  test('a level-up while the messenger is open plays in a dream bubble that takes no press @area:office', async ({
+  test('a level-up while the messenger is open plays in a dream bubble: its corner takes no press, a press on the cloud pops it @area:office', async ({
     page,
     standalone,
   }) => {
@@ -195,13 +254,14 @@ test.describe('desktop', () => {
     await oneTurnShort(page, standalone.tmpHome);
     await recordPhases(page);
     await watchFirstShow(page);
+    await recordClicks(page);
     const conv = await sendMessage(page, 'alpha', PROMPT);
     const box = composer(conv);
     await expectBubbleOverComposer(page, box);
     // the caption never shows alone before the cloud: hidden until the first pose
     expect(await firstShow(page)).toEqual(['hidden', 'hidden']);
     await expect(bubble(page)).toHaveAttribute('data-phase', 'play', { timeout: 5_000 });
-    // the trail to alpha's party card and the ring round it
+    // the trail to alpha's party card and the ring round it; it takes no press
     await expect(trail(page)).toBeVisible();
     await expect(trail(page)).toHaveCSS('pointer-events', 'none');
     await page.waitForTimeout(1_200);
@@ -213,12 +273,33 @@ test.describe('desktop', () => {
     await page.evaluate(() => (document.documentElement.dataset.uiTheme = 'pixel'));
     await page.screenshot({ path: path.join(ARTIFACTS, 'desktop-levelup-pixel.png') });
     await page.evaluate(() => (document.documentElement.dataset.uiTheme = 'modern'));
-    // it leaves with its pop: stills of the real one
-    await popSheet(page, path.join(ARTIFACTS, 'pop-real.png'));
-    await expect(bubble(page)).toHaveCount(0, { timeout: 10_000 });
+
+    // a press on the box's corner, outside the cloud's shape, reaches the page below and pops nothing
+    const { cloud, corner } = await cloudAndCorner(page);
+    const before = (await clicksOf(page)).length; // (the clicks that sent the message)
+    await page.mouse.click(corner.x, corner.y);
+    expect((await clicksOf(page)).slice(before).map((c) => c.inBubble)).toEqual([false]);
+    await expect(bubble(page)).toHaveAttribute('data-phase', 'play');
+    await box.focus(); // (that click was on the page: the composer is his to go on typing in)
+
+    // a press on the cloud pops it at once: consumed, focus kept, well before the moment's own end
+    await page.mouse.move(cloud.x, cloud.y);
+    await expect(bubble(page).locator('.dream-hit-cloud')).toHaveCSS('cursor', 'pointer');
+    await page.mouse.click(cloud.x, cloud.y);
+    const clicks = (await clicksOf(page)).slice(before + 1);
+    expect(clicks.map((c) => c.inBubble)).toEqual([true]); // it did not reach what is under the bubble
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
+    await expect(bubble(page)).toHaveAttribute('data-phase', 'exit');
+    // while it leaves it takes no press
+    await expect(bubble(page).locator('.dream-hit-cloud')).toHaveCSS('pointer-events', 'none');
+    await popSheet(page, path.join(ARTIFACTS_257, 'desktop-skip-sheet.png'));
+    await expect(bubble(page)).toHaveCount(0, { timeout: 5_000 });
     await expect(trail(page)).toHaveCount(0);
-    const seen = (await phasesOf(page)).map(([p]) => p);
-    expect(seen.slice(-2)).toEqual(['exit', 'gone']);
+    const phases = await phasesOf(page);
+    const seen = phases.map(([p]) => p);
+    expect(seen.slice(-3)).toEqual(['play', 'exit', 'gone']); // play went straight to exit: no hold
+    const [exitAt, goneAt] = [phases.at(-2)![1], phases.at(-1)![1]];
+    expect(goneAt - exitAt).toBeLessThan(1_500); // the pop's own time
     expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
 
     // the office's own picking is undisturbed: a click on alpha picks alpha
@@ -252,6 +333,8 @@ test.describe('desktop', () => {
     await expect.poll(() => followOf(page)).toBe(alpha);
   });
 
+  test('with the party card not seen the bubble still has its trail, to where a card would be, and no ring @area:office', noCardTrail);
+
   test('the same level-up with no window open shows no bubble @area:office', async ({ page, standalone }) => {
     await oneTurnShort(page, standalone.tmpHome);
     await sendMessage(page, 'alpha', PROMPT);
@@ -271,6 +354,13 @@ test.describe('desktop', () => {
   });
 });
 
+// the owner's screen is at about 125 %
+test.describe('desktop at 125 %', () => {
+  test.use({ viewport: DESKTOP, deviceScaleFactor: 1.25, standaloneOptions: OPTIONS });
+
+  test('with the party card not seen the bubble still has its trail, at 125 % @area:office', noCardTrail);
+});
+
 test.describe('phone', () => {
   test.use({ ...PHONE, standaloneOptions: OPTIONS });
 
@@ -286,10 +376,25 @@ test.describe('phone', () => {
     await expectBubbleOverComposer(page, box);
     expect(await firstShow(page)).toEqual(['hidden', 'hidden']);
     await expect(bubble(page)).toHaveAttribute('data-phase', 'play', { timeout: 5_000 });
-    await expect(trail(page)).toHaveCount(0); // no party card on a phone: no trail, no ring
+    // no party card on a phone: a trail down from the cloud, above the composer, and no ring
+    await expect(trail(page)).toBeVisible();
+    await expect(trail(page)).toHaveCSS('pointer-events', 'none');
     await page.waitForTimeout(1_200);
+    const drawn = await trailPixels(page);
+    expect(drawn.n).toBeGreaterThan(0);
+    const [b, c] = [(await bubble(page).boundingBox())!, (await box.boundingBox())!];
+    expect(drawn.bottom).toBeLessThanOrEqual(c.y);
+    expect(drawn.bottom).toBeGreaterThan(b.y + b.height);
+    expect(drawn.right).toBeLessThanOrEqual(PHONE.viewport.width);
+    await page.screenshot({ path: path.join(ARTIFACTS_257, 'phone-trail.png') });
     await page.screenshot({ path: path.join(ARTIFACTS, 'phone-levelup.png') });
-    await expect(bubble(page)).toHaveCount(0, { timeout: 10_000 });
+    // a tap on the cloud pops it, and his keyboard (the composer's focus) stays
+    const { cloud } = await cloudAndCorner(page);
+    await page.touchscreen.tap(cloud.x, cloud.y);
+    await expect(bubble(page)).toHaveAttribute('data-phase', 'exit');
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
+    await expect(bubble(page)).toHaveCount(0, { timeout: 5_000 });
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
     await expect(await openConversation(page, 'alpha')).toBeVisible();
   });
 

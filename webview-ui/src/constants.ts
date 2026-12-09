@@ -2186,6 +2186,12 @@ export const DREAM_TRAIL = {
   toCard: 6,
   line: 2,
   ring: { out: 3, w: 2 },
+  /** Without a card: the trail's end keeps `room` px from the viewport's edge and from the limit
+   *  below (a square, its bob, drop and cross); on a phone it ends `lean` px right of where it
+   *  starts and `drop` px below the cloud's bottom, and is not drawn when it would run less than
+   *  `minRun` px down. */
+  room: 12,
+  phone: { lean: 44, drop: 96, minRun: 24 },
 } as const;
 /** The pop, recipe B of the fourth mockup round (dream4-build.mjs RECIPES.B, paintPop): a tear at
  *  `tearAngle` (rad) after `tearSteps` (the step before it squashed), a hole crossing the film in

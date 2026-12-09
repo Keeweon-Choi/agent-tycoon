@@ -162,6 +162,15 @@ export class DreamQueue<P = unknown> {
     this.emit();
   }
 
+  /**
+   * T-257: a press on the bubble pops it at once (enter, lead, play, hold; nothing in exit or with
+   * none showing). The moment goes on in the office; `exit` is a phase the gate lets through, so a
+   * skipped bubble never holds one, and a waiting request opens when it is gone.
+   */
+  readonly skip = (): void => {
+    if (this.cur && this.cur.phase !== 'exit') this.to('exit');
+  };
+
   private to(phase: DreamPhase): void {
     const cur = this.cur!;
     cur.phase = phase;

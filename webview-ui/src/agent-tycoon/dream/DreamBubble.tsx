@@ -4,17 +4,19 @@
  * what he reads: a pixel cloud (office world, `.ui-world`: the same in both screen styles) around a
  * live view of the office centred on that character, with a caption (face, name, what happened).
  * It moves as the chosen mockup (M3 톡, pixel): it rises from the character's party card on the
- * cell grid while its cells grow, sways one cell, has three square trail bubbles to the card and a
- * ring round it, and leaves with the pop (pop.ts, recipe B).
+ * cell grid while its cells grow, sways one cell, has three square trail bubbles to the card (or to
+ * where a card would be) and a ring round a card seen, and leaves with the pop (pop.ts, recipe B).
  *
  * Mounted once (agty, not in the editor); it sets the director's gate. With no
  * bubble showing it renders nothing and runs nothing: its animation frames run only while one
- * shows (and stop with the page hidden). Never a press, never focus, never over the composer
- * being typed in (the place is chosen once, when it opens).
+ * shows (and stop with the page hidden). Only the cloud's body and its caption take a press (T-257:
+ * it pops the bubble, never moves focus and is consumed); the trail, the pop and the box's empty
+ * corners take none and nothing is focusable. Never over the composer being typed in (the place is
+ * chosen once, when it opens).
  */
 import './dream.css';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { type SyntheticEvent, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
 import { CharacterMugShot } from '../../components/CharacterMugShot.js';
@@ -62,6 +64,7 @@ import {
   dreamPose,
   type DreamSize,
   grownCells,
+  trailAnchor,
   trailSquares,
 } from './cloud.js';
 import { dreamBubbleOn } from './dreamOption.js';
@@ -69,13 +72,18 @@ import { paintPop, popCanvasSize, popCaption, popCells, type PopPlan, popPlan } 
 import { type DreamKind, DreamQueue, type DreamShow } from './queue.js';
 import { drawDreamScene } from './scene.js';
 
+type Box = { x: number; y: number; w: number; h: number };
+
 interface Place {
   x: number;
   y: number;
   size: DreamSize;
   phone: boolean;
-  /** Its party card when it shows (CSS px): the trail and the ring go to it. */
-  card: { x: number; y: number; w: number; h: number } | null;
+  /** Where the trail goes (CSS px): its party card when it shows, else a zero-size box where a card
+   *  would be (trailAnchor), or null for no trail (a phone with no room below). */
+  anchor: Box | null;
+  /** The ring round the card: only when the card shows. */
+  ring: boolean;
 }
 
 let office: OfficeState | null = null;
@@ -95,7 +103,7 @@ function place(id: number): Place | null {
   const vh = window.innerHeight;
   let x: number;
   let y: number;
-  let card: Place['card'] = null;
+  let card: Box | null = null;
   if (phone) {
     x = (vw - size.w) / 2;
     y = (vh - size.h) / 2 - DREAM_PHONE_LIFT_PX;
@@ -121,12 +129,16 @@ function place(id: number): Place | null {
   // the composer he types in stays clear: above it, or no bubble
   // ponytail: chosen once when it opens; a composer that grows meanwhile can be covered
   const typing = document.activeElement;
+  let limit = bottom;
   if (isEditable(typing)) {
     const c = typing.getBoundingClientRect();
     if (meets(c, x, y, size.w, size.h)) y = c.top - DREAM_EDGE_PX - size.h;
     if (y < top) return null;
+    limit = Math.min(limit, c.top - DREAM_EDGE_PX);
   }
-  return { x: Math.round(x), y: Math.round(y), size, phone, card };
+  [x, y] = [Math.round(x), Math.round(y)];
+  const anchor = card ?? trailAnchor(x, y, size, phone, { w: vw, limit });
+  return { x, y, size, phone, anchor, ring: !!card };
 }
 
 const queue = new DreamQueue<Place>({
@@ -144,6 +156,22 @@ const what = (kind: DreamKind, count: number | undefined): { title: string; sub:
   if (kind === 'levelUp') return { title: t('fx.levelUp.title'), sub: t('fx.levelUp.sub', n) };
   if (kind === 'rebirth') return { title: t('fx.rebirth.title'), sub: t('fx.rebirth.sub', n) };
   return { title: t('fx.coffee.plus'), sub: '' };
+};
+
+/**
+ * A press on the cloud or the caption pops the bubble (T-257). It is consumed and must not move
+ * focus (a composer being typed in keeps its caret, a phone its keyboard): the mouse's and the
+ * pointer's down are cancelled, the pop comes with the click that ends the press, so the press never
+ * leaks to the page below even when the bubble starts to leave.
+ */
+const press = {
+  onPointerDown: (e: SyntheticEvent) => e.preventDefault(),
+  onMouseDown: (e: SyntheticEvent) => e.preventDefault(),
+  onClick: (e: SyntheticEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    queue.skip();
+  },
 };
 
 /** The bubble showing now, if any; mounts the director's gate while it is mounted. */
@@ -171,7 +199,7 @@ function Bubble({ show, phase }: { show: DreamShow<Place>; phase: DreamShow['pha
   const capRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLCanvasElement>(null);
   const trailRef = useRef<HTMLCanvasElement>(null);
-  const { size, x, y, phone, card } = show.place;
+  const { size, x, y, phone, anchor, ring: ringOn } = show.place;
   const ch = office?.characters.get(show.id);
   const name =
     show.id === OWNER_CHARACTER_ID
@@ -182,9 +210,9 @@ function Bubble({ show, phase }: { show: DreamShow<Place>; phase: DreamShow['pha
   const { title, sub } = what(show.kind, show.req.count);
   // the trail's squares and the ring round the card, on a canvas of their own over both
   const { trail, tbox } = useMemo(() => {
-    const tr = card && trailSquares(x, y, size, card);
-    return { trail: tr, tbox: tr && card && trailBox(tr, card) };
-  }, [x, y, size, card]);
+    const tr = anchor && trailSquares(x, y, size, anchor);
+    return { trail: tr, tbox: tr && anchor && trailBox(tr, anchor) };
+  }, [x, y, size, anchor]);
   const pop = popCanvasSize(size);
 
   // the caption centred on a whole CSS px
@@ -225,7 +253,7 @@ function Bubble({ show, phase }: { show: DreamShow<Place>; phase: DreamShow['pha
     const ch0 = os.characters.get(show.id);
     const reach = titleReach(ch0 ? figureHeight(ch0) : LOUNGE_FIGURE_PX, zoom, dpr);
     const lookY = Math.round(dreamFeetY(size, zoom / dpr, reach) * dpr - DREAM_LOOK_UP_PX * zoom);
-    // from its middle to the card's point (or straight below, without a card)
+    // from its middle to the card's point (or straight below, without a trail)
     const toCard: [number, number] = trail
       ? [trail.from[0] - x - size.w / 2, trail.from[1] - y - size.h / 2]
       : [0, DREAM_MOTION.rise];
@@ -274,9 +302,9 @@ function Bubble({ show, phase }: { show: DreamShow<Place>; phase: DreamShow['pha
         cap.style.visibility = capOn ? '' : 'hidden';
       }
       const nextTrail = JSON.stringify([p.trail, p.ring]);
-      if (tctx && trail && tbox && card && nextTrail !== trailKey) {
+      if (tctx && trail && tbox && anchor && nextTrail !== trailKey) {
         trailKey = nextTrail;
-        drawTrail(tctx, dpr, tbox, trail, card, x, y, p.trail, p.ring);
+        drawTrail(tctx, dpr, tbox, trail, anchor, x, y, p.trail, p.ring && ringOn);
       }
       const ch = os.characters.get(show.id);
       const due = pacer(ts);
@@ -294,7 +322,7 @@ function Bubble({ show, phase }: { show: DreamShow<Place>; phase: DreamShow['pha
       if (raf) cancelAnimationFrame(raf);
       isoViewDone();
     };
-  }, [show, size, phone, x, y, card, trail, tbox]);
+  }, [show, size, phone, x, y, anchor, ringOn, trail, tbox]);
 
   // the pop's effect canvas, only while it pops (sized here: the loop draws into it)
   useLayoutEffect(() => {
@@ -319,9 +347,11 @@ function Bubble({ show, phase }: { show: DreamShow<Place>; phase: DreamShow['pha
       >
         <canvas ref={cloudRef} style={{ width: size.w + DREAM_CELL_PX, height: size.h + DREAM_CELL_PX }} />
         <canvas ref={sceneRef} style={{ width: size.w, height: size.h }} />
+        <div className="dream-hit dream-hit-cloud" {...press} />
         <div
           ref={capRef}
-          className="dream-cap"
+          className="dream-cap dream-hit"
+          {...press}
           style={{ maxWidth: captionRoom(size), bottom: size.h - size.capB }}
         >
           <span className="dream-face">
@@ -358,7 +388,6 @@ function Bubble({ show, phase }: { show: DreamShow<Place>; phase: DreamShow['pha
   );
 }
 
-type Box = { x: number; y: number; w: number; h: number };
 type Trail = ReturnType<typeof trailSquares>;
 
 /** Room round the trail's squares (their side, drop, bob and cross) and the card's ring (CSS px). */

@@ -14,7 +14,7 @@ import {
   REST_SETTLE_MS,
 } from '../../constants.js';
 import type { Character } from '../../office/types.js';
-import { agtyHandleMessage, setTempCharacterLookup } from '../officeStore.js';
+import { agtyHandleMessage, agtyResetForTests, setTempCharacterLookup } from '../officeStore.js';
 import { compactHolds } from '../rest.js';
 import { makeAction } from './actions.js';
 import {
@@ -320,6 +320,61 @@ describe('the triggers (the rest count, the Lv and the rebirth count the stats v
     agtyHandleMessage(snap(orch(3, 0)));
     run();
     expect(log).toEqual(['make coffee', 'step coffee']);
+  });
+
+  /** T-258: as an e2e of the owner's path saw it (rest-on-wake.spec.ts): the off row says 0, the wake
+   *  binds the character to the resumed transcript (its seeded count first), then the row runs. */
+  it('T-258: waking a conversation with old compactions is no rest moment; a compaction after it is one, on both paths', () => {
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const log: string[] = [];
+    director.use(fake(log, 1));
+    agtyResetForTests();
+    const w = world(5);
+    const run = () => {
+      for (let i = 0; i < 5; i++) director.step(w, 0.016);
+    };
+    const row = (state: 'off' | 'running', compactions: number, more: Partial<OfficeOrchestrator> = {}) =>
+      snap({ ...orch(compactions, 0), state, alive: state === 'running', sessionId: 'conv-a', ...more });
+    const counted = (count: number) => agtyHandleMessage({ type: 'agentCompactions', id: 5, count, recent: [] });
+    agtyHandleMessage({ type: 'officeAccess', readOnly: false });
+    counted(0);
+    agtyHandleMessage(row('off', 0));
+    now = REST_SETTLE_MS + 1;
+    agtyHandleMessage(row('off', 0));
+    counted(2); // the wake: the character's watcher counts the resumed transcript...
+    agtyHandleMessage(row('running', 2)); // ...and the engine's row runs with the same count
+    agtyHandleMessage(row('running', 2));
+    run();
+    expect(log).toEqual([]);
+    // a compaction seen only by its boundary: one break
+    counted(3);
+    agtyHandleMessage(row('running', 3));
+    run();
+    expect(log).toEqual(['make coffee', 'step coffee']);
+    // one that starts with the spinner: one break, none for its boundary
+    log.length = 0;
+    now += COMPACT_COFFEE_DEDUPE_MS + 1;
+    agtyHandleMessage(row('running', 3, { compacting: true }));
+    counted(4);
+    agtyHandleMessage(row('running', 4));
+    run();
+    expect(log).toEqual(['make coffee', 'step coffee']);
+  });
+
+  it('T-258: the row turning to another conversation (a renew, a swap) is a baseline, not a rest moment', () => {
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const log: string[] = [];
+    director.use(fake(log, 1));
+    agtyResetForTests();
+    const w = world(5);
+    agtyHandleMessage({ type: 'officeAccess', readOnly: false });
+    agtyHandleMessage(snap({ ...orch(1, 0), sessionId: 'conv-a' }));
+    now = REST_SETTLE_MS + 1;
+    agtyHandleMessage(snap({ ...orch(3, 0), sessionId: 'conv-b' })); // a conversation with 3 of its own
+    for (let i = 0; i < 5; i++) director.step(w, 0.016);
+    expect(log).toEqual([]);
   });
 
   it('a level-up plays on a live Lv increase, with the new Lv; never on load, replay or a drop', () => {

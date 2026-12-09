@@ -185,4 +185,53 @@ describe('the dream queue (T-255)', () => {
     s.run(0.2, false);
     expect(s.made).toEqual(['rebirthR1']);
   });
+
+  describe('skip (T-257, a press on the bubble)', () => {
+    it('pops a bubble in enter, lead, play or hold, and does nothing in exit or with none showing', () => {
+      const none = setup();
+      none.q.skip();
+      expect(none.q.show()).toBeNull();
+      const at = { enter: DT, lead: DREAM_SEC.enter + 0.1, play: OPEN + 0.1, hold: OPEN + 1.2 } as const;
+      for (const [phase, secs] of Object.entries(at)) {
+        const s = setup(1);
+        s.d.play(1, { kind: 'levelUpA' });
+        s.run(secs);
+        expect(s.q.show()?.phase).toBe(phase);
+        s.q.skip();
+        expect(s.q.show()?.phase).toBe('exit');
+        const t = s.q.show()?.t;
+        s.q.skip(); // in exit: nothing
+        expect(s.q.show()?.phase).toBe('exit');
+        expect(s.q.show()?.t).toBe(t);
+      }
+    });
+
+    it('before the gate said yes: the moment plays at once, no more held', () => {
+      const s = setup(3);
+      s.d.play(1, { kind: 'levelUpA' });
+      s.run(0.5);
+      expect(s.made).toEqual([]);
+      expect(s.q.show()?.phase).toBe('enter');
+      s.q.skip();
+      s.run(DT);
+      expect(s.made).toEqual(['levelUpA']);
+      expect(s.q.show()?.phase).toBe('exit');
+    });
+
+    it('the moment goes on while the bubble leaves, and a waiting request opens next', () => {
+      const s = setup(3);
+      s.d.play(1, { kind: 'levelUpA' });
+      s.run(DT);
+      s.d.play(2, { kind: 'rebirthR2' });
+      s.run(OPEN + 0.2);
+      expect(s.made).toEqual(['levelUpA']);
+      s.q.skip();
+      s.run(DREAM_SEC.exit + 0.2);
+      expect(s.made).toEqual(['levelUpA']);
+      expect(s.q.show()?.id).toBe(2); // its bubble opened, its moment waits for it
+      expect(s.q.show()?.phase).toBe('enter');
+      s.run(OPEN + 0.2);
+      expect(s.made).toEqual(['levelUpA', 'rebirthR2']);
+    });
+  });
 });

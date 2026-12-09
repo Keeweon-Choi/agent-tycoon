@@ -577,8 +577,14 @@ function noteRests(): void {
   for (const o of snapshot.officeSnapshot?.orchestrators ?? []) {
     const id = o.agentId ?? virtualAgentId(`orch:${o.name}`);
     // COMPACT-COFFEE: the break starts with the compaction and drinks on while it lasts; the
-    // boundary's 휴식 +1 of the same compaction plays no second one.
-    const rose = restWatch.observe(id, Math.max(o.compactions, snapshot.compactions[id]?.count ?? 0), now);
+    // boundary's 휴식 +1 of the same compaction plays no second one. T-258: only a conversation
+    // already watched running rises; waking one resumes its old compactions (off said 0).
+    // ponytail: the character's count of a swap's resumed conversation arrives before the row's new
+    // sessionId (reconcile, then the snapshot), so one with more compactions than the old still
+    // plays; agentCompactions needs its conversation on the wire to close it.
+    const conv = o.state === 'off' ? null : (o.sessionId ?? '');
+    const count = Math.max(o.compactions, snapshot.compactions[id]?.count ?? 0);
+    const rose = restWatch.observe(id, count, now, conv);
     if (o.compacting) compactHolds.add(id);
     if (compactWatch.observe(id, o.compacting === true, rose, now)) director.play(id, { kind: 'coffee' });
     if (!o.level) continue;
