@@ -36,7 +36,7 @@ import {
   RestoreGlyph,
   TerminalGlyph,
 } from './glyphs.js';
-import { minimizeWindow, openWindow, setPlace, toggleMaximize, useHud } from './hudStore.js';
+import { anyMaximized, minimizeWindow, openWindow, setPlace, toggleMaximize, useHud } from './hudStore.js';
 import {
   clampPlace,
   clampWindowRect,
@@ -254,7 +254,7 @@ export function HudWindow({
   const style: CSSProperties = hidden
     ? { display: 'none' }
     : rect && bounds
-      ? { ...cssAnchor(placeFromRect(rect, bounds, true)), zIndex: layerZ(hud, id, maximized) }
+      ? { ...cssAnchor(placeFromRect(rect, bounds, true)), zIndex: layerZ(hud, id, anyMaximized(hud)) }
       : { visibility: 'hidden', zIndex: 0 };
   const Frame = landmark ? 'aside' : 'div';
   return (

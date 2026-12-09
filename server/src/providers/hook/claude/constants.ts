@@ -84,17 +84,14 @@ export const SETTINGS_MUTATE_ATTEMPTS = 3;
 export const SETTINGS_MUTATE_RETRY_DELAY_MS = 100;
 
 
-// ── Context windows (per model, in tokens) ──────────────────
+// ── Compaction points (per model, in tokens) ─────────────────
 //
-// Transcripts report token usage but never the window it counts against, so
-// these are the denominators behind every context gauge. Measured against
-// real transcripts, where the largest context seen per model was: opus-4-8
-// 957k, fable-5 788k, opus-5 459k, sonnet-5 233k -- every current model runs
-// the large window. Haiku is the small-window exception.
+// Transcripts report token usage but never the limit that reaches automatic
+// compaction, so these are the table denominators behind the context gauge.
 /** Current Claude models (Opus/Sonnet/Fable 5, Opus 4.8). */
-export const CLAUDE_LARGE_CONTEXT_WINDOW = 1_000_000;
-/** Haiku, and older models that never got the large window. */
-export const CLAUDE_SMALL_CONTEXT_WINDOW = 200_000;
+export const CLAUDE_LARGE_COMPACT_POINT = 367_000; // 400k window - 20k output reserve - 13k buffer
+/** 200k window - 20k output reserve - 13k buffer; derived, not measured. */
+export const CLAUDE_SMALL_COMPACT_POINT = 167_000;
 /** Model ids that run the small window. */
 export const CLAUDE_SMALL_CONTEXT_MODEL_PATTERN = /haiku|claude-[123]|-4-[01]\b/i;
 /** Model ids whose window this table knows: a Claude family name (Opus, Sonnet,
@@ -103,5 +100,5 @@ export const CLAUDE_SMALL_CONTEXT_MODEL_PATTERN = /haiku|claude-[123]|-4-[01]\b/
  *  future family) is unknown: the office shows its token count and no percent
  *  rather than measure it against a window nobody stated (FR-STA-005). */
 export const CLAUDE_KNOWN_CONTEXT_MODEL_PATTERN = /claude-(?:opus|sonnet|fable|haiku|[123])\b/i;
-/** A model id ending `[1m]` says the 1M window outright (Claude Code's own suffix). */
+/** A model id ending `[1m]` names the API window, not where the CLI compacts. */
 export const CLAUDE_REPORTED_LARGE_WINDOW_PATTERN = /\[1m\]$/i;

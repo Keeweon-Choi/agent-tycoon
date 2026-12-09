@@ -216,7 +216,7 @@ describe('crossing the breakpoint', () => {
 describe('window layers (WINDOW-LAYERS)', () => {
   const s: WinState = { ...pc, order: ['messenger', 'terminal', 'office'] };
   const withPanels: WinState = { ...pc, order: [...PANEL_IDS, ...pc.order] };
-  const z = (st: WinState, id: LayerId, maximized = false) => layerZ(st, id, maximized);
+  const z = (st: WinState, id: LayerId, lifted = false) => layerZ(st, id, lifted);
 
   it('one scale: notices < the stack < a maximized window < the dock handle', () => {
     const bands = [HUD_Z.toasts, HUD_Z.stack, HUD_Z.maximized, HUD_Z.dockOverMax];
@@ -258,6 +258,20 @@ describe('window layers (WINDOW-LAYERS)', () => {
     expect(z(pressed, 'messenger', true)).toBeGreaterThan(
       Math.max(...PANEL_IDS.map((id) => z(pressed, id))),
     );
+  });
+
+  it('a window opened or raised from the maximized one is in front of it (T-267)', () => {
+    // The board is maximized (every window lifts); the messenger then opens from its card, the notices from the dock.
+    const board = openOrFocus(withPanels, 'office');
+    const chat = openOrFocus(board, 'messenger');
+    expect(z(chat, 'messenger', true)).toBeGreaterThan(z(chat, 'office', true));
+    expect(z(chat, 'office', true)).toBeGreaterThan(Math.max(...PANEL_IDS.map((id) => z(chat, id, true))));
+    expect(z(chat, 'messenger', true)).toBeLessThan(HUD_Z.dockOverMax);
+    // Clicking the board brings it back over the messenger, still maximized.
+    const again = openOrFocus(chat, 'office');
+    expect(z(again, 'office', true)).toBeGreaterThan(z(again, 'messenger', true));
+    // Panels do not lift: a maximized window covers them.
+    expect(z(again, 'dock', true)).toBe(z(again, 'dock'));
   });
 
   it('restoring puts the window back at its old place in the order', () => {

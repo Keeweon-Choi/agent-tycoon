@@ -148,13 +148,24 @@ export function agentCreatedMessage(
   };
 }
 
-/** Read the build marker once while creating the standalone server. */
+/**
+ * Read the current static page marker when a WebSocket is accepted so it agrees
+ * with the page the standalone server serves at that moment.
+ */
 export function webBuildFromStaticDir(staticDir: string): string | undefined {
   try {
     return entryModuleSrc(fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8'));
   } catch {
     return undefined;
   }
+}
+
+/** Keep each socket's marker aligned with the page the standalone server serves then. */
+export function webBuildReader(
+  options: Pick<HttpServerOptions, 'embedded' | 'staticDir'>,
+): () => string | undefined {
+  return () =>
+    !options.embedded && options.staticDir ? webBuildFromStaticDir(options.staticDir) : undefined;
 }
 
 function scriptAttribute(attributes: string, name: string): string | undefined {
@@ -210,7 +221,7 @@ export async function createHttpServer(options: HttpServerOptions): Promise<Http
       if (!known) auth?.audit.write({ kind: 'allowedHosts', detail: allowedHostnames.size });
     };
   const auth = options.embedded ? undefined : (options.auth ?? new StandaloneAuth());
-  const webBuild = !options.embedded && options.staticDir ? webBuildFromStaticDir(options.staticDir) : undefined;
+  const webBuild = webBuildReader(options);
 
   if (!options.embedded)
     app.addHook('onSend', async (request, reply, payload) => {
@@ -412,7 +423,7 @@ function registerWebSocketRoute(
   options: HttpServerOptions,
   allowedHostnames: ReadonlySet<string>,
   auth: StandaloneAuth | undefined,
-  webBuild: string | undefined,
+  webBuild: () => string | undefined,
 ): void {
   app.get('/ws', { websocket: true }, (socket, request) => {
     // CONNECTION gate. Standalone needs an allowed Origin/Host AND the host token
@@ -435,6 +446,7 @@ function registerWebSocketRoute(
     // POSITION never grants anything; the Host allowlist can only take it away.
     // ponytail: the dead read-only branches stay until a cleanup removes them.
     const privileged = true;
+    const socketWebBuild = webBuild();
     // S1: a remote session's dangerous engine actions need a fresh step-up; this PC's own
     // browser and the host's Bearer token (no session) keep working as before.
     const stepUp: SocketStepUp | undefined =
@@ -506,7 +518,7 @@ function registerWebSocketRoute(
           ptyManager: options.ptyManager,
           standalone: !options.embedded,
           allowTerminal: options.allowTerminal === true,
-          webBuild,
+          webBuild: socketWebBuild,
         });
       } catch {
         // Malformed JSON, ignore

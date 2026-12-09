@@ -7,9 +7,13 @@ import { AgentStateStore } from '../src/agentStateStore.js';
 import { CONTEXT_SEED_TAIL_BYTES, DEFAULT_MAX_CONTEXT_TOKENS } from '../src/constants.js';
 import { COMPACTION_LOG_KEPT } from '../src/constants.js';
 import {
+  compactionWindow,
+  compactPointOf,
   extractCompaction,
   extractContextTokens,
+  rememberCompactPoint,
   resetCompactions,
+  resetRememberedCompactPoints,
   seedCompactions,
   seedContextUsage,
   updateContextUsage,
@@ -17,10 +21,11 @@ import {
 } from '../src/contextUsage.js';
 import {
   claudeProvider,
-  contextWindowBasis,
   contextWindowForModel,
 } from '../src/providers/hook/claude/claude.js';
 import type { AgentState } from '../src/types.js';
+
+afterEach(resetRememberedCompactPoints);
 
 function createTestAgent(overrides: Partial<AgentState> = {}): AgentState {
   return {
@@ -102,10 +107,44 @@ describe('extractContextTokens', () => {
   });
 });
 
+describe('compaction-point learning', () => {
+  const at = Date.parse('2026-12-09T00:00:00Z');
+  const now = at + 2 * 60 * 60_000;
+  const boundary = (trigger: 'auto' | 'manual', preTokens?: number, offset = 60_000) =>
+    extractCompaction({
+      type: 'system',
+      subtype: 'compact_boundary',
+      timestamp: new Date(at + offset).toISOString(),
+      compactMetadata: { trigger, ...(preTokens && { preTokens }) },
+    });
+
+  afterEach(resetRememberedCompactPoints);
+
+  it('learns only a nearby automatic boundary with a positive preTokens count', () => {
+    expect(compactPointOf(boundary('auto', 368_421), at, now)).toEqual({ tokens: 368_421 });
+    expect(compactPointOf(boundary('manual', 368_421), at, now)).toBeUndefined();
+    expect(compactPointOf(boundary('auto', 201_726, 55 * 60_000), at, now)).toBeUndefined();
+    expect(compactPointOf(boundary('auto', 368_421, 7 * 60_000), at, now)).toBeUndefined();
+    expect(compactPointOf(boundary('auto'), at, now)).toBeUndefined();
+    expect(compactPointOf(boundary('auto', 368_421), undefined, now)).toBeUndefined();
+  });
+
+  it('prefers matching learned and remembered points before the provider table', () => {
+    const model = 'claude-opus-5';
+    const learned = { tokens: 368_421, model };
+    expect(compactionWindow(model, learned, claudeProvider)).toEqual({ window: 368_421, basis: 'reported' });
+    expect(compactionWindow('claude-haiku-4-5', learned, claudeProvider)).toEqual({ window: 167_000, basis: 'estimated' });
+    expect(compactionWindow(undefined, undefined, claudeProvider).basis).toBe('unknown');
+    expect(compactionWindow(`${model}[1m]`, undefined, claudeProvider)).toEqual({ window: 367_000, basis: 'estimated' });
+    rememberCompactPoint(learned);
+    expect(compactionWindow(model, undefined, claudeProvider)).toEqual({ window: 368_421, basis: 'reported' });
+  });
+});
+
 describe('claudeProvider.contextWindowForModel', () => {
   it('gives the current models their large window', () => {
     for (const model of ['claude-opus-5', 'claude-sonnet-5', 'claude-fable-5', 'claude-opus-4-8']) {
-      expect(contextWindowForModel(model)).toBe(1_000_000);
+      expect(contextWindowForModel(model)).toBe(367_000);
     }
   });
 
@@ -115,45 +154,22 @@ describe('claudeProvider.contextWindowForModel', () => {
       'claude-3-5-sonnet-20241022',
       'claude-opus-4-1-20250805',
     ]) {
-      expect(contextWindowForModel(model)).toBe(200_000);
+      expect(contextWindowForModel(model)).toBe(167_000);
     }
   });
 
   it('answers nothing for models it cannot place, rather than guessing', () => {
     expect(contextWindowForModel(undefined)).toBeUndefined();
     expect(contextWindowForModel('<synthetic>')).toBeUndefined();
-    // FR-STA-005: a name outside the table is not 1M by default
+    // FR-STA-005: a name outside the table has no default compaction point
     for (const model of ['glm-4.6', 'gpt-5-codex', 'my-proxy-model', 'opus']) {
       expect(contextWindowForModel(model)).toBeUndefined();
     }
   });
 
   it('takes a [1m] suffix at its word', () => {
-    expect(contextWindowForModel('claude-opus-4-1[1m]')).toBe(1_000_000);
-    expect(contextWindowForModel('some-model[1M]')).toBe(1_000_000);
-  });
-});
-
-describe('claudeProvider.contextWindowBasis (FR-STA-005)', () => {
-  it('a [1m] suffix is reported, a table name estimated, anything else unknown', () => {
-    expect(contextWindowBasis('claude-opus-4-1[1m]')).toBe('reported');
-    expect(contextWindowBasis('claude-opus-5')).toBe('estimated');
-    expect(contextWindowBasis('claude-haiku-4-5-20251001')).toBe('estimated');
-    expect(contextWindowBasis('claude-3-5-sonnet-20241022')).toBe('estimated');
-    expect(contextWindowBasis('glm-4.6')).toBe('unknown');
-  });
-
-  it('says nothing for no model or a synthetic record', () => {
-    expect(contextWindowBasis(undefined)).toBeUndefined();
-    expect(contextWindowBasis('<synthetic>')).toBeUndefined();
-  });
-
-  it('the window and the basis agree: no window, no claim of one', () => {
-    for (const model of ['claude-opus-5', 'glm-4.6', 'claude-sonnet-4-1[1m]', 'haiku']) {
-      expect(contextWindowForModel(model) === undefined).toBe(
-        contextWindowBasis(model) === 'unknown',
-      );
-    }
+    expect(contextWindowForModel('claude-opus-4-1[1m]')).toBe(367_000);
+    expect(contextWindowForModel('some-model[1M]')).toBe(367_000);
   });
 });
 
@@ -273,12 +289,12 @@ describe('updateContextUsage', () => {
     );
 
     expect(agent.contextTokens).toBe(33_604);
-    expect(agent.maxContextTokens).toBe(1_000_000);
+    expect(agent.maxContextTokens).toBe(367_000);
   });
 
   it('follows the window down when the session switches to a smaller model', () => {
     updateContextUsage(1, agent, agents, assistantRecord({ cacheRead: 50_000 }), claudeProvider);
-    expect(agent.maxContextTokens).toBe(1_000_000);
+    expect(agent.maxContextTokens).toBe(367_000);
 
     updateContextUsage(
       1,
@@ -290,7 +306,7 @@ describe('updateContextUsage', () => {
       },
       claudeProvider,
     );
-    expect(agent.maxContextTokens).toBe(200_000);
+    expect(agent.maxContextTokens).toBe(167_000);
   });
 
   it('widens past the declared window rather than showing more than 100%', () => {
@@ -308,7 +324,34 @@ describe('updateContextUsage', () => {
       claudeProvider,
     );
 
-    expect(agent.maxContextTokens).toBe(1_000_000);
+    expect(agent.maxContextTokens).toBe(260_000);
+  });
+
+  it('uses a learned threshold and clamps a later turn above it to 100%', () => {
+    const at = Date.now();
+    updateContextUsage(
+      1,
+      agent,
+      agents,
+      { ...assistantRecord({ cacheRead: 360_000 }), timestamp: new Date(at).toISOString() },
+      claudeProvider,
+    );
+    updateContextUsage(
+      1,
+      agent,
+      agents,
+      {
+        type: 'system',
+        subtype: 'compact_boundary',
+        timestamp: new Date(at + 60_000).toISOString(),
+        compactMetadata: { trigger: 'auto', preTokens: 368_421 },
+      },
+      claudeProvider,
+    );
+    updateContextUsage(1, agent, agents, assistantRecord({ cacheRead: 313_000 }), claudeProvider);
+    expect(agent.maxContextTokens).toBe(368_421);
+    updateContextUsage(1, agent, agents, assistantRecord({ cacheRead: 380_000 }), claudeProvider);
+    expect(agent.maxContextTokens).toBe(380_002);
   });
 
   it('reads sidechain records in a teammate transcript, which has nothing else', () => {
@@ -337,18 +380,18 @@ describe('limitBasis on the gauge', () => {
   });
   const basisSent = () => messages.filter((m) => m.type === 'agentContextUsage').at(-1)?.limitBasis;
 
-  it('a table model is estimated, a [1m] one reported, an unlisted one unknown', () => {
+  it('a table model and a [1m] one are estimated, an unlisted one unknown', () => {
     updateContextUsage(1, agent, agents, turn('claude-opus-5'), claudeProvider);
     expect(basisSent()).toBe('estimated');
     updateContextUsage(1, agent, agents, turn('claude-opus-4-1[1m]'), claudeProvider);
-    expect(basisSent()).toBe('reported');
+    expect(basisSent()).toBe('estimated');
     updateContextUsage(1, agent, agents, turn('glm-4.6'), claudeProvider);
     expect(basisSent()).toBe('unknown');
   });
 
   it('widening past the table window stays an estimate', () => {
     updateContextUsage(1, agent, agents, turn('claude-haiku-4-5', 260_000), claudeProvider);
-    expect(agent.maxContextTokens).toBe(1_000_000);
+    expect(agent.maxContextTokens).toBe(260_000);
     expect(basisSent()).toBe('estimated');
   });
 
@@ -369,7 +412,7 @@ describe('limitBasis on the gauge', () => {
       { type: 'system', subtype: 'compact_boundary' },
       claudeProvider,
     );
-    expect(basisSent()).toBe('reported');
+    expect(basisSent()).toBe('estimated');
   });
 
   it('seeding from a transcript tail carries it too', () => {

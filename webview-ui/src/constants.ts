@@ -510,7 +510,7 @@ export const BYPASS_ANSWER_TIMEOUT_MS = 6000;
  *  bottom to top. The pop-up notices; one stack of the windows and the HUD panels (the elevator column, the
  *  corner, the party, the control center, the dock), `stack` + its place in windowModel's order, a press on
  *  one brings it to the top, and what a panel opens (the notification list, usage, the menu, the member card)
- *  rides with it; a maximized window from `maximized`, over the whole stack; the dock's handle over it
+ *  rides with it; the windows from `maximized` (in their order) while one is maximized, over the whole stack; the dock's handle over it
  *  (hud-v3 P0). Dialogs, the step-up and the phone sheets portal to the body, over the whole layer
  *  (HudIcons HUD_LAYER_Z); the canvas world is under it. */
 export const HUD_Z = { toasts: 0, stack: 10, maximized: 40, dockOverMax: 60 } as const;

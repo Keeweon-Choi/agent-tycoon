@@ -177,6 +177,11 @@ export const useHud = () => useSyncExternalStore(hudSubscribe, hudGetSnapshot);
 
 /** Open `id` in front, as it was (a minimized one comes back; on a phone, the only page). */
 export const openWindow = (id: WindowId) => run((s) => openOrFocus(s, id));
+/** Some window fills the room (maximized and in sight): the windows then stack over the panels (layerZ). */
+export const anyMaximized = (s: Pick<HudSnapshot, 'open' | 'minimized' | 'layout'>): boolean =>
+  (Object.keys(s.open) as WindowId[]).some(
+    (id) => s.open[id] && !s.minimized[id] && s.layout.items[id]?.max === true,
+  );
 /** The window's ×; on a phone, the page goes out of sight as it was. */
 export const closeWindow = (id: WindowId) => run((s) => close(s, id));
 export const leaveNoticesWindow = () => run(leaveNotices);

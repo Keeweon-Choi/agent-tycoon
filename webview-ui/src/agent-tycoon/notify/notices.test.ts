@@ -39,6 +39,7 @@ import {
 import { openTarget } from './openTarget.js';
 
 const T0 = 1_800_000_000_000;
+const ASK_AFTER_MS = 48_000;
 const unread = (items: Notice[]) => items.filter((n) => !n.read).length;
 const ev = (over: Partial<Parameters<typeof noticeVerdict>[0]> = {}) => ({
   cause: 'turnEnd' as const,
@@ -64,14 +65,39 @@ describe('notice rules (T-0039, FR-NTF-003/005)', () => {
     // Another kind, another character: their own clocks.
     expect(noticeVerdict(ev({ cause: 'permission' }), DEFAULT_SETTINGS, last, false)).toBe('loud');
     expect(noticeVerdict(ev({ target: '8' }), DEFAULT_SETTINGS, last, false)).toBe('loud');
-    // A question and a permission ask are one kind (attention).
-    expect(noticeVerdict(ev({ cause: 'question' }), DEFAULT_SETTINGS, last, false)).toBe(
+    expect(noticeVerdict(ev({ cause: 'permission', at: T0 + ASK_AFTER_MS }), DEFAULT_SETTINGS, last, false)).toBe(
       'cooldown',
     );
-    expect(noticeVerdict(ev({ at: T0 + NOTICE_COOLDOWN_MS }), DEFAULT_SETTINGS, last, false)).toBe(
-      'loud',
-    );
   });
+
+  for (const { label, push } of [
+    { label: 'screen', push: false },
+    { label: 'Web Push', push: true },
+  ]) {
+    it(`${label}: a question does not cool down a permission ask`, () => {
+      const last = new Map<string, number>();
+      expect(noticeVerdict(ev({ cause: 'question' }), DEFAULT_SETTINGS, last, false, push)).toBe('loud');
+      expect(
+        noticeVerdict(ev({ cause: 'permission', at: T0 + ASK_AFTER_MS }), DEFAULT_SETTINGS, last, false, push),
+      ).toBe('loud');
+    });
+
+    it(`${label}: a permission ask does not cool down a question`, () => {
+      const last = new Map<string, number>();
+      expect(noticeVerdict(ev({ cause: 'permission' }), DEFAULT_SETTINGS, last, false, push)).toBe('loud');
+      expect(
+        noticeVerdict(ev({ cause: 'question', at: T0 + ASK_AFTER_MS }), DEFAULT_SETTINGS, last, false, push),
+      ).toBe('loud');
+    });
+
+    it(`${label}: a permission ask still cools down another permission ask`, () => {
+      const last = new Map<string, number>();
+      expect(noticeVerdict(ev({ cause: 'permission' }), DEFAULT_SETTINGS, last, false, push)).toBe('loud');
+      expect(
+        noticeVerdict(ev({ cause: 'permission', at: T0 + ASK_AFTER_MS }), DEFAULT_SETTINGS, last, false, push),
+      ).toBe('cooldown');
+    });
+  }
 
   it('each kind can be turned off', () => {
     const off = { ...DEFAULT_SETTINGS, kinds: { turnEnd: false, attention: true, job: false } };

@@ -5,12 +5,76 @@ import type { HookProvider } from '../../core/src/provider.js';
 import type { AgentStateStore } from './agentStateStore.js';
 import {
   CLAUDE_SYNTHETIC_MODEL,
+  COMPACTION_LEARN_GAP_MS,
+  COMPACTION_LEARN_MAX_AGE_MS,
   COMPACTION_LOG_KEPT,
   CONTEXT_SEED_TAIL_BYTES,
   CONTEXT_WINDOW_TIERS,
   DEFAULT_MAX_CONTEXT_TOKENS,
 } from './constants.js';
 import type { AgentState } from './types.js';
+
+export interface CompactPoint {
+  tokens: number;
+  model?: string;
+}
+
+const rememberedCompactPoints = new Map<string, CompactPoint>();
+const COMPACTION_WINDOW_SUFFIX = /\[1m\]$/i;
+
+function compactModelKey(model: string | undefined): string | undefined {
+  if (!model) return undefined;
+  return model.replace(COMPACTION_WINDOW_SUFFIX, '').toLowerCase();
+}
+
+/**
+ * A boundary proves the point only when it immediately follows a main-chain
+ * turn. Cache-expiry compactions can install an old summary at any size.
+ */
+export function compactPointOf(
+  record: CompactionRecord | null,
+  lastTurnAt?: number,
+  now = Date.now(),
+): CompactPoint | undefined {
+  if (
+    record?.trigger !== 'auto' ||
+    !record.preTokens ||
+    lastTurnAt === undefined ||
+    now - record.at > COMPACTION_LEARN_MAX_AGE_MS ||
+    record.at - lastTurnAt < 0 ||
+    record.at - lastTurnAt >= COMPACTION_LEARN_GAP_MS
+  )
+    return undefined;
+  return { tokens: record.preTokens };
+}
+
+/** Remember the most recent observed point for the model across conversations.
+ * ponytail: lost on restart; refilled by the engine's first full read of each
+ * conversation; an agent adopted from a terminal uses the table until its next compaction. */
+export function rememberCompactPoint(point: CompactPoint): void {
+  const key = compactModelKey(point.model);
+  if (key) rememberedCompactPoints.set(key, point);
+}
+
+/** Test-only isolation for the process-memory compaction-point cache. */
+export function resetRememberedCompactPoints(): void {
+  rememberedCompactPoints.clear();
+}
+
+/** The gauge denominator from a conversation observation, process memory, or provider table. */
+export function compactionWindow(
+  model: string | undefined,
+  learned: CompactPoint | undefined,
+  provider?: HookProvider | null,
+): { window?: number; basis: ContextLimitBasis } {
+  const key = compactModelKey(model);
+  if (key && learned && compactModelKey(learned.model) === key)
+    return { window: learned.tokens, basis: 'reported' };
+  const remembered = key ? rememberedCompactPoints.get(key) : undefined;
+  if (remembered) return { window: remembered.tokens, basis: 'reported' };
+  const window = provider?.contextWindowForModel?.(model);
+  return window === undefined ? { basis: 'unknown' } : { window, basis: 'estimated' };
+}
 
 /**
  * How full an agent's context window is — the context gauge above every character.
@@ -37,6 +101,15 @@ interface TranscriptRecord {
   isSidechain?: boolean;
   /** `contextWindow`: ACP-1's usage records carry the window the agent reported (acp/transcript.ts). */
   message?: { model?: string; usage?: UsageBlock; contextWindow?: number };
+}
+
+function mainChainTurn(record: unknown): { at: number; model?: string } | undefined {
+  const r = record as TranscriptRecord | null;
+  if (r?.type !== 'assistant' || r.isSidechain || extractContextTokens(record) <= 0) return undefined;
+  const at = typeof r.timestamp === 'string' ? Date.parse(r.timestamp) : NaN;
+  if (!Number.isFinite(at)) return undefined;
+  const model = r.message?.model;
+  return { at, ...(typeof model === 'string' && model ? { model } : {}) };
 }
 
 /**
@@ -134,10 +207,11 @@ function applyContextTokens(
   // genuinely changes the window, and the provider knows it while we're only
   // guessing from what we've seen.
   // A window the agent reported is the window (it is never widened to our guesses).
-  agent.maxContextTokens =
-    declared.basis === 'reported' && declared.window && tokens <= declared.window
-      ? declared.window
-      : widenContextWindow(tokens, declared.window ?? agent.maxContextTokens);
+  // ponytail: with automatic compaction off, the gauge stays at 100% above
+  // this point; reading the user's autoCompactWindow setting is the upgrade path.
+  agent.maxContextTokens = declared.window
+    ? Math.max(tokens, declared.window)
+    : widenContextWindow(tokens, agent.maxContextTokens);
   if (declared.basis) agent.limitBasis = declared.basis;
   agents.broadcast({
     type: 'agentContextUsage',
@@ -208,30 +282,48 @@ export function updateContextUsage(
   record: unknown,
   provider?: HookProvider | null,
 ): void {
+  const isSidechain = (record as TranscriptRecord | null)?.isSidechain === true;
+  if (isSidechain && agent.sawMainChainUsage) return;
+  const compaction = extractCompaction(record);
+  const turn = mainChainTurn(record);
+  if (turn) {
+    agent.lastTurnAt = turn.at;
+    agent.lastTurnModel = turn.model;
+  }
+  if (compaction) {
+    const point = compactPointOf(compaction, agent.lastTurnAt);
+    if (point) {
+      agent.compactAt = { ...point, ...(agent.lastTurnModel && { model: agent.lastTurnModel }) };
+      rememberCompactPoint(agent.compactAt);
+    }
+    noteCompaction(agentId, agent, agents, compaction);
+  }
   const compacted = extractCompactionTokens(record);
   const tokens = compacted ?? extractContextTokens(record);
   if (tokens <= 0 && compacted === null) return;
-  const isSidechain = (record as TranscriptRecord | null)?.isSidechain === true;
-  if (isSidechain && agent.sawMainChainUsage) return;
-  applyContextTokens(agentId, agent, agents, tokens, !isSidechain, declaredBy(record, provider));
-  // The daemon counts compactions itself, for every Claude agent (not only an engine
-  // project's): the gauge falling is no evidence of one, the boundary record is.
-  const compaction = extractCompaction(record);
-  if (compaction) noteCompaction(agentId, agent, agents, compaction);
+  applyContextTokens(
+    agentId,
+    agent,
+    agents,
+    tokens,
+    !isSidechain,
+    declaredBy(record, provider, agent.compactAt),
+  );
 }
 
 /** What the model that wrote this record says about its window. A record naming no
  *  model (a compaction boundary) says nothing and leaves the agent's last word standing. */
-function declaredBy(record: unknown, provider?: HookProvider | null): Declared {
+function declaredBy(
+  record: unknown,
+  provider?: HookProvider | null,
+  learned?: CompactPoint,
+): Declared {
   const reported = (record as TranscriptRecord | null)?.message?.contextWindow;
   if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0)
     return { window: Math.round(reported), basis: 'reported' };
   const model = (record as TranscriptRecord | null)?.message?.model;
   if (typeof model !== 'string' || !model || model === CLAUDE_SYNTHETIC_MODEL) return {};
-  const window = provider?.contextWindowForModel?.(model);
-  const basis =
-    provider?.contextWindowBasis?.(model) ?? (window === undefined ? 'unknown' : 'estimated');
-  return { window, basis };
+  return compactionWindow(model, learned, provider);
 }
 
 /** The last CONTEXT_SEED_TAIL_BYTES of a transcript as whole lines, or null when
@@ -315,10 +407,10 @@ export function seedContextUsage(
     const tokens = extractContextTokens(record);
     if (tokens <= 0) continue;
     if ((record as TranscriptRecord).isSidechain === true) {
-      sidechain ??= { tokens, declared: declaredBy(record, provider) };
+      sidechain ??= { tokens, declared: declaredBy(record, provider, agent.compactAt) };
       continue;
     }
-    const declared = declaredBy(record, provider);
+    const declared = declaredBy(record, provider, agent.compactAt);
     if (compacted === null) {
       applyContextTokens(agentId, agent, agents, tokens, true, declared);
     } else {
@@ -383,9 +475,19 @@ export function seedCompactions(agentId: number, agents: AgentStateStore): void 
     (r) => (r as TranscriptRecord).isSidechain !== true && extractContextTokens(r) > 0,
   );
   for (const r of records) {
+    const turn = mainChainTurn(r);
+    if (turn) {
+      agent.lastTurnAt = turn.at;
+      agent.lastTurnModel = turn.model;
+    }
     const compaction = extractCompaction(r);
     if (!compaction) continue;
     if ((r as TranscriptRecord).isSidechain === true && mainChain) continue;
+    const point = compactPointOf(compaction, agent.lastTurnAt);
+    if (point) {
+      agent.compactAt = { ...point, ...(agent.lastTurnModel && { model: agent.lastTurnModel }) };
+      rememberCompactPoint(agent.compactAt);
+    }
     log.count += 1;
     log.recent.push(compaction);
     if (log.recent.length > COMPACTION_LOG_KEPT) log.recent.shift();

@@ -140,6 +140,23 @@ async function main() {
     await appUp(page);
     check(!(await page.getByTestId('stale-build-banner').isVisible().catch(() => false)), 'idle page reloads');
 
+    // T-271: a build rewrites the served folder while the daemon keeps running (no restart). A page loaded
+    // after that agrees with the daemon, which reads the marker per socket: the old one-time read made it
+    // reload once and then ask for a refresh that could never help.
+    const liveEntry = currentEntry.replace(/\.js$/, `-live-${Date.now()}.js`);
+    fs.renameSync(path.join(staticDir, currentEntry), path.join(staticDir, liveEntry));
+    const liveIndex = path.join(staticDir, 'index.html');
+    fs.writeFileSync(liveIndex, fs.readFileSync(liveIndex, 'utf8').replace(currentEntry, liveEntry));
+    currentEntry = liveEntry;
+    await page.reload();
+    await appUp(page);
+    await new Promise((resolve) => setTimeout(resolve, 3_000)); // a wrong reload and its banner would be up by now
+    await appUp(page);
+    check(
+      !(await page.getByTestId('stale-build-banner').isVisible().catch(() => false)),
+      'a page loaded from a folder rebuilt under a running daemon is not asked to refresh',
+    );
+
     // The app only needs an actual focused text field; a tiny fixture avoids
     // coupling this stale-build runner to any particular office panel.
     await page.evaluate(() => {

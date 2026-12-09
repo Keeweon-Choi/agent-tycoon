@@ -8,6 +8,7 @@
  * the first implementation; D5 adds Codex (agents/codex/, Workers only) and ACP-1 every agent
  * that speaks ACP (agents/acp/, one instance per installed preset).
  */
+import type { CompactPoint } from '../../../contextUsage.js';
 import type { ProjectRecord } from '../registry.js';
 
 /** What a delivery found: typed (its own mark in the transcript, or a turn start where nothing
@@ -152,7 +153,7 @@ export interface AgentProvider {
   /** The conversation's transcript file. */
   transcript(s: Pick<LiveSession, 'cwd' | 'sessionId'>): string;
   /** Compaction records in the transcript, and how full the context is (percent, null unknown). */
-  compaction?: { mark: string; fillPct(transcript: string): number | null };
+  compaction?: { mark: string; fillPct(transcript: string, learned?: CompactPoint): number | null };
   /** T-144: an explicit model switch among new transcript lines (CompactionWatch reads them). */
   modelSwitch?(
     lines: string[],

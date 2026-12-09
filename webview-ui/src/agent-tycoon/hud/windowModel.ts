@@ -78,10 +78,13 @@ export function status(s: WinState, id: WindowId): WinStatus {
 
 /**
  * WINDOW-LAYERS (owner 10-25; 11-06 20:57): a window's or a panel's z in the HUD layer (constants HUD_Z),
- * decided here and nowhere else: one stack by order (last pressed on top), a maximized window over all of it.
+ * decided here and nowhere else: one stack by order (last pressed on top). While a window is maximized
+ * (`lifted`) the windows move up as one into the maximized band, over every panel, keeping their order: a window
+ * opened or raised from inside the maximized one (the messenger from the board's 대화 보기) is after it in the
+ * order, so it is in front of it (T-267). Panels never lift: a maximized window covers them.
  */
-export const layerZ = (s: Pick<WinState, 'order'>, id: LayerId, maximized = false): number =>
-  (maximized ? HUD_Z.maximized : HUD_Z.stack) + s.order.indexOf(id) + 1;
+export const layerZ = (s: Pick<WinState, 'order'>, id: LayerId, lifted = false): number =>
+  (lifted && isWindow(id) ? HUD_Z.maximized : HUD_Z.stack) + s.order.indexOf(id) + 1;
 
 /** A press on a panel: it goes to the top of the stack (a window's press opens it in front, openOrFocus). */
 export const toFront = (s: WinState, id: PanelId): WinState =>

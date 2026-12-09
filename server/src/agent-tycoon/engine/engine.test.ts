@@ -1639,10 +1639,10 @@ describe('engine E2 (T-0019): events, start hook, revive notice, renew, compacti
     fs.appendFileSync(t('alpha'), usage(100));
     e.refresh();
     expect(r.nudges).toEqual([]);
-    fs.appendFileSync(t('alpha'), usage(850_000));
+    fs.appendFileSync(t('alpha'), usage(312_000));
     e.refresh();
     expect(r.nudges).toEqual([['alpha', 2, 85]]);
-    fs.appendFileSync(t('alpha'), usage(900_000));
+    fs.appendFileSync(t('alpha'), usage(330_500));
     e.refresh();
     expect(r.nudges).toEqual([['alpha', 2, 85]]); // only one per session
 
@@ -1655,7 +1655,7 @@ describe('engine E2 (T-0019): events, start hook, revive notice, renew, compacti
     fs.appendFileSync(t('alpha'), mark);
     e.refresh();
     expect(r.nudges).toEqual([['alpha', 2, 85]]);
-    fs.appendFileSync(t('alpha'), usage(850_000));
+    fs.appendFileSync(t('alpha'), usage(312_000));
     e.refresh();
     expect(r.nudges).toEqual([
       ['alpha', 2, 85],
@@ -1921,24 +1921,24 @@ describe('engine E2 (T-0019): events, start hook, revive notice, renew, compacti
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     fs.writeFileSync(transcript, `{}\n${mark}`);
     e.refresh();
-    fs.appendFileSync(transcript, `${usage(950_000)}${mark}`); // full, then the Mth compaction
+    fs.appendFileSync(transcript, `${usage(312_000)}${mark}`); // full, then the Mth compaction
     e.refresh();
     // The summary lands before the next turn: the newest usage is still the full one.
     fs.appendFileSync(transcript, '{"type":"user","message":{"content":"summary"}}\n');
     e.refresh();
     expect(r.nudges).toEqual([]);
     fs.appendFileSync(transcript, usage(100_000)); // the main chain, after the compaction
-    fs.appendFileSync(transcript, usage(950_000, true)); // a sub-agent's turn
+    fs.appendFileSync(transcript, usage(312_000, true)); // a sub-agent's turn
     e.refresh();
     expect(r.nudges).toEqual([]);
     // No model named: no window, so no fill.
     fs.appendFileSync(
       transcript,
-      '{"type":"assistant","message":{"usage":{"input_tokens":950000}}}\n',
+      '{"type":"assistant","message":{"usage":{"input_tokens":312000}}}\n',
     );
     e.refresh();
     expect(r.nudges).toEqual([]);
-    fs.appendFileSync(transcript, usage(870_000));
+    fs.appendFileSync(transcript, usage(319_500));
     e.refresh();
     expect(r.nudges).toEqual([['alpha', 2, 87]]);
   });
@@ -1962,7 +1962,7 @@ describe('engine E2 (T-0019): events, start hook, revive notice, renew, compacti
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     fs.writeFileSync(transcript, `{}\n${mark}${mark}`);
     e1.refresh();
-    fs.appendFileSync(transcript, usage(900_000));
+    fs.appendFileSync(transcript, usage(330_500));
     e1.refresh();
     expect(r.nudges).toEqual([['alpha', 2, 90]]);
     e1.dispose(); // the daemon restarts; the session keeps running (writing its handoff)
@@ -1970,7 +1970,7 @@ describe('engine E2 (T-0019): events, start hook, revive notice, renew, compacti
     const e2 = r.boot();
     await waitFor(() => expect(r.project(e2, 'alpha')!.live).toBe(true));
     e2.refresh();
-    fs.appendFileSync(transcript, usage(910_000));
+    fs.appendFileSync(transcript, usage(334_000));
     e2.refresh();
     expect(r.nudges).toEqual([['alpha', 2, 90]]);
     // It compacted anyway: the fallback still reminds it.

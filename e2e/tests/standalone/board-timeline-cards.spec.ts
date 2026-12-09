@@ -114,8 +114,7 @@ function scenes(tag: 'pc' | 'pc125', title: string): void {
     await expect(time).toHaveAccessibleName(/^\d\d:\d\d에 보낸 메시지로 가기$/);
     await picture(page, card, `owner-card-${tag}`);
 
-    // A maximized window stays over every other one (WINDOW-LAYERS): back to its size, the messenger opens in front.
-    await page.locator('[data-hud-window="office"]').getByRole('button', { name: '원래 크기' }).click();
+    // The board stays maximized (T-267: what opens from it is in front of it, board-maximized-open.spec.ts).
     await card.getByTestId('timeline-open-runs').click();
     const conv = page.getByRole('region', { name: '메신저', exact: true }).getByRole('region', { name: 'alpha 대화' });
     const marked = conv.locator('[data-chat-id][data-focused="true"]');

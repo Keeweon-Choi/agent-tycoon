@@ -119,8 +119,9 @@ export interface NoticeEvent {
 export type Verdict = 'off' | 'cooldown' | 'quiet' | 'loud';
 
 /**
- * The rules, pure. `last` holds when each kind:target last got through and
- * is updated for 'quiet' and 'loud' (what you looked at counts as seen).
+ * The rules, pure. `last` holds when each kind:target last got through, except
+ * attention keeps separate question and permission clocks for a target. It is
+ * updated for 'quiet' and 'loud' (what you looked at counts as seen).
  */
 export function noticeVerdict(
   ev: NoticeEvent,
@@ -137,7 +138,7 @@ export function noticeVerdict(
   if (endsTurn && !settings.subagents && (ev.who === 'subagent' || ev.who === 'teammate' || ev.who === 'worker'))
     return 'off';
   if (endsTurn && ev.remote && settings.remoteTurnEnds === false) return 'off';
-  const key = `${kind}:${ev.target}`;
+  const key = kind === 'attention' ? `${kind}:${ev.cause}:${ev.target}` : `${kind}:${ev.target}`;
   const prev = last.get(key);
   const cooldown = push && kind === 'attention' ? PUSH_ATTENTION_COOLDOWN_MS : NOTICE_COOLDOWN_MS;
   // U-49: a pushed message is never dropped for coming soon after another (its tag makes the

@@ -3,8 +3,9 @@
  * Chromium (--disable-gpu). Four Claude Code sessions (a `sleep` each, as run-activity.ts does) whose
  * transcripts carry:
  * - `table`: a table model (claude-opus-5), 150k tokens: the window is picked from the model name,
- *   so the nameplate reads "≈15%" and the hover says why;
- * - `stated`: a model id ending [1m]: the CLI stated the window, "15%" with no mark;
+ *   so the nameplate reads "≈41%" (150k of the 367k compaction point) and the hover says why;
+ * - `stated`: a model id ending [1m]: the API window suffix still uses Claude Code's estimated
+ *   compaction point, so the nameplate reads "≈41%" and the hover says why;
  * - `proxy`: a model the table does not know (glm-4.6), 52k tokens: tokens only, no bar, no percent;
  * - `relay`: 300k tokens, an auto compaction (412k before, 38k after in its record), a turn, a
  *   manual one: the daemon counts two, with the time, trigger and token counts of each.
@@ -177,7 +178,7 @@ async function main() {
     // The wire.
     const basis = (n: string) => lastOf('agentContextUsage', id[n])?.limitBasis;
     check(basis('table') === 'estimated', `table model: limitBasis ${basis('table')}`);
-    check(basis('stated') === 'reported', `[1m] model: limitBasis ${basis('stated')}`);
+    check(basis('stated') === 'estimated', `[1m] model: limitBasis ${basis('stated')}`);
     check(basis('proxy') === 'unknown', `unlisted model: limitBasis ${basis('proxy')}`);
     const log = lastOf('agentCompactions', id.relay) as { count: number; partial?: boolean; recent: Rec[] };
     check(!log.partial, 'a conversation read from the start is not a floor');
@@ -202,12 +203,12 @@ async function main() {
     // The nameplates.
     const meter = (n: string) => overlay(id[n]).locator('[data-testid="fatigue"]');
     const words = async (n: string) => (await meter(n).first().getAttribute('aria-valuetext')) ?? '';
-    check((await words('table')) === '피로도 ≈15% · 휴식 0', `table nameplate: "${await words('table')}"`);
-    check((await words('stated')) === '피로도 15% · 휴식 0', `[1m] nameplate: "${await words('stated')}"`);
+    check((await words('table')) === '피로도 ≈41% · 휴식 0', `table nameplate: "${await words('table')}"`);
+    check((await words('stated')) === '피로도 ≈41% · 휴식 0', `[1m] nameplate: "${await words('stated')}"`);
     check((await meter('proxy').count()) === 0, 'unknown: no fatigue bar to mislead');
     const hint = async (n: string) => (await meter(n).first().getAttribute('title')) ?? '';
     check((await hint('table')).includes('추정: 모델 이름으로'), `table: the hover says why (${await hint('table')})`);
-    check((await hint('stated')) === '', '[1m]: no hover note');
+    check((await hint('stated')).includes('추정: 모델 이름으로'), `[1m]: the hover says why (${await hint('stated')})`);
     check((await words('relay')).endsWith('휴식 2'), `relay nameplate: "${await words('relay')}" (the daemon counted two)`);
     await shot('01-office-nameplates');
 
@@ -244,7 +245,7 @@ async function main() {
 
     sheet = await openStat('table');
     r = await rows();
-    check(r.fatigue?.text.includes('≈15%') && (r.fatigue?.hint ?? '').includes('추정'), `table stat: ${r.fatigue?.text}`);
+    check(r.fatigue?.text.includes('≈41%') && (r.fatigue?.hint ?? '').includes('추정'), `table stat: ${r.fatigue?.text}`);
     await shot('03-stat-table-estimated');
     await closeStat();
 

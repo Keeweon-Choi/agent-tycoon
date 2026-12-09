@@ -93,6 +93,12 @@ export const DEFAULT_MAX_CONTEXT_TOKENS = 200_000;
  *  context observed so far wins; beyond the last tier we round up to a whole
  *  multiple of it, so an unknown future window still reads under 100%. */
 export const CONTEXT_WINDOW_TIERS = [200_000, 1_000_000] as const;
+/** Shorter than the shortest prompt-cache lifetime, so an idle cache-expiry
+ *  compaction is never learned; a threshold compaction after a longer pause is
+ *  simply not learned from. */
+export const COMPACTION_LEARN_GAP_MS = 5 * 60_000;
+/** An older point may predate a Claude Code change, so the table estimate is safer. */
+export const COMPACTION_LEARN_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 /** The newest compactions kept (and sent) per agent. Older ones are only in the count. */
 export const COMPACTION_LOG_KEPT = 5;
 /** How much of a transcript's tail to read when seeding an agent's context on

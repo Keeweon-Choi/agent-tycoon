@@ -34,6 +34,8 @@ import {
 import type { RoomRef } from './transcriptView.js';
 
 const u = (s: string) => Buffer.from(s, 'base64url');
+const NOTICE_TEST_T0 = 1_800_000_000_000;
+const ASK_AFTER_MS = 48_000;
 const hkdf = (ikm: Buffer, salt: Buffer, info: Buffer | string, len: number) =>
   Buffer.from(crypto.hkdfSync('sha256', ikm, salt, Buffer.from(info), len));
 
@@ -357,6 +359,28 @@ describe('PushService', () => {
     expect(t.posts).toHaveLength(1);
     const payload = JSON.parse(decrypt(t.posts[0].body, b.ua, b.auth).toString()) as PushPayload;
     expect(payload).toMatchObject({ title: '🔔 lead', body: '일을 마쳤어요' });
+  });
+
+  it('pushes a permission request shortly after the same agent asks a question', async () => {
+    const t = setup();
+    const b = browser();
+    t.service.opened(t.send, 'dev-1');
+    t.service.onClientMessage(b.msg, t.send, true);
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(NOTICE_TEST_T0);
+      t.agents.broadcast({ type: 'agentStatus', id: 7, status: 'waiting', question: true });
+      clock.mockReturnValue(NOTICE_TEST_T0 + ASK_AFTER_MS);
+      t.agents.broadcast({ type: 'agentToolPermission', id: 7 });
+      await flush();
+      expect(t.posts).toHaveLength(2);
+      expect(t.posts.map((p) => JSON.parse(decrypt(p.body, b.ua, b.auth).toString()) as PushPayload)).toMatchObject([
+        { title: '✋ lead' },
+        { title: '🔐 lead' },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   describe('C3: one notification per channel event', () => {

@@ -26,7 +26,7 @@ import {
   HomeGlyph,
   TerminalGlyph,
 } from './glyphs.js';
-import { goHome, panelToFront, pressIcon, useHud } from './hudStore.js';
+import { anyMaximized, goHome, panelToFront, pressIcon, useHud } from './hudStore.js';
 import type { WindowId } from './layout.js';
 import { iconStatus, layerZ, PANEL_IDS, type PanelId, status, type WinStatus } from './windowModel.js';
 
@@ -99,12 +99,6 @@ export function Badge({ count, testId, wait }: { count: number; testId?: string;
     </span>
   );
 }
-
-/** Some window fills the room (maximized and in sight). */
-const anyMaximized = (hud: ReturnType<typeof useHud>) =>
-  (Object.keys(hud.open) as WindowId[]).some(
-    (id) => hud.open[id] && !hud.minimized[id] && hud.layout.items[id]?.max === true,
-  );
 
 /** The dock: the screens' buttons in one floating row at the bottom centre. */
 export function Dock({

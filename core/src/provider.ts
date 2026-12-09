@@ -7,7 +7,6 @@
  * speculation.
  */
 
-import type { ContextLimitBasis } from './messages.js';
 import type { TeamProvider } from './teamProvider.js';
 
 // ── Normalized Events (all provider types produce these) ──────
@@ -108,17 +107,12 @@ export interface HookProvider {
 
   /** Context window, in tokens, for a model id this CLI reports in its
    *  transcripts. Transcripts state token usage but never the limit it counts
-   *  against, so only the provider can say — and getting it wrong is visible:
-   *  the office renders usage/window as a context gauge over every character.
+   *  against, so only the provider can say — for a CLI that compacts on its own,
+   *  this is its compaction point. Getting it wrong is visible: the office
+   *  renders usage/window as a context gauge over every character.
    *  Return undefined for an unrecognized model; the runtime then keeps its
    *  previous estimate and widens it if a context ever exceeds it. */
   contextWindowForModel?(model: string | undefined): number | undefined;
-  /** Where that window comes from: `reported` (the CLI stated it, e.g. a model id
-   *  ending `[1m]`), `estimated` (picked from the model's name), `unknown` (the
-   *  provider has no window for this model). Undefined: the id says nothing (no model,
-   *  a synthetic record). Without this method every named model counts as `unknown`. */
-  contextWindowBasis?(model: string | undefined): ContextLimitBasis | undefined;
-
   // ── Optional file fallback (heuristic mode) ──
 
   /** Session directories to scan. Undefined = no file fallback. */

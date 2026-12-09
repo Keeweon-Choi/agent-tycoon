@@ -180,7 +180,7 @@ async function main() {
       const detail = page.locator(`[data-testid="stat-detail"][data-agent-id="${leadId}"]`);
       await detail.waitFor({ timeout: 5_000 });
       const ctxLine = (await detail.getByTestId('stat-fatigue').textContent()) ?? '';
-      check(/피로도/.test(ctxLine) && /\(4[01]k \/ 1000k\)/.test(ctxLine), `desktop: the detail keeps the context numbers (opus window 1000k; ${ctxLine})`);
+      check(/피로도/.test(ctxLine) && /\(4[01]k \/ 367k\)/.test(ctxLine), `desktop: the detail keeps the context numbers (opus compaction point 367k; ${ctxLine})`);
       await shot(page, 'desktop-working-dots-details');
       await page.locator('[data-modal-title] button').click();
       await detail.waitFor({ state: 'detached' });

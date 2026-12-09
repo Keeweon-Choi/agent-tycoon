@@ -4,7 +4,9 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { RENEW_FILL_PCT } from '../../constants.js';
-import { modelSwitch } from './agents/claude/claude.js';
+import { compactionWindow, type CompactPoint, resetRememberedCompactPoints } from '../../contextUsage.js';
+import { claudeProvider } from '../../providers/hook/claude/claude.js';
+import { modelSwitch, transcriptFillPct } from './agents/claude/claude.js';
 import type { ModelSwitch } from './agents/types.js';
 import { CompactionWatch } from './compactions.js';
 import type { ProjectRecord } from './registry.js';
@@ -27,7 +29,10 @@ describe('CompactionWatch', () => {
     events = [];
     nudges = [];
   });
-  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    resetRememberedCompactPoints();
+  });
 
   const project = { name: 'alpha', compactionNudge: 2 } as unknown as ProjectRecord;
   const holder = (): Live =>
@@ -66,6 +71,47 @@ describe('CompactionWatch', () => {
     expect(nudges).toEqual([['alpha', 2, RENEW_FILL_PCT + 1]]);
   });
 
+  it('keeps an unfinished oversized line linear and still counts its following boundary', () => {
+    const mib = 1024 * 1024;
+    const sizes = [16 * mib, 64 * mib];
+    const stamp = new Date().toISOString();
+    const assistant = JSON.stringify({
+      type: 'assistant',
+      timestamp: stamp,
+      message: { model: 'claude-opus-5', usage: { input_tokens: 1 } },
+    });
+    const boundary = JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      timestamp: stamp,
+      compactMetadata: { trigger: 'auto', preTokens: 330_000 },
+    });
+    const measure = (bytes: number): number => {
+      const transcript = path.join(dir, `linear-${bytes}.jsonl`);
+      const prefix = '{"type":"user","message":{"content":"';
+      const suffix = '"}}';
+      fs.writeFileSync(transcript, `${prefix}${'x'.repeat(bytes - prefix.length - suffix.length)}${suffix}\n${assistant}\n${boundary}\n`);
+      const samples = [0, 1].map(() => {
+        const linearWatch = new CompactionWatch({});
+        const start = process.hrtime.bigint();
+        linearWatch.check([project], () =>
+          ({
+            kind: 'background',
+            sessionId,
+            agent: { compaction: { mark: MARK, fillPct: () => null }, transcript: () => transcript },
+          }) as unknown as Live,
+        );
+        expect(linearWatch.countFor('alpha', sessionId)).toBe(1);
+        return Number(process.hrtime.bigint() - start);
+      });
+      return Math.min(...samples);
+    };
+
+    const t16 = measure(sizes[0]);
+    const t64 = measure(sizes[1]);
+    expect(t64).toBeLessThan(8 * t16);
+  });
+
   it('T-96: a later boundary before any refill nudges once with no fill (null), not a made-up one', () => {
     fs.writeFileSync(file, `{"t":${MARK}}\n`);
     check(); // first look
@@ -78,6 +124,190 @@ describe('CompactionWatch', () => {
     fs.appendFileSync(file, `{"t":${MARK}}\n`);
     check();
     expect(nudges).toEqual([['alpha', 3, null]]); // once
+  });
+
+  it('learns threshold boundaries, not idle cache-expiry ones, before measuring the renew refill', () => {
+    const started = Date.parse('2026-12-09T00:00:00Z');
+    const stamp = (offset: number) => new Date(started + offset).toISOString();
+    const turn = (offset: number, tokens: number) =>
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: stamp(offset),
+        message: {
+          model: 'claude-opus-5',
+          usage: { cache_read_input_tokens: tokens },
+        },
+      });
+    const boundary = (offset: number, preTokens: number) =>
+      JSON.stringify({
+        type: 'system',
+        subtype: 'compact_boundary',
+        timestamp: stamp(offset),
+        compactMetadata: { trigger: 'auto', preTokens },
+      });
+    const realHolder = (): Live =>
+      ({
+        kind: 'background',
+        sessionId,
+        agent: { compaction: { mark: MARK, fillPct: transcriptFillPct }, transcript: () => file },
+      }) as unknown as Live;
+    const learnedWatch = new CompactionWatch({
+      event: (_t, _s, f) => events.push(f),
+      nudge: (n, c, p) => nudges.push([n, c, p]),
+      now: () => started + 60 * 60_000,
+    });
+
+    fs.writeFileSync(file, `${turn(0, 350_000)}\n${boundary(53 * 60_000, 354_553)}\n`);
+    learnedWatch.check([project], realHolder);
+    fs.appendFileSync(file, `${turn(54 * 60_000, 360_000)}\n${boundary(55 * 60_000, 368_421)}\n`);
+    learnedWatch.check([project], realHolder);
+    fs.appendFileSync(file, `${turn(56 * 60_000, 360_000)}\n${boundary(57 * 60_000, 368_415)}\n${turn(58 * 60_000, 315_000)}\n`);
+    expect(transcriptFillPct(file, { tokens: 368_415, model: 'claude-opus-5' })).toBe(86);
+    learnedWatch.check([project], realHolder);
+    expect(learnedWatch.countFor('alpha', 's1')).toBe(3);
+    expect(nudges).toEqual([['alpha', 3, 86]]);
+    learnedWatch.check([project], realHolder);
+    expect(nudges).toEqual([['alpha', 3, 86]]);
+  });
+
+  it('uses a learned point for the renew nudge instead of the provider table', () => {
+    const started = Date.now();
+    const stamp = (offset: number) => new Date(started + offset).toISOString();
+    const turn = (offset: number, tokens: number) =>
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: stamp(offset),
+        message: { model: 'claude-opus-5', usage: { cache_read_input_tokens: tokens } },
+      });
+    const boundary = (offset: number) =>
+      JSON.stringify({
+        type: 'system',
+        subtype: 'compact_boundary',
+        timestamp: stamp(offset),
+        compactMetadata: { trigger: 'auto', preTokens: 330_000 },
+      });
+    const realHolder = (): Live =>
+      ({
+        kind: 'background',
+        sessionId,
+        agent: {
+          compaction: {
+            mark: MARK,
+            fillPct: (_file: string, point?: CompactPoint) =>
+              Math.round((290_000 / (point?.tokens ?? 367_000)) * 100),
+          },
+          transcript: () => file,
+        },
+      }) as unknown as Live;
+    const learnedWatch = new CompactionWatch({
+      nudge: (n, c, p) => nudges.push([n, c, p]),
+      now: () => started + 4 * 60_000,
+    });
+
+    fs.writeFileSync(file, `${turn(0, 320_000)}\n${boundary(60_000)}\n`);
+    learnedWatch.check([project], realHolder);
+    fs.appendFileSync(file, `${turn(2 * 60_000, 320_000)}\n${boundary(3 * 60_000)}\n${turn(4 * 60_000, 290_000)}\n`);
+    learnedWatch.check([project], realHolder);
+
+    expect(nudges).toEqual([['alpha', 2, 88]]);
+  });
+
+  it('learns the assistant record model, not a later tool input model', () => {
+    const stamp = new Date().toISOString();
+    const assistant = JSON.stringify({
+      type: 'assistant',
+      timestamp: stamp,
+      message: {
+        model: 'claude-opus-5-5',
+        content: [{ type: 'tool_use', input: { model: 'sonnet' } }],
+        usage: { input_tokens: 1 },
+      },
+    });
+    const boundary = JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      timestamp: stamp,
+      compactMetadata: { trigger: 'auto', preTokens: 330_000 },
+    });
+    fs.writeFileSync(file, `${assistant}\n${boundary}\n`);
+
+    new CompactionWatch({}).check([project], holder);
+
+    expect(compactionWindow('claude-opus-5-5', undefined, claudeProvider)).toEqual({
+      window: 330_000,
+      basis: 'reported',
+    });
+    expect(compactionWindow('sonnet', undefined, claudeProvider).basis).toBe('unknown');
+  });
+
+  it('does not use an idle cache-expiry boundary to renew at 302k', () => {
+    const started = Date.parse('2026-12-09T00:00:00Z');
+    const stamp = (offset: number) => new Date(started + offset).toISOString();
+    const turn = (offset: number, tokens: number) =>
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: stamp(offset),
+        message: { model: 'claude-opus-5', usage: { cache_read_input_tokens: tokens } },
+      });
+    const boundary = (offset: number, trigger: 'auto' | 'manual', preTokens: number) =>
+      JSON.stringify({
+        type: 'system',
+        subtype: 'compact_boundary',
+        timestamp: stamp(offset),
+        compactMetadata: { trigger, preTokens },
+      });
+    // The fixture's own clock: against the wall clock the seven-day rule would refuse every point a week
+    // from now and this test would pass without the gap rule.
+    const idleWatch = new CompactionWatch({
+      nudge: (n, c, p) => nudges.push([n, c, p]),
+      now: () => started + 60 * 60_000,
+    });
+    const realHolder = (): Live =>
+      ({
+        kind: 'background',
+        sessionId,
+        agent: { compaction: { mark: MARK, fillPct: transcriptFillPct }, transcript: () => file },
+      }) as unknown as Live;
+
+    fs.writeFileSync(file, `${turn(0, 350_000)}\n${boundary(53 * 60_000, 'auto', 354_553)}\n`);
+    idleWatch.check([project], realHolder);
+    fs.appendFileSync(file, `${boundary(54 * 60_000, 'manual', 354_553)}\n${turn(55 * 60_000, 302_000)}\n`);
+    idleWatch.check([project], realHolder);
+    expect(nudges).toEqual([]);
+  });
+
+  it('learns a six-day point but not an eight-day point', () => {
+    const now = Date.parse('2026-12-09T12:00:00Z');
+    const day = 24 * 60 * 60_000;
+    const writePoint = (age: number) => {
+      const turnAt = now - age - 60_000;
+      fs.writeFileSync(
+        file,
+        `${JSON.stringify({
+          type: 'assistant',
+          timestamp: new Date(turnAt).toISOString(),
+          message: { model: 'claude-opus-5', usage: { input_tokens: 1 } },
+        })}\n${JSON.stringify({
+          type: 'system',
+          subtype: 'compact_boundary',
+          timestamp: new Date(now - age).toISOString(),
+          compactMetadata: { trigger: 'auto', preTokens: 330_000 },
+        })}\n`,
+      );
+      new CompactionWatch({ now: () => now }).check([project], holder);
+    };
+
+    writePoint(8 * day);
+    expect(compactionWindow('claude-opus-5', undefined, claudeProvider)).toEqual({
+      window: 367_000,
+      basis: 'estimated',
+    });
+    resetRememberedCompactPoints();
+    writePoint(6 * day);
+    expect(compactionWindow('claude-opus-5', undefined, claudeProvider)).toEqual({
+      window: 330_000,
+      basis: 'reported',
+    });
   });
 
   it('counts a project without compactionNudge too, and never nudges it', () => {

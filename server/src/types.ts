@@ -1,4 +1,5 @@
 import type { CompactionRecord, ContextLimitBasis } from '../../core/src/messages.js';
+import type { CompactPoint } from './contextUsage.js';
 
 export interface AgentState {
   id: number;
@@ -74,6 +75,12 @@ export interface AgentState {
   /** Where `maxContextTokens` comes from (the newest model named in the transcript);
    *  undefined until a model is seen, which reads as `unknown`. */
   limitBasis?: ContextLimitBasis;
+  /** The threshold the current conversation's auto compaction proved. */
+  compactAt?: CompactPoint;
+  /** Most recent main-chain assistant turn, used to distinguish threshold compactions from idle cache expiry. */
+  lastTurnAt?: number;
+  /** Model of `lastTurnAt`; a boundary has no model of its own. */
+  lastTurnModel?: string;
   /** The compactions counted in this transcript (its `compact_boundary` records): the
    *  count (`partial`: only the tail was in reach, so at least this many) and the newest
    *  COMPACTION_LOG_KEPT. Starts over with a new transcript; not persisted. */

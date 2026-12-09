@@ -2,7 +2,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import type { ContextLimitBasis } from '../../../../../core/src/messages.js';
 import { normalizeProjectPath } from '../../../../../core/src/normalizeProjectPath.js';
 import type { AgentEvent, HookProvider } from '../../../../../core/src/provider.js';
 import { maskText } from '../../../agent-tycoon/mask.js';
@@ -21,10 +20,10 @@ import { claudeTeamProvider } from './claudeTeamProvider.js';
 import { CONSENT_DISCLOSURE, CONSENT_INSTALL_HEADLINE } from './consentCopy.js';
 import {
   CLAUDE_KNOWN_CONTEXT_MODEL_PATTERN,
-  CLAUDE_LARGE_CONTEXT_WINDOW,
+  CLAUDE_LARGE_COMPACT_POINT,
   CLAUDE_REPORTED_LARGE_WINDOW_PATTERN,
+  CLAUDE_SMALL_COMPACT_POINT,
   CLAUDE_SMALL_CONTEXT_MODEL_PATTERN,
-  CLAUDE_SMALL_CONTEXT_WINDOW,
 } from './constants.js';
 
 // ── formatToolStatus: moved from src/transcriptParser.ts ──
@@ -285,24 +284,18 @@ export function isNoResponsePlaceholder(model: unknown, text: unknown): boolean 
  *
  * Claude Code writes the model id on every assistant record but never the
  * limit, so this table is the only thing standing between the context gauge and a
- * wrong denominator -- assuming 200k for a 1M model reads five times too full.
+ * wrong denominator -- the gauge follows where the CLI compacts, not the API's
+ * advertised context window.
  * A model the table does not know returns undefined: the runtime then says the
  * limit is unknown instead of adopting a guess.
  */
 export function contextWindowForModel(model: string | undefined): number | undefined {
   if (!model || model === CLAUDE_SYNTHETIC_MODEL) return undefined;
-  if (CLAUDE_REPORTED_LARGE_WINDOW_PATTERN.test(model)) return CLAUDE_LARGE_CONTEXT_WINDOW;
+  if (CLAUDE_REPORTED_LARGE_WINDOW_PATTERN.test(model)) return CLAUDE_LARGE_COMPACT_POINT;
   if (!CLAUDE_KNOWN_CONTEXT_MODEL_PATTERN.test(model)) return undefined;
   return CLAUDE_SMALL_CONTEXT_MODEL_PATTERN.test(model)
-    ? CLAUDE_SMALL_CONTEXT_WINDOW
-    : CLAUDE_LARGE_CONTEXT_WINDOW;
-}
-
-/** Whether that window was stated (`[1m]` on the id) or picked from the model's name. */
-export function contextWindowBasis(model: string | undefined): ContextLimitBasis | undefined {
-  if (!model || model === CLAUDE_SYNTHETIC_MODEL) return undefined;
-  if (CLAUDE_REPORTED_LARGE_WINDOW_PATTERN.test(model)) return 'reported';
-  return CLAUDE_KNOWN_CONTEXT_MODEL_PATTERN.test(model) ? 'estimated' : 'unknown';
+    ? CLAUDE_SMALL_COMPACT_POINT
+    : CLAUDE_LARGE_COMPACT_POINT;
 }
 
 // ── The provider ──
@@ -325,7 +318,6 @@ export const claudeProvider: HookProvider = {
   subagentToolNames: new Set(['Task', 'Agent']),
   readingTools: new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch']),
   contextWindowForModel,
-  contextWindowBasis,
 
   getSessionDirs,
   getAllSessionRoots,

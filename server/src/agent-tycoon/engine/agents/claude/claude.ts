@@ -20,8 +20,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { koText, refused } from '../../../../../../core/src/agent-tycoon/serverText.js';
-import { extractContextTokens, readTranscriptTail } from '../../../../contextUsage.js';
-import { contextWindowForModel } from '../../../../providers/hook/claude/claude.js';
+import type { CompactPoint } from '../../../../contextUsage.js';
+import { compactionWindow, extractContextTokens, readTranscriptTail } from '../../../../contextUsage.js';
+import { claudeProvider } from '../../../../providers/hook/claude/claude.js';
 import type { ClaudeSession } from '../../../providers/claudeProvider.js';
 import {
   CLAUDE_TIMEOUT_MS,
@@ -234,7 +235,7 @@ export const COMPACT_MARK = '"subtype":"compact_boundary"';
 
 /** The newest main-chain usage snapshot in a transcript tail, as a percent;
  *  null when a compaction came after it (that usage is the context it emptied). */
-export function transcriptFillPct(file: string): number | null {
+export function transcriptFillPct(file: string, learned?: CompactPoint): number | null {
   const text = readTranscriptTail(file);
   if (text === null) return null;
   for (const line of text.split('\n').reverse()) {
@@ -254,7 +255,7 @@ export function transcriptFillPct(file: string): number | null {
     if (record.isSidechain) continue;
     const tokens = extractContextTokens(record);
     if (tokens <= 0) continue;
-    const window = contextWindowForModel(record.message?.model);
+    const { window } = compactionWindow(record.message?.model, learned, claudeProvider);
     return window === undefined ? null : Math.min(100, Math.round((tokens / window) * 100));
   }
   return null;

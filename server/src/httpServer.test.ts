@@ -12,6 +12,7 @@ import {
   entryModuleSrc,
   type HttpServerHandle,
   webBuildFromStaticDir,
+  webBuildReader,
 } from './httpServer.js';
 
 describe('agentCreated', () => {
@@ -58,6 +59,25 @@ describe('standalone web build marker', () => {
     const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-web-build-'));
     try {
       expect(webBuildFromStaticDir(staticDir)).toBeUndefined();
+    } finally {
+      fs.rmSync(staticDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the current marker for each standalone socket and tolerates a removed page', () => {
+    const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-web-build-'));
+    const indexHtml = path.join(staticDir, 'index.html');
+    try {
+      fs.writeFileSync(indexHtml, '<script type="module" src="./assets/index-A.js"></script>');
+      const webBuild = webBuildReader({ embedded: false, staticDir });
+
+      expect(webBuild()).toBe('assets/index-A.js');
+
+      fs.writeFileSync(indexHtml, '<script type="module" src="./assets/index-B.js"></script>');
+      expect(webBuild()).toBe('assets/index-B.js');
+
+      fs.rmSync(indexHtml);
+      expect(webBuild()).toBeUndefined();
     } finally {
       fs.rmSync(staticDir, { recursive: true, force: true });
     }
