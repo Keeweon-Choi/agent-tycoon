@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fail, type Outcome } from './engineAction.js';
 import type { LeadTerm } from './leadSwap.js';
@@ -317,6 +317,135 @@ describe('T-95: the failed-renew notice', () => {
     expect(second.events[0]).toMatchObject({ ok: false, code: 'not_idle' });
     expect(c.inbox).toEqual([]);
     expect(fs.readdirSync(kept(c.home))).toEqual(['alpha.json.failed']);
+  });
+
+  describe("T-277: an owner's held message ends a renew that waits only for sub-agents", () => {
+    const MIN = 60_000;
+    afterEach(() => vi.useRealTimers());
+    // A fake clock (Date only): each poll moves it renewPollMs on, so the 30-minute wait runs in a moment.
+    function clocked(over: Partial<RenewalsDeps> & { status?: string } = {}) {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const t0 = Date.now();
+      let endedAt = 0;
+      const t = rig({
+        timing: { renewWaitMs: 30 * MIN, renewPollMs: 1_000 },
+        sleep: (ms) => (vi.setSystemTime(Date.now() + ms), new Promise((res) => setImmediate(res))),
+        subagents: () => 2,
+        subagentNames: () => ['x', 'y'],
+        event: (_t, _s, f) => ((endedAt = Date.now() - t0), t.events.push(f)),
+        ...over,
+      });
+      return { ...t, t0, after: () => endedAt };
+    }
+
+    it('(a) held 59 s when the wait ends: it waited the whole renewWaitMs, the usual reason', async () => {
+      const t = clocked({ ownerQueued: () => [{ id: 'q1', at: t.t0 + 30 * MIN - 59_000 }] });
+      await t.run();
+      expect(t.after()).toBe(30 * MIN);
+      expect(t.events[0]).toMatchObject({ code: 'not_idle', error: subagentsLeft(2, ['x', 'y']) });
+    });
+    it('(b) held 60 s with sub-agents counted: not_idle, the owner first, the old conversation told', async () => {
+      const t = clocked({ ownerQueued: () => [{ id: 'q1', at: t.t0 - 5 * MIN }] }); // older than the renew: held from its request
+      await t.run();
+      expect(t.after()).toBe(MIN);
+      const why =
+        '사장님 글이 기다리고 있어 새 대화로 넘기지 않았어요: 서브에이전트 2개(x, y)가 아직 끝나지 않았어요';
+      expect(t.events[0]).toMatchObject({ ok: false, code: 'not_idle', error: why });
+      expect(t.told).toHaveLength(1);
+      expect(t.told[0][1]).toContain(why);
+      expect(t.told[0][1]).toContain('SendMessage'); // the sub-agent hint
+      const unknown = clocked({
+        subagents: () => null,
+        ownerQueued: () => [{ id: 'q1', at: unknown.t0 }],
+      });
+      await unknown.run();
+      expect(unknown.events[0]).toMatchObject({
+        error:
+          '사장님 글이 기다리고 있어 새 대화로 넘기지 않았어요: 서브에이전트가 몇 개 도는지 아직 몰라요',
+      });
+    });
+    it('(c) no owner message: waits to renewWaitMs as before; while the turn runs nothing changes', async () => {
+      const none = clocked({ ownerQueued: () => [] });
+      await none.run();
+      expect(none.after()).toBe(30 * MIN);
+      const busy = clocked({ status: 'busy', ownerQueued: () => [{ id: 'q1', at: busy.t0 }] });
+      await busy.run();
+      expect(busy.after()).toBe(30 * MIN);
+      expect(busy.events[0]).toMatchObject({ error: '턴이 끝나지 않아 새 대화로 넘기지 않았어요' });
+    });
+    it("(d) a message being edited, taken back, lost, already pasted or in the inbox does not end it (an agent's or the engine's is not in queuedFor)", async () => {
+      const rows = [
+        { id: 'q1', held: true },
+        { id: 'q2', cancelled: true },
+        { id: 'q3', failed: true },
+        { id: 'q4', typed: true },
+        { id: 'inbox:20261210-000000-abcd.md' },
+      ];
+      for (const row of rows) {
+        const t = clocked({ ownerQueued: () => [{ ...row, at: t.t0 }] });
+        await t.run();
+        expect(t.after()).toBe(30 * MIN);
+        expect(t.events[0]).toMatchObject({ error: subagentsLeft(2, ['x', 'y']) });
+        vi.useRealTimers();
+      }
+      const plain = clocked({
+        ownerQueued: () => [
+          { id: 'q5', at: plain.t0 },
+          ...rows.map((r) => ({ ...r, at: plain.t0 })),
+        ],
+      });
+      await plain.run();
+      expect(plain.after()).toBe(MIN);
+    });
+    it('(e) a resumed renew (old requestedAt) with the count unknown counts the 60 s from this run', async () => {
+      const resumed = (subagents: () => number | null) => {
+        const t = clocked({ subagents, ownerQueued: () => [{ id: 'q1', at: t.t0 - 10 * MIN }] });
+        queued(t.home, { queued: false, phase: 'waiting', requestedAt: t.t0 - 10 * MIN });
+        t.r.resume();
+        return t;
+      };
+      let polls = 0;
+      const known = resumed(() => (polls++ === 0 ? null : 0)); // unknown at the first poll, then none
+      await known.done();
+      expect(known.events[0]).toMatchObject({ ok: true });
+      vi.useRealTimers();
+      const unknown = resumed(() => null);
+      await unknown.done();
+      expect(unknown.after()).toBe(MIN);
+      expect(unknown.events[0]).toMatchObject({
+        ok: false,
+        code: 'not_idle',
+        error:
+          '사장님 글이 기다리고 있어 새 대화로 넘기지 않았어요: 서브에이전트가 몇 개 도는지 아직 몰라요',
+      });
+    });
+  });
+
+  it('T-277: a failure notice still queued is taken back when the next renew is accepted; a delivered one is left alone', async () => {
+    const queue = new Set<string>();
+    const live = { kind: 'background', status: 'busy' };
+    const t = rig({
+      holder: () => live as unknown as Live,
+      failed: (_n, text) => queue.add(text),
+      takeInbox: (_n, text) => queue.delete(text),
+    });
+    await t.run(); // not_idle: the notice waits in the queue
+    expect(queue.size).toBe(1);
+    live.status = 'idle';
+    expect(t.r.request('alpha', 'HANDOFF', 'cli')).toEqual({ ok: true });
+    expect(queue.size).toBe(0);
+    expect(t.logs).toContain('renew "alpha": the last failure notice taken back');
+    await vi.waitFor(() => expect(t.events).toHaveLength(2));
+    expect(t.events[1]).toMatchObject({ ok: true });
+
+    const taken: string[] = [];
+    const d = rig({ status: 'busy', takeInbox: (_n, text) => (taken.push(text), false) });
+    await d.run(); // told; then delivered before the next renew
+    expect(d.r.request('alpha', 'HANDOFF', 'cli')).toEqual({ ok: true });
+    expect(taken).toEqual([d.told[0][1]]); // asked once, found nothing: nothing else happens
+    expect(d.logs.filter((l) => l.includes('taken back'))).toEqual([]);
+    d.r.cancel('alpha');
+    await vi.waitFor(() => expect(d.events).toHaveLength(2));
   });
 
   it('success and a cancel before queuing tell nobody', async () => {

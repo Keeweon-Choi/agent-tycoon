@@ -119,7 +119,7 @@ import {
   saveRegistry,
   sessionName,
 } from './registry.js';
-import { Renewals, type RenewRecord } from './renewals.js';
+import { Renewals, type RenewalsDeps, type RenewRecord } from './renewals.js';
 import { ReviveGuard } from './reviveGuard.js';
 import { AGTY_BIN_DIR, agtyBinPath, cleanEnv, findSystemdRun } from './sessionEnv.js';
 import {
@@ -269,6 +269,8 @@ export interface EngineOptions {
   asking?: (name: string) => boolean;
   /** The counted sub-agents' names (sidecar descriptions), for a renew's not_idle reason. */
   subagentNames?: (name: string) => string[];
+  /** T-277: the owner's messages waiting for `name`: a renew waiting only for sub-agents gives way to them. */
+  ownerQueued?: RenewalsDeps['ownerQueued'];
   briefing?: (project: string) => {
     tasks: BoardTask[];
     running: string[];
@@ -410,6 +412,7 @@ export class Engine {
       compose: (p, r, h) => this.renewCompose(p, r, h),
       ...(this.opts.subagents && { subagents: this.opts.subagents }),
       ...(this.opts.subagentNames && { subagentNames: this.opts.subagentNames }),
+      ...(this.opts.ownerQueued && { ownerQueued: this.opts.ownerQueued }),
       failed: (...a) => this.opts.renewFailed?.(...a),
     });
     this.watcher = new EngineWatch({

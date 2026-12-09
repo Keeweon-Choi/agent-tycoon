@@ -102,6 +102,9 @@ export function liveBackgroundAgents(
       for (const id of endedSpawns(notice, live, spawnOf)) live.delete(id);
       continue;
     }
+    // T-277: launches and resumes only from the conversation's own user records. An `api-request-blob`
+    // (a copy of a request's messages, written again after a compaction) would revive a spawn its notice ended.
+    if (rec.type !== 'user') continue;
     const blocks = rec.message?.content;
     if (!Array.isArray(blocks)) continue;
     for (const b of blocks as Array<Record<string, unknown>>) {

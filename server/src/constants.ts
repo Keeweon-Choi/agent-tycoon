@@ -758,6 +758,9 @@ export const BACKGROUND_SCAN_BYTES = 8 * 1024 * 1024;
  *  real wait seen was 34 minutes; work that runs longer belongs in `agty job`, which outlives the
  *  session. */
 export const BACKGROUND_WAITING_MAX_MS = 60 * 60 * 1000;
+/** T-277: a renew whose Lead's turn is over and that waits only for background sub-agents gives up
+ *  (not_idle) once a message from the owner has been held this long: the old conversation answers. */
+export const RENEW_OWNER_WAIT_MAX_MS = 60_000;
 
 // ── BRN K3: the agent query tools (read only; BRN Appendix A.4, v0.1 Q12) ──
 /** Query calls an agent may make a minute (every query tool together), and the window. */

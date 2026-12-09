@@ -542,16 +542,19 @@ function isRunningSpawn(jsonlPath: string, finished: boolean | undefined, now: n
   if (age > BACKGROUND_RECOVERY_OPEN_TOOL_MAX_MS) return false;
   const open = new Set<unknown>();
   for (const line of (readTranscriptTail(jsonlPath) ?? '').split('\n')) {
-    let content: unknown;
+    let rec: { type?: unknown; message?: { content?: unknown } } | null;
     try {
-      content = (JSON.parse(line) as { message?: { content?: unknown } })?.message?.content;
+      rec = JSON.parse(line) as typeof rec;
     } catch {
       continue;
     }
+    const content = rec?.message?.content;
     if (!Array.isArray(content)) continue;
+    // T-277: the conversation's own records only: an `api-request-blob` copy of an old tool_use,
+    // written after its result, would leave a finished call open.
     for (const b of content as Array<{ type?: string; id?: unknown; tool_use_id?: unknown }>) {
-      if (b?.type === 'tool_use') open.add(b.id);
-      else if (b?.type === 'tool_result') open.delete(b.tool_use_id);
+      if (b?.type === 'tool_use' && rec?.type === 'assistant') open.add(b.id);
+      else if (b?.type === 'tool_result' && rec?.type === 'user') open.delete(b.tool_use_id);
     }
   }
   return open.size > 0;

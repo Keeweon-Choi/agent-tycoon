@@ -349,6 +349,23 @@ describe('messages', () => {
     expect(typed[0]).toMatch(new RegExp(`^\\[사장 · 메신저 · [^\\]]+\\] ⟨m:${id}⟩\\n나중에 봐 줘$`));
   });
 
+  it("T-277: queuedFor (what a renew gives way to) lists the owner's words only, not an agent's or the engine's", async () => {
+    const r = rig();
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy' });
+    await r.m.send(send('alpha', '에이전트 글'));
+    await r.m.send({
+      to: 'alpha',
+      text: '엔진 알림',
+      ifIdle: false,
+      from: null,
+      source: 'engine',
+      notice: 'action',
+    });
+    await r.m.send(boss('alpha', '사장 글'));
+    expect(r.queueFiles()).toHaveLength(3);
+    expect(r.m.queuedFor('alpha').map((q) => q.text)).toEqual(['사장 글']);
+  });
+
   it('C2: a queue file from before C2 (no id) is left as it is and goes in unmarked', async () => {
     const r = rig();
     const created = Date.parse('2026-10-21T23:00:00+09:00');
@@ -2858,6 +2875,50 @@ describe('TYPIST-STALE: stale input, piled notices and a queue that waits past t
     expect(r.readInbox('alpha')).toEqual(['first', 'last']);
     expect(r.m.takeInbox('alpha', 'missing')).toBe(false);
     expect(r.readInbox('alpha')).toEqual(['first', 'last']);
+  });
+
+  it("T-277: takes back a daemon notice still queued (a renew's failure), never the owner's words of the same text", async () => {
+    const r = rig();
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy' });
+    await r.m.send(boss('alpha', '같은 글'));
+    await r.m.send({
+      to: 'alpha',
+      text: '같은 글',
+      ifIdle: false,
+      from: null,
+      source: 'engine',
+      notice: 'action',
+    });
+    expect(r.queueFiles()).toHaveLength(2);
+    expect(r.m.takeInbox('alpha', '같은 글')).toBe(true);
+    expect(r.m.queued.map((q) => q.source)).toEqual(['messenger:mac']);
+    expect(r.queueFiles()).toHaveLength(1);
+    expect(r.m.takeInbox('alpha', '같은 글')).toBe(false); // gone (or delivered): nothing else happens
+  });
+
+  it("T-277: an inbox delivery of the same text is the inbox branch's: its file is taken back, not the delivery", () => {
+    const r = rig();
+    expect(r.m.writeInbox('alpha', 'handoff')).toBe(true);
+    r.m.deliverInbox('alpha'); // queued as an engine item naming its inbox file
+    expect(r.m.queued).toEqual([
+      expect.objectContaining({ source: 'engine', text: 'handoff', inbox: expect.any(Array) }),
+    ]);
+    expect(r.m.takeInbox('alpha', 'handoff')).toBe(true);
+    expect(r.readInbox('alpha')).toEqual([]);
+  });
+
+  it('T-277: a notice being typed is not taken back', async () => {
+    let release: () => void = () => undefined;
+    const r = rig({ type: () => new Promise((res) => (release = () => res('typed'))) });
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy' });
+    await r.m.send({ to: 'alpha', text: 'notice', ifIdle: false, from: null, source: 'engine' });
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    const tick = r.m.tick();
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    expect(r.m.takeInbox('alpha', 'notice')).toBe(false);
+    expect(r.m.queued).toHaveLength(1);
+    release();
+    await tick;
   });
 
   it('a new revive notice replaces one still waiting in the inbox; other inbox files stay (negative: without replaces both pile up)', () => {

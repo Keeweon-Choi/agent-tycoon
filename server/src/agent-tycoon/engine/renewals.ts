@@ -7,7 +7,7 @@ import * as path from 'path';
 
 import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import type { BrainRef } from '../../../../core/src/agent-tycoon/spec/trace.js';
-import { BACKGROUND_WAITING_MAX_MS } from '../../constants.js';
+import { BACKGROUND_WAITING_MAX_MS, RENEW_OWNER_WAIT_MAX_MS } from '../../constants.js';
 import { LABEL } from '../labels.js';
 import { turnEnded } from '../providers/claudeProvider.js';
 import { fail, type Outcome } from './engineAction.js';
@@ -146,17 +146,21 @@ export function renewFailedText(code: string, error: string, kept: string | null
   return `[${LABEL}] 새 대화로 넘기지 못했다(${code}): ${error}. 새 대화는 만들어지지 않았고 이 대화가 그대로 이어진다. ${where} ${subs} ${next}`.replace(/ {2,}/g, ' ');
 }
 
-const SUBAGENTS_LEFT = /^서브에이전트 \d+개/;
+const SUBAGENTS_LEFT = /서브에이전트 \d+개/;
 /** Names shown in a not_idle reason, and the characters kept of each. */
 const SUBAGENT_NAMES_MAX = 3;
 const SUBAGENT_NAME_CHARS = 40;
 
 /** The not_idle reason while `n` sub-agents are counted, naming the first ones (`names`). */
-export function subagentsLeft(n: number, names: string[]): string {
+export function subagentsLeft(
+  n: number,
+  names: string[],
+  tail = '가 끝나지 않아 새 대화로 넘기지 않았어요',
+): string {
   const shown = names.slice(0, SUBAGENT_NAMES_MAX).map((s) => Array.from(s).slice(0, SUBAGENT_NAME_CHARS).join(''));
   const rest = Math.max(0, n - shown.length);
   const list = shown.length ? `(${shown.join(', ')}${rest ? ` 외 ${rest}개` : ''})` : '';
-  return `서브에이전트 ${n}개${list}가 끝나지 않아 새 대화로 넘기지 않았어요`;
+  return `서브에이전트 ${n}개${list}${tail}`;
 }
 
 export interface RenewalsDeps {
@@ -198,6 +202,15 @@ export interface RenewalsDeps {
   subagents?: (name: string) => number | null;
   /** The counted sub-agents' names (their sidecar descriptions), for the not_idle reason. */
   subagentNames?: (name: string) => string[];
+  /** T-277: the owner's messages waiting for `name` (the messenger's queuedFor rows). */
+  ownerQueued?: (name: string) => Array<{
+    id: string;
+    at: number;
+    held?: boolean;
+    cancelled?: boolean;
+    failed?: boolean;
+    typed?: boolean;
+  }>;
   /** T-95: tell `name`'s still-running conversation that its renew failed (once, `text` whole). */
   failed?: (name: string, text: string) => void;
 }
@@ -207,6 +220,9 @@ export class Renewals {
   private readonly renewals = new Set<string>();
   /** TOKEN-GUARD (S-02): pending renewals a person stopped: they end without a new conversation. */
   private readonly renewCancel = new Set<string>();
+  /** T-277: the last failure notice told to each agent; a later accepted renew takes it back while it
+   *  still waits (its "renew again" is moot). ponytail: in memory, a daemon restart forgets it. */
+  private readonly failedNotice = new Map<string, string>();
 
   constructor(private readonly deps: RenewalsDeps) {}
 
@@ -285,6 +301,12 @@ export class Renewals {
       return { ok: false, code: 'busy', error: koText('project_busy_quoted', { name }) };
     if (this.deps.renaming?.(name))
       return { ok: false, code: 'rename_pending', error: koText('rename_pending', { name }) };
+    const told = this.failedNotice.get(name);
+    if (told !== undefined) {
+      this.failedNotice.delete(name);
+      if (this.deps.takeInbox?.(name, told))
+        this.deps.log(`renew "${name}": the last failure notice taken back`);
+    }
     // A failed one's record is replaced (its handoff stays in the inbox, before this one).
     const r: RenewRecord = {
       v: 1,
@@ -472,7 +494,11 @@ export class Renewals {
     });
     // After the pending mark is gone: the messenger drops a `nudge` while a renewal is pending, and
     // this notice has no `kind`, so that rule never touches it.
-    if (!ok && code && TELL_LEAD.has(code)) this.deps.failed?.(p.name, renewFailedText(code, error ?? '', kept, r.file ?? null));
+    if (!ok && code && TELL_LEAD.has(code)) {
+      const text = renewFailedText(code, error ?? '', kept, r.file ?? null);
+      this.failedNotice.set(p.name, text);
+      this.deps.failed?.(p.name, text);
+    }
     this.deps.refresh();
   }
 
@@ -488,6 +514,7 @@ export class Renewals {
     // ended turn whose run_in_background shell lives on: stopping the session ends it anyway.
     // K1 (G6): a background sub-agent the Lead started would not: the renew waits for it too.
     const end = r.requestedAt + this.deps.timing.renewWaitMs;
+    const runStart = Date.now(); // a resumed renew keeps its old requestedAt
     let h: Live | null;
     let subs: number | null = 0;
     const cancelled = 'cancelled';
@@ -510,6 +537,32 @@ export class Renewals {
             `renew "${p.name}": ${n === null ? 'waits until its background sub-agents are known' : `waits for ${n} background sub-agent(s)`}`,
           );
         subs = n;
+        // T-277: only sub-agents are left, and an owner's message this renew holds back has waited
+        // too long: the old conversation answers it instead. Only rows the tick would type once the
+        // renew is gone: not one being edited (held), taken back (cancelled), lost and waiting for
+        // 다시 보내기 (failed), already pasted (typed), or in the inbox (it waits for a start).
+        const at = (this.deps.ownerQueued?.(p.name) ?? [])
+          .filter(
+            (q) => !q.held && !q.cancelled && !q.failed && !q.typed && !q.id.startsWith('inbox:'),
+          )
+          .map((q) => q.at);
+        // While the count is unknown, the wait counts from this run too (a restart's first polls).
+        const since = Math.max(r.requestedAt, Math.min(...at), n === null ? runStart : 0);
+        if (at.length && Date.now() - since >= RENEW_OWNER_WAIT_MAX_MS)
+          return finish(
+            false,
+            null,
+            'not_idle',
+            `사장님 글이 기다리고 있어 새 대화로 넘기지 않았어요: ${
+              n === null
+                ? '서브에이전트가 몇 개 도는지 아직 몰라요'
+                : subagentsLeft(
+                    n,
+                    this.deps.subagentNames?.(p.name) ?? [],
+                    '가 아직 끝나지 않았어요',
+                  )
+            }`,
+          );
       } else subs = 0;
       if (Date.now() >= end)
         return finish(

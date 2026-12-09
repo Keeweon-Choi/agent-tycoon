@@ -890,6 +890,7 @@ export class Office {
             return id !== null && !!this.permission.cardFor(id);
           },
           subagentNames: (name) => (this.renewSubagents(name) ?? []).flatMap((s) => (s.description ? [s.description] : [])),
+          ownerQueued: (name) => this.messenger?.queuedFor(name) ?? [],
           // D3b: the new Lead's first prompt (Tasks, running work, recent events).
           briefing: (project) => ({
             tasks: this.tasks.list({ project }),

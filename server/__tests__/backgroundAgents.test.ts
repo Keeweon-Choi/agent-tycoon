@@ -9,7 +9,11 @@ import { RosterStore } from '../src/agent-tycoon/roster.js';
 import { TempStaff } from '../src/agent-tycoon/tempStaff.js';
 import { AgentRuntime } from '../src/agentRuntime.js';
 import { AgentStateStore } from '../src/agentStateStore.js';
-import { BACKGROUND_WAITING_MAX_MS } from '../src/constants.js';
+import {
+  BACKGROUND_RECOVERY_FRESH_MS,
+  BACKGROUND_RECOVERY_OPEN_TOOL_MAX_MS,
+  BACKGROUND_WAITING_MAX_MS,
+} from '../src/constants.js';
 import {
   recoverBackgroundAgents,
   scanForBackgroundAgentFiles,
@@ -700,6 +704,22 @@ describe('background spawns (teams OFF) classified by sidecar name', () => {
     age(jsonlPath, 12 * 60_000); // a long command: nothing written for 12 min
     watchLeadFromEof();
     expect(watch.isWatching(jsonlPath)).toBe(true);
+  });
+
+  it('T-277: does not recover a quiet spawn whose calls all have results, though a blob copies a tool_use after its result', () => {
+    const use = JSON.parse(subToolUseLine()) as { message: unknown };
+    const blob = JSON.stringify({
+      type: 'api-request-blob',
+      sessionId: 's',
+      hash: 'h1',
+      message: use.message,
+    });
+    const jsonlPath = seedSidecar({
+      transcriptLines: [subToolUseLine(), subToolResultLine(), blob],
+    });
+    age(jsonlPath, (BACKGROUND_RECOVERY_FRESH_MS + BACKGROUND_RECOVERY_OPEN_TOOL_MAX_MS) / 2);
+    expect(recoverBackgroundAgents(1, agents)).toBe(false);
+    expect(lead.backgroundAgentToolIds.size).toBe(0);
   });
 
   it('recovers a finished spawn that is waiting on its own live background work', () => {

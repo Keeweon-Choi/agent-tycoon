@@ -1353,8 +1353,23 @@ export class Messenger {
     }
   }
 
-  /** Take back one exact inbox entry when its sender's action could not continue. */
+  /** Take back one exact inbox entry when its sender's action could not continue, or (T-277) a
+   *  daemon notice with that text still in the queue and not being typed. */
   takeInbox(name: string, text: string): boolean {
+    const clean = cleanText(text);
+    const queued = this.pending.find(
+      (p) =>
+        p.item.to === name &&
+        p.item.source === 'engine' &&
+        !p.item.inbox && // an inbox delivery: its files are the entry
+        p.item.text === clean &&
+        !this.isTyping(p),
+    );
+    if (queued) {
+      this.done(queued);
+      this.log(`queue ${name}/${path.basename(queued.file)}: taken back`);
+      return true;
+    }
     const dir = path.join(this.inboxDir, name);
     let files: string[];
     try {

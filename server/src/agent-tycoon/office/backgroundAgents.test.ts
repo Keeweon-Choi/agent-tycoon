@@ -213,6 +213,36 @@ describe('K1 (G6): background sub-agents a transcript says still run', () => {
       });
       expect(live(bare)).toEqual(['BARE']);
     });
+
+    describe('T-277: an api-request-blob (a request copy written again after a compaction) is no conversation record', () => {
+      const blob = (line: string) =>
+        JSON.stringify({
+          type: 'api-request-blob',
+          sessionId: 's',
+          hash: 'h1',
+          message: {
+            role: 'user',
+            content: (JSON.parse(line) as { message: { content: unknown } }).message.content,
+          },
+        });
+      it('a blob copy of an old resume result does not revive a spawn its finished notice ended', () => {
+        const seq = [
+          spawn('SPAWN', A),
+          waiting(A, 'SPAWN'),
+          resume('M1', A),
+          finished(A, 'M1'),
+          resume('M2', A),
+          waiting(A, 'M2'),
+          finished(A), // the real end: task id only
+        ];
+        expect(live(...seq)).toEqual([]);
+        expect(live(...seq, blob(resume('M2', A)))).toEqual([]);
+      });
+      it('a blob copy of a launch result after its end notice does not revive it', () => {
+        expect(live(spawn('SPAWN', A), finished(A, 'SPAWN'), blob(spawn('SPAWN', A)))).toEqual([]);
+        expect(live(blob(spawn('SPAWN', A)))).toEqual([]);
+      });
+    });
   });
 });
 
