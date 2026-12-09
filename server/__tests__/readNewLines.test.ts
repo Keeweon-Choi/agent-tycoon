@@ -26,3 +26,25 @@ it('a UTF-8 character split by the 64 KB read cap arrives whole', () => {
     for (const t of timers.values()) clearTimeout(t);
   }
 });
+
+// T-263: the empty-reply placeholder says nothing: the question the agent asked before it stands.
+it('the empty-reply placeholder does not replace the last assistant text', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-read-'));
+  const file = path.join(dir, 'sess.jsonl');
+  const line = (model: string, text: string) =>
+    JSON.stringify({ type: 'assistant', message: { model, content: [{ type: 'text', text }] } });
+  fs.writeFileSync(
+    file,
+    `${line('claude-fable-5-2', 'Merge now?')}\n${line('<synthetic>', 'No response requested.')}\n`,
+  );
+  const store = new AgentStateStore();
+  store.set(1, createAgentState({ id: 1, sessionId: 'sess', isExternal: false, projectDir: dir, jsonlFile: file }));
+  const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  try {
+    readNewLines(1, store, timers, new Map());
+    readNewLines(1, store, timers, new Map());
+    expect(store.get(1)!.lastAssistantText).toBe('Merge now?');
+  } finally {
+    for (const t of timers.values()) clearTimeout(t);
+  }
+});

@@ -1,7 +1,6 @@
 /**
  * 작업 현황 (DEV-BOARD), pure: the reported tasks (taskBoard) next to what the
- * engine observes (codexTasks, officeJobs), the 지금 하는 일 strip, the status
- * groups and the filters. F-15: only states and times that exist; no
+ * engine observes (codexTasks, officeJobs), the status groups and the filters. F-15: only states and times that exist; no
  * percentage or ETA on the task cards.
  */
 import { useSyncExternalStore } from 'react';
@@ -14,6 +13,8 @@ import type {
   BoardTaskStatus,
   CodexTask,
   OfficeJob,
+  TaskReleases,
+  TaskReleasesResult,
   TrackedItem,
   TrackedItems,
   TrackedStatus,
@@ -318,14 +319,16 @@ export function boardItems(
 /**
  * D6: children under their parent, one level shown: a task whose parent (or
  * any ancestor) is among `items` goes under the topmost of them; the rest stay
- * on top. Order is kept.
+ * on top. Order is kept. T-264: only through ancestors of its own status, so
+ * every issue sits in its own status group (an open child of a done parent was
+ * folded away inside 끝남).
  */
 export function nestItems(items: BoardItem[]): { top: BoardItem[]; children: Map<string, BoardItem[]> } {
   const byId = new Map(items.filter((i) => i.task).map((i) => [i.id, i]));
   const rootOf = (i: BoardItem): BoardItem => {
     let root = i;
     const seen = new Set([i.id]);
-    for (let up = i.task?.parentId; up && byId.has(up) && !seen.has(up); up = byId.get(up)!.task?.parentId) {
+    for (let up = i.task?.parentId; up && byId.get(up)?.status === i.status && !seen.has(up); up = byId.get(up)!.task?.parentId) {
       root = byId.get(up)!;
       seen.add(up);
     }
@@ -355,7 +358,6 @@ export const ownerKey = (o: BoardTaskOwner | null): string =>
 
 export interface BoardFilter {
   project: string | null;
-  goal: string | null;
   owner: string | null;
   priority: string | null;
   /** SPT-P3-ISSUES: only the Tasks with a confirmed link to this requirement (`tasks` unset while they load). */
@@ -367,13 +369,13 @@ export interface BoardRequirement {
   label: string;
   tasks?: readonly string[];
 }
-export const NO_FILTER: BoardFilter = { project: null, goal: null, owner: null, priority: null, requirement: null };
+export const NO_FILTER: BoardFilter = { project: null, owner: null, priority: null, requirement: null };
 
 /** SPT-P3-ISSUES: the Tasks a requirement's detail (`…/item/:uid`) has a confirmed `implements` link to. */
 export const confirmedTasks = (edges: readonly TraceEdge[]): string[] =>
   edges.filter((e) => e.status === 'confirmed' && e.rel === 'implements').map((e) => e.to);
 
-/** The server's fixed MVP goals, kept in board order for filters and progress. */
+/** The server's fixed MVP goals (a card's goal chip names them). */
 export const GOALS = [
   'Security',
   'Core Orchestration',
@@ -384,75 +386,11 @@ export const GOALS = [
   'Public Release',
 ] as const;
 export type Goal = (typeof GOALS)[number];
-export const OTHER_GOAL = 'other';
-export const OVERALL_GOAL = 'overall';
-
-export interface GoalProgressRow {
-  goal: Goal | typeof OTHER_GOAL;
-  total: number;
-  done: number;
-  active: number;
-}
-
-export interface OverallProgressRow extends Omit<GoalProgressRow, 'goal'> {
-  goal: typeof OVERALL_GOAL;
-}
-
-export interface GoalProgress {
-  goals: GoalProgressRow[];
-  overall: OverallProgressRow;
-}
-
-/**
- * MVP progress is deliberately a project overview: it retains the project
- * filter but never narrows itself to the selected goal. Observed runs are not
- * tasks, so only reported task cards contribute.
- */
-export function goalProgress(items: BoardItem[], filter: BoardFilter = NO_FILTER): GoalProgress {
-  const counted = items.filter((item) => item.task && (!filter.project || item.project === filter.project));
-  const row = (goal: Goal | typeof OTHER_GOAL): GoalProgressRow => {
-    const matching = counted.filter((item) =>
-      goal === OTHER_GOAL ? !item.task?.goal : item.task?.goal === goal,
-    );
-    return {
-      goal,
-      total: matching.length,
-      done: matching.filter((item) => item.status === 'done').length,
-      active: matching.filter((item) => item.status === 'doing' || item.status === 'review').length,
-    };
-  };
-  const goals = GOALS.map(row);
-  const other = row(OTHER_GOAL);
-  if (other.total) goals.push(other);
-  return {
-    goals,
-    overall: goals
-      .filter((progress) => progress.goal !== OTHER_GOAL)
-      .reduce<OverallProgressRow>(
-        (total, progress) => ({
-          goal: OVERALL_GOAL,
-          total: total.total + progress.total,
-          done: total.done + progress.done,
-          active: total.active + progress.active,
-        }),
-        { goal: OVERALL_GOAL, total: 0, done: 0, active: 0 },
-      ),
-  };
-}
-
-/** Whether any issue in view is filed under a goal: with none, the goal block says nothing true (0/0 over empty bars). */
-export const usesGoals = (progress: GoalProgress): boolean => progress.overall.total > 0;
-
-/** Select a summary row, or clear that goal when its selected row is clicked again. */
-export function toggleGoalFilter(filter: BoardFilter, goal: Goal): BoardFilter {
-  return { ...filter, goal: filter.goal === goal ? null : goal };
-}
 
 export function filterItems(items: BoardItem[], f: BoardFilter): BoardItem[] {
   return items.filter(
     (i) =>
       (!f.project || i.project === f.project) &&
-      (!f.goal || i.task?.goal === f.goal) &&
       (!f.owner || ownerKey(i.owner) === f.owner) &&
       (!f.priority || i.task?.priority === f.priority) &&
       (!f.requirement || (!!i.task && !!f.requirement.tasks?.includes(i.id))),
@@ -467,27 +405,9 @@ export function filterChoices(items: BoardItem[]) {
   for (const i of items) if (i.owner) owners.set(ownerKey(i.owner), i.owner);
   return {
     projects: uniq(items.map((i) => i.project)),
-    goals: uniq(items.map((i) => i.task?.goal)),
     priorities: uniq(items.map((i) => i.task?.priority)).sort((a, b) => (PRIORITY_RANK[a] ?? 9) - (PRIORITY_RANK[b] ?? 9)),
     owners: [...owners.entries()].sort(([a], [b]) => a.localeCompare(b)),
   };
-}
-
-/**
- * U-48: how many agent list lines (a list's or a checklist's, including the ones the daemon
- * left out) the daemon sent for this project filter. Session cards and "unreadable" lines are
- * not lines; none of it is a Task, so no progress count has it.
- */
-export function trackedCount(tracked: TrackedItems[], project: string | null = null): number {
-  return tracked
-    .filter((m) => !project || m.project === project)
-    .reduce(
-      (n, m) =>
-        n +
-        m.items.filter((i) => i.kind !== 'session' && !isDocCard(i) && !i.unreadable && !i.gone).length +
-        (m.more ?? []).reduce((k, x) => k + x.count, 0),
-      0,
-    );
 }
 
 const ms = (s: string | null) => (s ? Date.parse(s) || 0 : 0);
@@ -508,24 +428,6 @@ export function groupItems(items: BoardItem[]) {
   });
 }
 
-/** 지금 하는 일: one row per owner with `doing` items, the longest-running first. */
-export function nowStrip(items: BoardItem[]) {
-  const rows = new Map<string, { owner: BoardTaskOwner | null; items: BoardItem[] }>();
-  for (const i of items) {
-    // A tracked session has no owner of its own: its card is in the 진행 group, not in this strip.
-    if (i.status !== 'doing' || i.source === 'tracked') continue;
-    const key = ownerKey(i.owner);
-    const row = rows.get(key) ?? { owner: i.owner, items: [] };
-    row.items.push(i);
-    rows.set(key, row);
-  }
-  const first = (r: { items: BoardItem[] }) =>
-    Math.min(...r.items.map((i) => ms(i.since) || Number.MAX_SAFE_INTEGER));
-  return [...rows.entries()]
-    .map(([key, r]) => ({ key, ...r }))
-    .sort((a, b) => first(a) - first(b) || a.key.localeCompare(b.key));
-}
-
 // ── U-48 2a: the 문서 출처 answer (trackingSources), per project ──
 
 let docSources: Record<string, TrackingSources> = {};
@@ -541,6 +443,34 @@ const subscribeDocs = (l: () => void) => {
   };
 };
 export const useDocSources = (project: string) => useSyncExternalStore(subscribeDocs, () => docSources[project]);
+
+// ── T-264: the 이슈 tab's releases (taskReleasesResult), per project; only the answer to the latest ask counts ──
+
+let releaseAnswers: Record<string, TaskReleasesResult> = {};
+const releaseAsks: Record<string, string> = {};
+let releaseAskCount = 0;
+const releaseListeners = new Set<() => void>();
+export function releasesHandleMessage(msg: TaskReleasesResult): void {
+  if (releaseAsks[msg.project] !== msg.requestId) return;
+  releaseAnswers = { ...releaseAnswers, [msg.project]: msg };
+  releaseListeners.forEach((l) => l());
+}
+/** The request for `project`'s releases (an older answer still on its way is then ignored). */
+export function releasesAsk(project: string): TaskReleases {
+  const requestId = `releases-${++releaseAskCount}`;
+  releaseAsks[project] = requestId;
+  return { type: 'taskReleases', requestId, project };
+}
+const subscribeReleases = (l: () => void) => {
+  releaseListeners.add(l);
+  return () => {
+    releaseListeners.delete(l);
+  };
+};
+export function useReleaseAnswer(project: string | null): TaskReleasesResult | undefined {
+  const get = () => (project ? releaseAnswers[project] : undefined);
+  return useSyncExternalStore(subscribeReleases, get, get);
+}
 
 // ── GAME-UI-1 G2: the quest board (cockpit 09) ──
 

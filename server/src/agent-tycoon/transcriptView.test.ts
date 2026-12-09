@@ -1187,3 +1187,45 @@ describe('DEVROOM-SUBVIEW: a failed tool result is marked', () => {
     expect(lineItems(result('fine'), 0, { results: true })[0]).not.toHaveProperty('failed');
   });
 });
+
+describe('T-263: the empty-reply placeholder is no message', () => {
+  const line = (model: string, text: string, extra: Record<string, unknown> = {}) =>
+    rec({
+      type: 'assistant',
+      uuid: 'ph000001',
+      timestamp: '2026-12-09T08:00:00.000Z',
+      ...extra,
+      message: { model, stop_reason: 'end_turn', content: [{ type: 'text', text }] },
+    });
+  const PHRASE = 'No response requested.';
+
+  it('gives no item from lineItems, chatItems or the live tail', () => {
+    const ph = line('<synthetic>', PHRASE);
+    expect(lineItems(ph)).toEqual([]);
+    expect(chatItems(ph)).toEqual([]);
+    const file = tmpFile();
+    fs.writeFileSync(file, `${said('user', 'hi', '2026-12-09T07:59:00.000Z', 'u0000001')}${ph}\n`);
+    const tail = new TranscriptTail();
+    tail.poll(file);
+    expect(tail.items.map((i) => i.kind)).toEqual(['user']);
+  });
+
+  it('reports no reply for a room turn, and no push text for the turn end', async () => {
+    const ph = line('<synthetic>', PHRASE);
+    const replies: unknown[] = [];
+    const rooms = new RoomTurnFilter({ onReply: (r) => replies.push(r) });
+    rooms.items(rec({ type: 'user', message: { content: "[사장 · 단톡방 '출시팀' · 10-22 10:05]\n@alpha room" } }));
+    rooms.items(ph);
+    expect(replies).toEqual([]);
+    const file = tmpFile();
+    fs.writeFileSync(file, `${rec({ type: 'user', message: { content: 'hi' } })}\n${ph}\n`);
+    expect((await currentTurn(file)).text).toBeNull();
+  });
+
+  it('keeps an API error line and a real model that says the same words', () => {
+    const err = line('<synthetic>', 'API Error: 529 overloaded', { isApiErrorMessage: true });
+    expect(lineItems(err).map((i) => i.text)).toEqual(['API Error: 529 overloaded']);
+    expect(lineItems(line('<synthetic>', `${PHRASE} more`)).map((i) => i.text)).toEqual([`${PHRASE} more`]);
+    expect(lineItems(line('claude-fable-5-2', PHRASE)).map((i) => i.text)).toEqual([PHRASE]);
+  });
+});

@@ -154,12 +154,13 @@ export function contactOf(
     .filter((i) => i.kind === 'assistant')
     .slice(-REPLIES_MAX)
     .map((i) => i.id);
-  // T-185: when the boss wrote (a user line with no other sender), times only.
-  const ownerAt = items
-    .filter((i) => i.kind === 'user' && !i.from && !INTERRUPTED.test(i.text))
-    .slice(-OWNER_AT_MAX)
-    .map((i) => i.at);
-  if (ownerAt.length) c.ownerAt = ownerAt;
+  // T-185: when the boss wrote (a user line with no other sender), times only; T-261: and which item each
+  // is, so a jump lands on it (two parts of one joined turn share a minute, its notice an earlier one).
+  const owner = items.filter((i) => i.kind === 'user' && !i.from && !INTERRUPTED.test(i.text)).slice(-OWNER_AT_MAX);
+  if (owner.length) {
+    c.ownerAt = owner.map((i) => i.at);
+    c.ownerIds = owner.map((i) => i.id);
+  }
   return c;
 }
 
@@ -348,10 +349,12 @@ export class Conversations {
       .then(
         ({ cursor, ...page }) => {
           const oldest = page.items[0]?.id ?? before;
-          if (cursor && oldest) cursors.set(agentId, { ...cursor, id: oldest });
-          // Nothing complete within the byte budget: one line is bigger than it.
+          const kept = !!cursor && !!oldest;
+          if (kept) cursors.set(agentId, { ...cursor, id: oldest });
+          // T-259: an empty page with a kept cursor read on (the page asks again by itself); without one
+          // the next request could not get further: CHAT_SEEK_MAX_BYTES passed without finding its place.
           const error =
-            !page.items.length && !page.done ? koText('history_too_big') : undefined;
+            !page.items.length && !page.done && !kept ? koText('history_too_big') : undefined;
           send({ type: 'chatHistoryResult', requestId, agentId, ...page, ...(error && { error }) });
         },
         (error: unknown) =>

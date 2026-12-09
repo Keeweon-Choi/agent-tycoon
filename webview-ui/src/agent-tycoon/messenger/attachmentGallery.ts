@@ -60,7 +60,7 @@ export function useTicketFor(project?: string, projectRoot?: string): TicketFor 
   }, []);
 }
 
-export const Gallery = createContext<((path: string, line?: number) => void) | null>(null);
+export const Gallery = createContext<((path: string, line?: number, from?: HTMLElement) => void) | null>(null);
 /** The open-the-viewer function of the nearest AttachmentGallery, if any. */
 export const useOpenAttachment = () => useContext(Gallery);
 

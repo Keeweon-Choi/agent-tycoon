@@ -104,11 +104,12 @@ export function useHistoryJump({
     if (!el || !top || !items || targetItem || historyDone || historyBusy || full || historyError)
       return;
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (
-          entry.isIntersecting &&
-          mayFetchOlder({ hidden: isHidden(el), restoring: restoring.current })
-        ) {
+      () => {
+        // T-270: where the sentinel is now, not the entry: that was measured a frame ago, and a scroll since
+        // (a page's hold, then the reader straight back at the top) is not reported again by a list resting there.
+        const near =
+          top.getBoundingClientRect().bottom >= el.getBoundingClientRect().top - HISTORY_PREFETCH_PX;
+        if (near && mayFetchOlder({ hidden: isHidden(el), restoring: restoring.current })) {
           fetchOlder();
         }
       },

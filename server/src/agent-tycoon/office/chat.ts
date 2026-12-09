@@ -18,8 +18,10 @@ import type {
   SideAsk,
   SlashCommand,
   SlashCommandsList,
+  SubagentTaskResult,
 } from '../../../../core/src/messages.js';
 import type { AgentStateStore } from '../../agentStateStore.js';
+import { SUBAGENT_TASK_ID_MAX } from '../../constants.js';
 import {
   parseChatCancel,
   parseChatEdit,
@@ -42,7 +44,7 @@ import type { Binding } from '../roster.js';
 import { askSide, parseSideAsk, SIDE_MODEL_RE } from '../sideQuestion.js';
 import { pickerCommands, type SlashCatalogue, slashRefusal } from '../slashCommands.js';
 import type { RunRecords, WorkReader, WorkTarget, WorkViews } from '../workView.js';
-import { echo, fileReader, parseRunId, parseWorkView, runReader, subagentReader, tellTarget, usableTranscript } from '../workView.js';
+import { echo, fileReader, parseRunId, parseWorkView, runReader, runTask, subagentReader, tellTarget, usableTranscript } from '../workView.js';
 import type { DirectWords } from './directWords.js';
 
 interface ChatDeps {
@@ -221,6 +223,17 @@ export class OfficeChat {
         return true;
       }
       this.deps.work.view(send, req.target, req.on);
+      return true;
+    }
+    if (msg.type === 'subagentTask') {
+      // T-261: conversation content, behind the work view's gate: --allow-chat and a privileged client.
+      const { requestId, execution } = msg;
+      if (typeof requestId !== 'string' || !requestId || requestId.length > SUBAGENT_TASK_ID_MAX || typeof execution !== 'string') return true;
+      const reply = (o: Omit<SubagentTaskResult, 'type' | 'requestId' | 'execution'>) =>
+        send({ type: 'subagentTaskResult', requestId, execution, ...o } satisfies SubagentTaskResult);
+      const why = !this.deps.opts.chat ? refused('chat_off') : !privileged ? refused('no_permission') : null;
+      if (why) reply(why);
+      else void runTask(execution, this.runRecords()).then(reply, (err: unknown) => reply({ error: String(err) }));
       return true;
     }
     return false;

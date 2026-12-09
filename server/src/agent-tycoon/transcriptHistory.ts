@@ -10,6 +10,7 @@ import {
   CHAT_SEARCH_MASK_WINDOW,
   CHAT_SEARCH_MAX_BYTES,
   CHAT_SEARCH_MAX_HITS,
+  CHAT_SEEK_MAX_BYTES,
 } from '../constants.js';
 import { maskText } from './mask.js';
 import {
@@ -106,6 +107,12 @@ function forward(file: string, from: number, visit: (line: string, offset: numbe
       }
       carry = Buffer.from(buf.subarray(start));
       base += start;
+      // T-259: a line longer than CHAT_SCAN_MAX_BYTES is not held: it is skipped, as backward() skips it.
+      if (carry.length > CHAT_SCAN_MAX_BYTES) {
+        base += carry.length;
+        carry = Buffer.alloc(0);
+        skipping = true;
+      }
     }
     if (carry.length) visit(carry.toString('utf8'), base);
   } finally {
@@ -155,6 +162,8 @@ function edgeTime(file: string, first: boolean): number | null {
           : buf.subarray(0, read).toString('utf8') + carry;
         const lines = text.split('\n');
         carry = first ? lines.pop()! : lines.shift()!;
+        // T-259: an oversized line is not held; what is left of it parses as no record.
+        if (carry.length > CHAT_SCAN_MAX_BYTES) carry = '';
         for (const line of first ? lines : lines.reverse()) {
           const at = recordTime(line);
           if (at !== null) return at;
@@ -216,10 +225,18 @@ export function olderLeft(file: string, skip: ReadonlySet<string>): string | nul
   return previous(file, Infinity, hop ? new Set([...skip, path.basename(hop.file, '.jsonl')]) : skip);
 }
 
-/** Complete lines newest first (with their byte offsets), from `end` back, under a byte budget shared across sessions. */
+/** A reader's byte budget, shared across sessions; `line`: the longest line it holds (CHAT_SCAN_MAX_BYTES). */
+interface Budget {
+  left: number;
+  line?: number;
+}
+
+/** Complete lines newest first (with their byte offsets), from `end` back, under a byte budget shared across sessions.
+ *  T-259: a line longer than `budget.line` is never held: its bytes are dropped as they are read and it comes out
+ *  as an empty line (no items) at its own offset, so every reader, and a history cursor, moves past it. */
 async function* backward(
   file: string,
-  budget: { left: number },
+  budget: Budget,
   from?: number,
 ): AsyncGenerator<{ line: string; offset: number }> {
   let fd: number;
@@ -230,7 +247,9 @@ async function* backward(
   }
   try {
     let end = Math.min(from ?? Infinity, fs.fstatSync(fd).size);
+    const cap = budget.line ?? CHAT_SCAN_MAX_BYTES;
     let carry = Buffer.alloc(0); // the start of a line that began before `end`
+    let over = false; // that line is longer than `cap`: only where it starts is sought
     while (end > 0 && budget.left > 0) {
       const length = Math.min(CHAT_TAIL_BYTES, end, budget.left);
       const start = end - length;
@@ -238,20 +257,25 @@ async function* backward(
       const count = fs.readSync(fd, buf, 0, length, start);
       if (!count) break;
       budget.left -= count;
-      const joined = Buffer.concat([buf.subarray(0, count), carry]);
+      const joined = over ? buf.subarray(0, count) : Buffer.concat([buf.subarray(0, count), carry]);
       let stop = joined.length;
-      for (let nl = joined.lastIndexOf(0x0a, stop - 1); stop > 0 && nl >= 0;) {
-        if (stop > nl + 1)
-          yield { line: joined.toString('utf8', nl + 1, stop), offset: start + nl + 1 };
+      for (let nl = joined.lastIndexOf(NL, stop - 1); stop > 0 && nl >= 0;) {
+        if (over || stop > nl + 1)
+          yield { line: over || stop - nl - 1 > cap ? '' : joined.toString('utf8', nl + 1, stop), offset: start + nl + 1 };
+        over = false;
         stop = nl;
-        nl = stop > 0 ? joined.lastIndexOf(0x0a, stop - 1) : -1;
+        nl = stop > 0 ? joined.lastIndexOf(NL, stop - 1) : -1;
       }
-      carry = Buffer.from(joined.subarray(0, stop));
+      carry = over ? carry : Buffer.from(joined.subarray(0, stop));
+      if (carry.length > cap) {
+        carry = Buffer.alloc(0);
+        over = true;
+      }
       end = start;
       // Let a newer search cancel this one before the next disk chunk.
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    if (end === 0 && carry.length) yield { line: carry.toString('utf8'), offset: 0 };
+    if (end === 0 && (over || carry.length)) yield { line: over ? '' : carry.toString('utf8'), offset: 0 };
   } finally {
     fs.closeSync(fd);
   }
@@ -269,7 +293,7 @@ export interface HistoryCursor {
  *  what lead-history.json and renew-history.json name (an agent's own conversations, BRN K3). */
 async function* chain(
   file: string,
-  budget: { left: number },
+  budget: Budget,
   cancelled: () => boolean,
   from?: HistoryCursor,
   guess = true,
@@ -386,21 +410,25 @@ function older(item: ChatItem, before: string): boolean {
 
 /** One page, or enough older lines to reach `until` plus context. `from` (the
  *  cursor the page ending at `before` returned) resumes where that page stopped,
- *  so a deep page costs its own bytes, not a re-read from the end. Without it,
- *  items are skipped up to and including `before` (file order; ids tie-break
- *  badly because they carry a random uuid). */
+ *  so a deep page costs its own bytes, not a re-read from the end. Without it
+ *  (a new socket: a reconnect, a restart), items are skipped up to and including
+ *  `before` (file order; ids tie-break badly because they carry a random uuid).
+ *  T-259: a page reads up to CHAT_SEEK_MAX_BYTES until its first item (seeking
+ *  `before`, crossing a stretch without items), then `scan` more: an empty page
+ *  that is not done is one that could not get that far. `scan` is injectable for tests. */
 export async function chatHistory(
   file: string | null,
   before?: string,
   until?: number,
   from?: HistoryCursor,
   read: LineOptions = {},
+  scan = CHAT_SCAN_MAX_BYTES,
 ): Promise<HistoryPage & { cursor?: HistoryCursor }> {
   if (!file) return { items: [], done: true };
-  const first = await readPage(file, before, until, from, false, read);
+  const first = await readPage(file, before, until, from, false, read, scan);
   // `before` never turned up (its line is gone): fall back to ordering by time and id.
   if (before && !from && !first.passed)
-    return (await readPage(file, before, until, from, true, read)).page;
+    return (await readPage(file, before, until, from, true, read, scan)).page;
   return first.page;
 }
 
@@ -411,15 +439,17 @@ async function readPage(
   from: HistoryCursor | undefined,
   byTime: boolean,
   read: LineOptions,
+  scan: number,
 ): Promise<{ page: HistoryPage & { cursor?: HistoryCursor }; passed: boolean }> {
-  const budget = { left: CHAT_SCAN_MAX_BYTES };
+  const budget: Budget = { left: CHAT_SEEK_MAX_BYTES, line: scan };
   const items: ChatItem[] = [];
   let context = 0;
   let reached = false;
   let exhausted = true;
   let cursor: HistoryCursor | undefined;
   let skip = from?.skip ?? 0;
-  let passed = !before || !!from || byTime;
+  // By time: passed at the first older item, so a cursor never stands on newer ones.
+  let passed = !before || !!from;
   const max = until === undefined ? CHAT_MAX_ITEMS : JUMP_MAX_ITEMS;
   const roomTurns = new Map<string, TurnOffsets>();
   for await (const entry of chain(file, budget, () => false, from)) {
@@ -428,16 +458,18 @@ async function readPage(
     const messageId = turns.bound.get(entry.offset);
     let seen = 0; // items of this line already sent or skipped
     for (const item of (turns.hidden.has(entry.offset) ? [] : lineItems(entry.line, 0, read)).reverse()) {
-      if (skip > 0 || !passed || (byTime && before && !older(item, before))) {
+      if (skip > 0 || (byTime ? before !== undefined && !older(item, before) : !passed)) {
         if (skip > 0) skip--;
         else if (!passed && item.id === before) passed = true;
         seen++;
         continue;
       }
+      passed = true;
       if (items.length >= max || (until !== undefined && reached && context >= JUMP_CONTEXT)) {
         exhausted = false;
         break;
       }
+      if (!items.length) budget.left = scan; // the page's own bytes start at its first item
       items.push({
         ...item,
         ...(messageId && !item.messageId && { messageId }),
@@ -459,7 +491,7 @@ async function readPage(
     if (!exhausted) break;
   }
   return {
-    page: { items: items.reverse(), done: exhausted && budget.left > 0, cursor },
+    page: { items: items.reverse(), done: exhausted && budget.left > 0, ...(passed && { cursor }) },
     passed,
   };
 }

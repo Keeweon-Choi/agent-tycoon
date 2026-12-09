@@ -47,8 +47,8 @@ export type RunSource =
   | { kind: 'subagent'; run: SubagentRun }
   /** An execution recorded on an issue whose own record the page no longer has (or an agent's). */
   | { kind: 'execution'; execution: BoardExecution; by?: string }
-  /** The boss's messages to one Lead, close together (times only). */
-  | { kind: 'owner'; name: string; agentId: number; times: number[] }
+  /** The boss's messages to one Lead, close together (times only; T-261: each one's chat item id, when the daemon sent it). */
+  | { kind: 'owner'; name: string; agentId: number; times: number[]; ids: (string | null)[] }
   /** A Lead started these sub-agents, close together (their spawner, as recorded). */
   | { kind: 'spawn'; spawner: string; runs: SubagentRun[] }
   /** Questions waiting on the boss, each since the Lead's message that asked it. */
@@ -60,6 +60,8 @@ export interface Ask {
   agentId: number;
   since: number;
   text: string | null;
+  /** T-261: the chat item id of that message (the contact's newest reply), when known. */
+  id?: string;
 }
 
 export interface TimelineRun {
@@ -176,19 +178,22 @@ export function timelineRuns({ jobs, codex, subagents, tasks, leads, contacts = 
   }
 
   // The boss's messages, grouped per Lead: marks (when, how many; never the words).
-  for (const c of contacts)
-    for (const g of groups(c.ownerAt ?? [], (x) => x, TIMELINE_OWNER_GROUP_MS))
+  for (const c of contacts) {
+    const ids = c.ownerIds?.length === c.ownerAt?.length ? c.ownerIds : undefined;
+    const sent = (c.ownerAt ?? []).map((at, i) => ({ at, id: ids?.[i] ?? null }));
+    for (const g of groups(sent, (x) => x.at, TIMELINE_OWNER_GROUP_MS))
       out.push({
-        key: `owner:${c.name}:${g[0]}`,
+        key: `owner:${c.name}:${g[0].at}`,
         row: 'owner',
         label: null,
-        start: g[0],
+        start: g[0].at,
         end: null,
         mark: true,
         failed: false,
         issue: null,
-        source: { kind: 'owner', name: c.name, agentId: c.agentId, times: g },
+        source: { kind: 'owner', name: c.name, agentId: c.agentId, times: g.map((x) => x.at), ids: g.map((x) => x.id) },
       });
+  }
   if (asks.length) {
     const since = Math.min(...asks.map((a) => a.since));
     out.push({ key: 'wait', row: 'owner', label: null, start: since, end: null, mark: false, failed: false, issue: null, source: { kind: 'wait', asks: [...asks] }, dashed: true });

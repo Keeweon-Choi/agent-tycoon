@@ -559,6 +559,17 @@ export class Worktrees {
     );
   }
 
+  /** T-264: task id -> the branch of its newest worktree record, active or removed (its branch may outlive it); one read. */
+  branchesOf(project: string): Map<string, string> {
+    const newest = new Map<string, WorktreeRecord>();
+    for (const r of readRecords(this.o.file)) {
+      if (r.project !== project || !r.taskId) continue;
+      const a = newest.get(r.taskId);
+      if (!a || r.created >= a.created) newest.set(r.taskId, r);
+    }
+    return new Map([...newest].map(([id, r]) => [id, r.branch]));
+  }
+
   /** W2: the worktree last given to `assignmentId` (active, else the last removed one). */
   assignedTo(assignmentId: string): WorktreeRecord | undefined {
     const mine = readRecords(this.o.file).filter((r) => r.assignmentId === assignmentId);

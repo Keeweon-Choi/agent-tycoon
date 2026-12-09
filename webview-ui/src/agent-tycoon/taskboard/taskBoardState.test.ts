@@ -11,21 +11,16 @@ import {
   dropEdit,
   filterChoices,
   filterItems,
-  goalProgress,
   groupItems,
   isFailedRun,
   nestItems,
   newlyDone,
   NO_FILTER,
-  nowStrip,
   observedRuns,
   rebaseDraft,
   stampDate,
   statusesOf,
-  toggleGoalFilter,
   trackedColumn,
-  trackedCount,
-  usesGoals,
   withMoves,
 } from './taskBoardState.js';
 
@@ -116,25 +111,10 @@ describe('task board (DEV-BOARD)', () => {
     expect(boardItems([task({ id: 'B', status: 'doing' })])[0].since).toBe(at(0));
   });
 
-  it('now strip: one row per owner with doing items', () => {
-    const tasks = [
-      task({ id: 'A', status: 'doing', owner: { kind: 'worker', name: 'Ann' } }),
-      task({ id: 'B', status: 'doing', owner: { kind: 'worker', name: 'Ann' } }),
-      task({ id: 'C', status: 'review', owner: { kind: 'worker', name: 'Bo' } }),
-    ];
-    const rows = nowStrip(boardItems(tasks, codex, jobs));
-    // The longest-running owner first; the review task is not in the strip.
-    expect(rows.map((r) => [r.key, r.items.map((i) => i.id)])).toEqual([
-      ['worker:Ann', ['A', 'B']],
-      ['lead:alpha', ['j-1']],
-      ['codex:Codex m1', ['c-run']],
-    ]);
-  });
-
-  it('groups in board order, P0 first; done keeps the latest 20; filters by project, goal, owner', () => {
+  it('groups in board order, P0 first; done keeps the latest 20; filters by project', () => {
     const tasks = [
       task({ id: 'P2', status: 'todo', priority: 'P2' }),
-      task({ id: 'P0', status: 'todo', priority: 'P0', goal: 'Security' }),
+      task({ id: 'P0', status: 'todo', priority: 'P0' }),
       task({ id: 'W1', status: 'proposed' }),
       ...Array.from({ length: 25 }, (_, n) => task({ id: `D${n}`, status: 'done', updatedAt: at(n) })),
     ];
@@ -147,7 +127,6 @@ describe('task board (DEV-BOARD)', () => {
     expect(groups[5].items).toHaveLength(DONE_SHOWN);
     expect(groups[5].items[0].id).toBe('D24');
     const items = boardItems(tasks, codex, jobs);
-    expect(filterItems(items, { ...NO_FILTER, goal: 'Security' }).map((i) => i.id)).toEqual(['P0']);
     expect(filterItems(items, { ...NO_FILTER, project: 'alpha' }).map((i) => i.id)).toEqual(['j-1', 'j-2']);
     expect(filterChoices(items).projects).toEqual(['agent-tycoon', 'alpha', 'pearl']);
   });
@@ -175,72 +154,6 @@ describe('task board (DEV-BOARD)', () => {
     expect(ids({ requirement: { uid: 'i_x', label: 'FR-X-1', tasks: ['T-1', 'T-3'] }, priority: 'P1', project: 'alpha' })).toEqual(['T-3']);
     expect(ids({})).toHaveLength(items.length);
   });
-
-  it('summarizes fixed MVP goals in order, with done and active statuses', () => {
-    const items = boardItems([
-      task({ id: 'S-done', goal: 'Security', status: 'done' }),
-      task({ id: 'S-review', goal: 'Security', status: 'review' }),
-      task({ id: 'C-doing', goal: 'Core Orchestration', status: 'doing' }),
-      task({ id: 'C-todo', goal: 'Core Orchestration', status: 'todo' }),
-      task({ id: 'Other', status: 'blocked' }),
-    ]);
-    expect(goalProgress(items)).toEqual({
-      goals: [
-        { goal: 'Security', total: 2, done: 1, active: 1 },
-        { goal: 'Core Orchestration', total: 2, done: 0, active: 1 },
-        { goal: 'Collaboration & Workbench', total: 0, done: 0, active: 0 },
-        { goal: 'Desktop & Installer', total: 0, done: 0, active: 0 },
-        { goal: 'UX & Onboarding', total: 0, done: 0, active: 0 },
-        { goal: 'Release Candidate', total: 0, done: 0, active: 0 },
-        { goal: 'Public Release', total: 0, done: 0, active: 0 },
-        { goal: 'other', total: 1, done: 0, active: 0 },
-      ],
-      overall: { goal: 'overall', total: 4, done: 1, active: 2 },
-    });
-  });
-
-  it('T-208: the goal block is drawn only where an issue is filed under a goal', () => {
-    const none = boardItems([task({ id: 'A', status: 'doing' }), task({ id: 'B', status: 'done' })], codex, jobs);
-    expect(usesGoals(goalProgress(none))).toBe(false); // no goal on any issue, runs are not issues
-    expect(usesGoals(goalProgress([]))).toBe(false);
-    const some = boardItems([task({ id: 'A', status: 'doing' }), task({ id: 'B', goal: 'Security', status: 'todo' })]);
-    expect(usesGoals(goalProgress(some))).toBe(true);
-    // The project filter decides it per project: beta has issues, none under a goal.
-    const two = boardItems([task({ id: 'A', project: 'alpha', goal: 'Security' }), task({ id: 'B', project: 'beta' })]);
-    expect([usesGoals(goalProgress(two, { ...NO_FILTER, project: 'alpha' })), usesGoals(goalProgress(two, { ...NO_FILTER, project: 'beta' }))]).toEqual([true, false]);
-  });
-
-  it('keeps only the project filter in the MVP overview and handles no tasks', () => {
-    const items = boardItems([
-      task({ id: 'A', project: 'alpha', goal: 'Security', status: 'done' }),
-      task({ id: 'B', project: 'beta', goal: 'Security', status: 'review' }),
-      task({ id: 'C', project: 'alpha', goal: 'Core Orchestration', status: 'doing' }),
-    ]);
-    const progress = goalProgress(items, { ...NO_FILTER, project: 'alpha', goal: 'Security' });
-    expect(progress.goals.slice(0, 2)).toEqual([
-      { goal: 'Security', total: 1, done: 1, active: 0 },
-      { goal: 'Core Orchestration', total: 1, done: 0, active: 1 },
-    ]);
-    expect(progress.overall).toEqual({ goal: 'overall', total: 2, done: 1, active: 1 });
-    expect(goalProgress([])).toEqual({
-      goals: [
-        { goal: 'Security', total: 0, done: 0, active: 0 },
-        { goal: 'Core Orchestration', total: 0, done: 0, active: 0 },
-        { goal: 'Collaboration & Workbench', total: 0, done: 0, active: 0 },
-        { goal: 'Desktop & Installer', total: 0, done: 0, active: 0 },
-        { goal: 'UX & Onboarding', total: 0, done: 0, active: 0 },
-        { goal: 'Release Candidate', total: 0, done: 0, active: 0 },
-        { goal: 'Public Release', total: 0, done: 0, active: 0 },
-      ],
-      overall: { goal: 'overall', total: 0, done: 0, active: 0 },
-    });
-  });
-
-  it('toggles a summary goal without changing the other filters', () => {
-    const selected = toggleGoalFilter({ ...NO_FILTER, project: 'alpha', owner: 'lead:alpha' }, 'Security');
-    expect(selected).toEqual({ ...NO_FILTER, project: 'alpha', goal: 'Security', owner: 'lead:alpha' });
-    expect(toggleGoalFilter(selected, 'Security')).toEqual({ ...NO_FILTER, project: 'alpha', owner: 'lead:alpha' });
-  });
 });
 
 describe('task board with the D6 Task store', () => {
@@ -257,7 +170,7 @@ describe('task board with the D6 Task store', () => {
   it('children nest under their topmost shown ancestor; a child whose parent is filtered out stays on top', () => {
     const items = boardItems([
       task({ id: 'P' }),
-      task({ id: 'C1', parentId: 'P', status: 'doing' }),
+      task({ id: 'C1', parentId: 'P' }),
       task({ id: 'C2', parentId: 'C1' }),
       task({ id: 'O', parentId: 'gone' }),
     ]);
@@ -267,6 +180,10 @@ describe('task board with the D6 Task store', () => {
     const shown = nestItems(items.filter((i) => i.id !== 'P'));
     expect(shown.top.map((i) => i.id)).toEqual(['C1', 'O']);
     expect(shown.children.get('C1')!.map((i) => i.id)).toEqual(['C2']);
+    // T-264: an open child of a done parent is not folded away inside 끝남: it stays in its own status group.
+    const done = nestItems(boardItems([task({ id: 'D', status: 'done' }), task({ id: 'K', parentId: 'D', status: 'review' }), task({ id: 'G', parentId: 'K', status: 'done' })]));
+    expect(done.top.map((i) => i.id)).toEqual(['D', 'K', 'G']);
+    expect(groupItems(done.top).find((g) => g.status === 'review')!.items.map((i) => i.id)).toEqual(['K']);
     // A loop in the data never hangs or drops a task.
     const loop = nestItems(boardItems([task({ id: 'X', parentId: 'Y' }), task({ id: 'Y', parentId: 'X' })]));
     expect(loop.top.length + [...loop.children.values()].flat().length).toBe(2);
@@ -353,34 +270,12 @@ describe('tracked items on the board (U-48)', () => {
     expect(linked.some((i) => i.key === 'codex:c-run')).toBe(false);
   });
 
-  it('the MVP progress counts Tasks only; tracked items are counted apart', () => {
-    const tracked = [
-      trackedProject('agent-tycoon', [sess('aaaa1111', { status: 'doing' }), line({ key: 'x', parentKey: 'session:aaaa1111' })], [
-        { parentKey: 'session:aaaa1111', count: 3 },
-      ]),
-      trackedProject('other', [sess('dddd4444')]),
-    ];
-    const tasks = [task({ id: 'T-1', goal: 'Security', status: 'done' }), task({ id: 'T-2', goal: 'Security' })];
-    const withTracked = boardItems(tasks, [], [], tracked);
-    expect(goalProgress(withTracked)).toEqual(goalProgress(boardItems(tasks)));
-    expect(goalProgress(withTracked).overall).toMatchObject({ total: 2, done: 1 });
-    // Only list lines: the line, the 3 left out; not the session cards.
-    expect(trackedCount(tracked)).toBe(1 + 3);
-    expect(trackedCount(tracked, 'agent-tycoon')).toBe(4);
-    expect(trackedCount(tracked, 'other')).toBe(0);
-    const unreadable = trackedProject('x', [sess('eeee5555'), line({ key: 'u', unreadable: true, parentKey: 'session:eeee5555' })]);
-    expect(trackedCount([unreadable])).toBe(0);
-    expect(trackedCount([])).toBe(0);
-  });
-
-  it('the project filter applies to session cards; the goal filter and the now strip leave them alone', () => {
+  it('the project filter applies to session cards', () => {
     const items = boardItems([task({ id: 'T-1', status: 'doing', goal: 'Security' })], [], [], [
       trackedProject('agent-tycoon', [sess('aaaa1111', { status: 'doing' })]),
       trackedProject('other', [sess('bbbb2222', { status: 'doing' })]),
     ]);
     expect(filterItems(items, { ...NO_FILTER, project: 'other' }).map((i) => i.key)).toEqual(['session:bbbb2222']);
-    expect(filterItems(items, { ...NO_FILTER, goal: 'Security' }).map((i) => i.id)).toEqual(['T-1']);
-    expect(nowStrip(items).flatMap((r) => r.items.map((i) => i.id))).toEqual(['T-1']);
     expect(filterChoices(items).projects).toEqual(['agent-tycoon', 'other']);
   });
 });
@@ -440,7 +335,7 @@ describe('document items on the board (U-48 2a)', () => {
     expect(items[0].trackedMentions).toHaveLength(2);
   });
 
-  it('unknown and gone document statuses never mark a mismatch; document cards are not counted as lines', () => {
+  it('unknown and gone document statuses never mark a mismatch', () => {
     const items = boardItems([task({ id: 'U-1', status: 'done' })], [], [], [
       trackedProject('agent-tycoon', [
         docCard('A.md'),
@@ -449,7 +344,6 @@ describe('document items on the board (U-48 2a)', () => {
       ]),
     ]);
     expect(items[0].trackedDrift).toBe(false);
-    expect(trackedCount([trackedProject('agent-tycoon', [docCard('A.md'), docLine('A.md', 'x')])])).toBe(1);
   });
 });
 

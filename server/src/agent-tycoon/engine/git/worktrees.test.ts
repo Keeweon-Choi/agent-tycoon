@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -975,5 +976,32 @@ describe.skipIf(!GIT_AVAILABLE)('external worktrees (DEVROOM-SIDEBAR, temp repos
     expect(list.some((w) => w.path === dir('ours'))).toBe(false);
     // The engine's own list is untouched by it.
     expect((await wt.list(project)).map((w) => w.task)).toEqual(['ours']);
+  });
+});
+
+describe('branchesOf (T-264)', () => {
+  it('each task of the project to the branch of its newest record, active or removed', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-wt-'));
+    try {
+      const file = path.join(dir, 'worktrees.json');
+      const rec = (project: string, taskId: string | undefined, branch: string, created: string, status: 'active' | 'removed'): WorktreeRecord =>
+        ({ project, task: branch.replace('/', '-'), ...(taskId && { taskId }), path: `/x/${branch}`, branch, base: 'main', created, status });
+      fs.writeFileSync(
+        file,
+        JSON.stringify([
+          rec('alpha', 'T-1', 'feat/old', '2026-11-01T00:00:00Z', 'removed'),
+          rec('alpha', 'T-1', 'feat/new', '2026-11-02T00:00:00Z', 'removed'),
+          rec('alpha', 'T-2', 'feat/two-b', '2026-11-05T00:00:00Z', 'active'),
+          rec('alpha', 'T-2', 'feat/two-a', '2026-11-03T00:00:00Z', 'removed'),
+          rec('alpha', undefined, 'feat/no-task', '2026-11-03T00:00:00Z', 'active'),
+          rec('beta', 'T-1', 'feat/other-project', '2026-11-09T00:00:00Z', 'active'),
+        ]),
+      );
+      const wt = new Worktrees({ file, run: vi.fn() as unknown as GitRunner, log: () => {} });
+      expect(wt.branchesOf('alpha')).toEqual(new Map([['T-1', 'feat/new'], ['T-2', 'feat/two-b']]));
+      expect(wt.branchesOf('gamma').size).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

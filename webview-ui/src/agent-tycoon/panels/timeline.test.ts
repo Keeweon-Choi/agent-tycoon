@@ -211,7 +211,20 @@ describe('the boss, the Lead and the connectors', () => {
       [`owner:alpha:${NOW - 10 * MIN}`, true, false, NOW - 10 * MIN],
       ['wait', false, true, NOW - 40 * MIN],
     ]);
-    expect(owner[0].source).toMatchObject({ kind: 'owner', times: [NOW - 40 * MIN, NOW - 38 * MIN] });
+    expect(owner[0].source).toMatchObject({ kind: 'owner', times: [NOW - 40 * MIN, NOW - 38 * MIN], ids: [null, null] });
+  });
+
+  it('T-261: each of the boss\'s times keeps its message id (two in one minute stay apart); ids that do not line up are not used', () => {
+    const same = NOW - 20 * MIN;
+    const marks = (ownerIds: string[]) =>
+      timelineRuns({ ...none, contacts: [{ agentId: 7, name: 'alpha', replies: [], ownerAt: [same, same, NOW - 5 * MIN], ownerIds }] }).filter(
+        (r) => r.row === 'owner',
+      );
+    expect(marks(['a', 'b', 'c']).map((r) => r.source)).toEqual([
+      { kind: 'owner', name: 'alpha', agentId: 7, times: [same, same], ids: ['a', 'b'] },
+      { kind: 'owner', name: 'alpha', agentId: 7, times: [NOW - 5 * MIN], ids: ['c'] },
+    ]);
+    expect(marks(['a']).map((r) => r.source.kind === 'owner' && r.source.ids)).toEqual([[null, null], [null]]);
   });
 
   it("a Lead's spawns are one mark per burst, linked to each sub-agent it started", () => {

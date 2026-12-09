@@ -463,3 +463,114 @@ describe('T-229: what is left when the recorded transcript is gone', () => {
     }
   });
 });
+
+describe('T-259: scrolling up always reaches the start of the conversation', () => {
+  const SCAN = 64 * 1024; // a small page budget, so the fixtures stay small
+  const talk = (n: number) => record(n, `message ${n} ${'.'.repeat(300)}`);
+  const filler = (bytes: number) => JSON.stringify({ type: 'progress', data: 'x'.repeat(bytes) }) + '\n';
+  const texts = (ns: number[]) => ns.map((n) => `message ${n} ${'.'.repeat(300)}`);
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
+
+  /** Pages back the way the messenger does: `before` is the oldest item held, the cursor is kept with the
+   *  id of that oldest item, as Conversations keeps it per socket, and is lost (a reconnect) where `lose` says. */
+  async function walk(file: string, lose: (request: number) => boolean) {
+    const held: string[] = [];
+    const ids = new Set<string>();
+    let dup = 0;
+    let empty = 0;
+    let before: string | undefined;
+    let saved: { id: string; cursor: NonNullable<Awaited<ReturnType<typeof chatHistory>>['cursor']> } | undefined;
+    for (let request = 0; request < 100; request++) {
+      if (lose(request)) saved = undefined;
+      const from = before !== undefined && saved?.id === before ? saved.cursor : undefined;
+      const page = await chatHistory(file, before, undefined, from, {}, SCAN);
+      const oldest = page.items[0]?.id ?? before;
+      if (page.cursor && oldest) saved = { id: oldest, cursor: page.cursor };
+      const fresh = page.items.filter((i) => !ids.has(i.id));
+      dup += page.items.length - fresh.length;
+      fresh.forEach((i) => ids.add(i.id));
+      held.unshift(...fresh.map((i) => i.text));
+      before = fresh[0]?.id ?? before;
+      if (!page.items.length && !page.done) empty++;
+      if (page.done) return { held, dup, empty, done: true };
+    }
+    return { held, dup, empty, done: false };
+  }
+
+  const patterns = (): Array<[string, (r: number) => boolean]> => {
+    const out: Array<[string, (r: number) => boolean]> = [
+      ['never', () => false],
+      ['always', () => true],
+    ];
+    for (let trial = 0; trial < 8; trial++) {
+      let seed = trial + 7;
+      out.push([`random ${trial}`, () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648 < 0.4]);
+    }
+    return out;
+  };
+
+  async function expectWalks(file: string, expected: string[]) {
+    for (const [name, lose] of patterns()) {
+      const got = await walk(file, lose);
+      expect({ name, done: got.done, dup: got.dup, empty: got.empty }).toEqual({ name, done: true, dup: 0, empty: 0 });
+      expect(got.held, name).toEqual(expected);
+    }
+  }
+
+  it('D1: a request after a reconnect, deeper than one page budget, reads on from its message', async () => {
+    const file = path.join(root(), 'current.jsonl');
+    write(file, range(0, 500).map(talk));
+    expect(fs.statSync(file).size).toBeGreaterThan(SCAN * 3);
+    await expectWalks(file, texts(range(0, 500)));
+  });
+
+  it('D2: one line larger than the budget is skipped, never a wall', async () => {
+    const file = path.join(root(), 'current.jsonl');
+    write(file, [...range(0, 150).map(talk), record(150, `huge ${'y'.repeat(SCAN * 2)}`), ...range(151, 300).map(talk)]);
+    await expectWalks(file, texts([...range(0, 150), ...range(151, 300)]));
+  });
+
+  it('D3: a stretch larger than the budget with no items is read through, never an empty page', async () => {
+    const file = path.join(root(), 'current.jsonl');
+    write(file, [...range(0, 150).map(talk), ...Array.from({ length: 200 }, () => filler(1024)), ...range(150, 300).map(talk)]);
+    await expectWalks(file, texts(range(0, 300)));
+  });
+
+  it('across several session files, with both walls in them', async () => {
+    const dir = root();
+    write(path.join(dir, 'oldest.jsonl'), range(0, 100).map(talk));
+    write(path.join(dir, 'previous.jsonl'), [
+      ...range(100, 150).map(talk),
+      ...Array.from({ length: 200 }, () => filler(1024)),
+      ...range(150, 200).map(talk),
+    ]);
+    const current = path.join(dir, 'current.jsonl');
+    write(current, [...range(200, 250).map(talk), record(250, `huge ${'y'.repeat(SCAN * 2)}`), ...range(251, 300).map(talk)]);
+    await expectWalks(current, texts([...range(0, 250), ...range(251, 300)]));
+  });
+
+  it('a line over 16 MB is skipped by history and search, which read on past it', async () => {
+    const file = path.join(root(), 'current.jsonl');
+    write(file, [
+      record(0, 'needle older'),
+      record(1, `needle huge ${'z'.repeat(17 * 1024 * 1024)}`),
+      // A room turn after it: the forward classification still lines up with the backward offsets.
+      JSON.stringify({
+        type: 'user',
+        uuid: 'room-prompt',
+        timestamp: new Date(1_790_000_002_000).toISOString(),
+        message: { content: "[peer · 단톡방 '출시팀' · 10-22 10:05]\n@alpha needle room post" },
+      }) + '\n',
+      record(3, 'needle room reply'),
+      record(4, 'needle newer'),
+    ]);
+    // The skipped line spends the first page's budget; the next page, with or without its cursor, reads on.
+    const page = await chatHistory(file);
+    expect(page.items.map((i) => i.text)).toEqual(['needle newer']);
+    const next = await chatHistory(file, page.items[0].id); // no cursor: a reconnect
+    expect(next.items.map((i) => i.text)).toEqual(['needle older']);
+    expect(next.done).toBe(true);
+    const search = await chatSearch(file, 'needle');
+    expect(search.hits.map((h) => h.snippet)).toEqual(['needle newer', 'needle older']);
+  });
+});

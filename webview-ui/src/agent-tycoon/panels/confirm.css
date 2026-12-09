@@ -271,6 +271,24 @@
   border: var(--ui-bw) solid var(--color-devroom-card-line);
   background: var(--color-bg-dark);
 }
+.cf-zoom {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: zoom-in;
+}
+.cf-zoom:hover img {
+  border-color: var(--focus-ring);
+}
+.cf-zoom:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--ui-r-card);
+}
 .cf-shot-empty {
   height: calc(196px * var(--ui-scale));
 }

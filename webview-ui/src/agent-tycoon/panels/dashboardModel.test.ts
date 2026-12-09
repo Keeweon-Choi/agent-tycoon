@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { BoardTask, OfficeSnapshot } from '../../../../core/src/messages.js';
 import { setLanguage } from '../../i18n/index.js';
 import { agtyGetSnapshot, agtyHandleMessage, agtyResetForTests } from '../officeStore.js';
-import { activityIcon, approvals, doneAt, doneToday, kpiProject, kpis } from './dashboardModel.js';
+import { activityIcon, approvals, doneAt, doneToday, kpiProject, kpis, questionAsks } from './dashboardModel.js';
 import { workCounts } from './jobs.js';
 import { leadRings } from './statusTree.js';
 
@@ -126,5 +126,14 @@ describe('the feed marks', () => {
       'stop',
       'log',
     ]);
+  });
+});
+
+describe('the questions waiting on the boss', () => {
+  it('T-261: an ask carries the id of the message that asked (the newest reply), none when there are no replies', () => {
+    const wait = { agentId: 7, name: 'alpha', reason: 'question' as const, what: null };
+    const contact = { agentId: 7, lastKind: 'assistant' as const, lastAt: 5, preview: 'Ship?', replies: ['1-a-0', '5-b-0'] };
+    expect(questionAsks([wait], [contact])).toEqual([{ name: 'alpha', agentId: 7, since: 5, text: 'Ship?', id: '5-b-0' }]);
+    expect(questionAsks([wait], [{ ...contact, replies: [] }])).toEqual([{ name: 'alpha', agentId: 7, since: 5, text: 'Ship?' }]);
   });
 });

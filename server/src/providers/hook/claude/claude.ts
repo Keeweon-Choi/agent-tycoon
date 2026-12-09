@@ -8,6 +8,8 @@ import type { AgentEvent, HookProvider } from '../../../../../core/src/provider.
 import { maskText } from '../../../agent-tycoon/mask.js';
 import {
   BASH_COMMAND_DISPLAY_MAX_LENGTH,
+  CLAUDE_NO_RESPONSE_TEXT,
+  CLAUDE_SYNTHETIC_MODEL,
   TASK_DESCRIPTION_DISPLAY_MAX_LENGTH,
 } from '../../../constants.js';
 import {
@@ -267,6 +269,15 @@ function consentDisclosure(): { headline: string; disclosure: string } {
   return { headline: CONSENT_INSTALL_HEADLINE, disclosure: CONSENT_DISCLOSURE };
 }
 
+/**
+ * T-263: the line Claude Code writes for a turn that ended with an empty reply: model `<synthetic>`
+ * and exactly this text. Nobody said anything, so it is no message. Another synthetic line (an API
+ * error) and a real model saying the same words are not it.
+ */
+export function isNoResponsePlaceholder(model: unknown, text: unknown): boolean {
+  return model === CLAUDE_SYNTHETIC_MODEL && text === CLAUDE_NO_RESPONSE_TEXT;
+}
+
 // ── Context windows ──
 
 /**
@@ -279,7 +290,7 @@ function consentDisclosure(): { headline: string; disclosure: string } {
  * limit is unknown instead of adopting a guess.
  */
 export function contextWindowForModel(model: string | undefined): number | undefined {
-  if (!model || model === '<synthetic>') return undefined;
+  if (!model || model === CLAUDE_SYNTHETIC_MODEL) return undefined;
   if (CLAUDE_REPORTED_LARGE_WINDOW_PATTERN.test(model)) return CLAUDE_LARGE_CONTEXT_WINDOW;
   if (!CLAUDE_KNOWN_CONTEXT_MODEL_PATTERN.test(model)) return undefined;
   return CLAUDE_SMALL_CONTEXT_MODEL_PATTERN.test(model)
@@ -289,7 +300,7 @@ export function contextWindowForModel(model: string | undefined): number | undef
 
 /** Whether that window was stated (`[1m]` on the id) or picked from the model's name. */
 export function contextWindowBasis(model: string | undefined): ContextLimitBasis | undefined {
-  if (!model || model === '<synthetic>') return undefined;
+  if (!model || model === CLAUDE_SYNTHETIC_MODEL) return undefined;
   if (CLAUDE_REPORTED_LARGE_WINDOW_PATTERN.test(model)) return 'reported';
   return CLAUDE_KNOWN_CONTEXT_MODEL_PATTERN.test(model) ? 'estimated' : 'unknown';
 }

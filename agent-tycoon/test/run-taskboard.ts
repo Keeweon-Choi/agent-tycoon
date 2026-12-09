@@ -2,8 +2,7 @@
  * DEV-BOARD check: dist/cli.js in an isolated HOME on a spare port, headless
  * Chromium with --disable-gpu. The seed list goes in with `agty task import`,
  * S4 is linked to a running Codex task (`--codex`), and the 작업 tab must:
- * - open on 업무 with the 지금 하는 일 strip: the Codex owner's S4 with the observed
- *   Codex state beside it (관측), no percentage anywhere;
+ * - open on 업무 with S4's card showing its observed Codex run beside it (관측);
  * - show the seeded cards in their status groups (S1 under 검토, 끝남 folded);
  * - take a status change in the card editor (U-15 할 일 → 진행 중) that
  *   `agty task list --json` then reports, and move the card without a reload;
@@ -191,24 +190,6 @@ async function main() {
         .getAttribute('aria-pressed')) === 'true',
       'desktop: the Task tab opens on 업무',
     );
-    const strip = desk.getByTestId('task-now');
-    const codexRow = desk
-      .getByTestId('task-now-row')
-      .filter({ has: desk.locator('[data-task-id="S4"]') });
-    await until('desktop: 지금 하는 일 lists S4', async () => (await codexRow.count()) === 1);
-    const stripText = await strip.innerText();
-    const codexRowText = await codexRow.innerText();
-    check(
-      codexRowText.includes('S4') &&
-        codexRowText.includes('관측') &&
-        /Codex · 실행 중 · 1\d분째/.test(codexRowText),
-      `desktop: S4 in the strip with its observed Codex state: ${codexRowText.replace(/\n/g, ' | ')}`,
-    );
-    check(
-      (await desk.getByTestId('task-now-row').count()) >= 3,
-      'desktop: the strip has a row per busy owner',
-    );
-    check(!/%|남은 시간|ETA/.test(stripText), 'desktop: no percentage or ETA in the strip (F-15)');
     check((await cardStatus(desk, 'S1')) === 'review', 'desktop: S1 is under 검토');
     check(
       (await desk
@@ -240,10 +221,6 @@ async function main() {
       'desktop: U-15 moves to 진행 중 without a reload',
       async () => (await cardStatus(desk, 'U-15')) === 'doing',
     );
-    check(
-      (await strip.innerText()).includes('레벨·경험치'),
-      'desktop: U-15 joins 지금 하는 일 (미배정 row)',
-    );
     // A CLI change arrives live.
     cli('task', 'update', 'S1', '--status', 'blocked', '--note', '러너 회귀');
     await until(
@@ -271,7 +248,6 @@ async function main() {
     await phoneCtx.addCookies(await deskCtx.cookies());
     await ready(phone, `http://127.0.0.1:${port}/`);
     await openWorkbenchTab(phone, '이슈', { project: 'agent-tycoon', tap: true });
-    await phone.getByTestId('task-now').waitFor();
     await until(
       'phone: the board shows S1 blocked',
       async () => (await cardStatus(phone, 'S1')) === 'blocked',
@@ -300,21 +276,10 @@ async function main() {
     );
     check(
       (await phone.getByRole('combobox', { name: '프로젝트', exact: true }).count()) === 1 &&
-        (await phone.getByRole('combobox', { name: '목표' }).count()) === 1 &&
         (await phone.getByRole('combobox', { name: '담당' }).count()) === 1,
       'phone: the same filters',
     );
     await shot(phone, 'phone-board');
-    await phone.getByRole('combobox', { name: '목표' }).selectOption('Security');
-    await until(
-      'phone: goal filter',
-      async () => (await phone.locator('[data-task-id="U-15"]').count()) === 0,
-    );
-    check(
-      (await phone.locator('[data-task-id="S1"]').count()) === 1,
-      'phone: the goal filter keeps Security tasks only',
-    );
-    await shot(phone, 'phone-filtered');
 
     check(pageErrors.length === 0, `no page errors${pageErrors.map((e) => `\n  ${e}`).join('')}`);
     console.log(`all ${checks} checks passed`);

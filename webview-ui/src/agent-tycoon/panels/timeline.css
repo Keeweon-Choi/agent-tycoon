@@ -563,6 +563,46 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* T-261: a time of the boss's message goes to it. */
+.tl-time {
+  color: var(--color-accent-text);
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline;
+  cursor: pointer;
+}
+/* T-261: a sub-agent's task, as written (line breaks kept), folded to its first lines. */
+.tl-task {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(4px * var(--ui-scale));
+  padding: calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  border-radius: var(--ui-r-card);
+  border: var(--ui-bw) solid var(--tl-line);
+  background: var(--color-bg);
+}
+.tl-task-head {
+  font-weight: var(--ui-weight-strong);
+  color: var(--color-text-muted);
+}
+.tl-task-text {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--tl-task-lines);
+  line-clamp: var(--tl-task-lines);
+  overflow: hidden;
+}
+.tl-task-text[data-open] {
+  display: block;
+  max-height: calc(260px * var(--ui-scale));
+  overflow-y: auto;
+}
+.tl-task-note {
+  color: var(--color-text-muted);
+}
 .tl-door {
   margin-left: auto;
   display: inline-flex;

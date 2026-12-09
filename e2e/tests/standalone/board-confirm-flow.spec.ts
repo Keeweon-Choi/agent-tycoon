@@ -9,7 +9,10 @@
  * with the answer (a failed upload sends and changes nothing and says why on its chip), rides the issue's note and
  * the Lead's message as `[첨부]` lines, and the card shows it back as a chip, never as a raw path. T-256: any row of
  * the list opens its issue (the card moves on from where it is), what he typed under 아직 이상해요 survives a look at
- * another issue, a row put off with 나중에 comes back, and on a phone the card's top is brought into view.
+ * another issue, a row put off with 나중에 comes back, and on a phone the card's top is brought into view. T-260: a
+ * picture under 고쳐졌다면 이렇게 보여요 is a button that opens the messenger's viewer on it (before and after one step
+ * apart, the title says which), Esc closes it with the card untouched and the focus back on the picture, and on a phone
+ * a tap opens it.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,6 +40,7 @@ const PICTURES = ['agent-tycoon/artifacts/art-floor/05-floors-phone.png', 'agent
 
 const ARTIFACTS = path.join(__dirname, '../../../agent-tycoon/artifacts/t250');
 const ARTIFACTS_PICK = path.join(__dirname, '../../../agent-tycoon/artifacts/t256');
+const ARTIFACTS_ZOOM = path.join(__dirname, '../../../agent-tycoon/artifacts/t260');
 const copyShots = (names: string[], dir = ARTIFACTS) => {
   fs.mkdirSync(dir, { recursive: true });
   for (const name of names) fs.copyFileSync(shot(name), path.join(dir, name));
@@ -74,6 +78,33 @@ function leavePictures(folder: string): void {
   fs.mkdirSync(path.join(folder, 'shots'), { recursive: true });
   fs.copyFileSync(path.join(REPO_ROOT, PICTURES[0]), path.join(folder, 'shots/before.png'));
   fs.copyFileSync(path.join(REPO_ROOT, PICTURES[1]), path.join(folder, 'shots/after.png'));
+}
+
+/** An issue in review with a written check and its two pictures (T-260), and the card on screen at it. */
+async function startPictureCard(standalone: StandaloneSession) {
+  leavePictures(standalone.agentFolder('shop'));
+  await agty(standalone, ['task', 'add', FIRST, '--project', 'shop', '--status', 'doing']);
+  await agty(standalone, [
+    'task', 'update', 'T-1',
+    '--status', 'review',
+    '--check-device', 'pc',
+    '--check-step', '설정을 열어요',
+    '--check-expect', '모델 목록이 보이면 고쳐진 거예요',
+    '--check-problem', '설정에서 고를 수 있는 모델이 보이지 않았어요.',
+    '--check-change', '설정 화면이 엔진에게 모델 목록을 받아 보여 줘요.',
+    '--check-before', 'shots/before.png',
+    '--check-after', 'shots/after.png',
+  ]);
+}
+
+/** Both pictures loaded in the card (a picture is a button only once its URL has come). */
+async function pictureButtons(card: Locator) {
+  const look = card.getByTestId('confirm-look');
+  await expect(look.locator('button img')).toHaveCount(2, { timeout: 15_000 });
+  await expect
+    .poll(() => look.locator('img').evaluateAll((imgs) => imgs.every((i) => (i as HTMLImageElement).naturalWidth > 0)))
+    .toBe(true);
+  return { before: look.getByTestId('confirm-zoom-before'), after: look.getByTestId('confirm-zoom-after') };
 }
 
 test.describe('desktop', () => {
@@ -142,8 +173,6 @@ test.describe('desktop', () => {
       await win.locator('[data-testid="summary-issue"][data-task="T-5"]').click();
       await expect(body).toHaveAttribute('data-tab', 'tasks');
       await expect(body.locator('[data-testid="task-card"][data-task-id="T-5"] button[aria-expanded="true"]')).toBeVisible();
-      // T-208: these issues are filed under no goal, so no MVP block of 0/0 and empty bars is drawn.
-      await expect(body.getByTestId('mvp-progress')).toHaveCount(0);
       await win.getByRole('button', { name: '요약', exact: true }).click();
       await win.locator('[data-testid="board-kpi"][data-kpi="blocked"]').click();
       await expect(body.locator('[data-testid="task-group"][data-status="blocked"]')).toContainText(BLOCKED);
@@ -458,6 +487,63 @@ test.describe('desktop', () => {
     await page.evaluate(() => localStorage.setItem('agty.ui-theme', 'modern'));
     copyShots(['t250-form-desktop.png', 't250-form-failed-desktop.png', 't250-note-desktop.png', 't250-form-pixel.png']);
   });
+  test('a picture of the check opens large in the viewer: before and after a step apart, Esc gives the card back @area:board', async ({ page, standalone }) => {
+    await startPictureCard(standalone);
+    const { card } = await startConfirm(page, 1);
+    const { before, after } = await pictureButtons(card);
+    await expect(after).toHaveAccessibleName('고친 뒤 그림 크게 보기');
+    await expect(after).toHaveCSS('cursor', 'zoom-in');
+    await page.screenshot({ path: shot('desktop-card.png') });
+
+    // Keyboard first: Tab reaches the picture, Enter opens it.
+    await before.focus();
+    await page.keyboard.press('Enter');
+    const viewer = page.getByTestId('attach-viewer');
+    await expect(viewer).toBeVisible();
+    await expect(viewer.locator('.attach-title-name')).toContainText('고치기 전 · before.png');
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+    await expect(before).toBeFocused();
+
+    // A press on the after picture shows it; next is the other one; Esc closes and the card is still there.
+    await after.click();
+    await expect(viewer).toBeVisible();
+    await expect(viewer.locator('.attach-title-name')).toContainText('고친 뒤 · after.png');
+    // The card's pictures have no known size: the title says only where it is in the pair.
+    await expect(viewer.locator('.attach-title-meta')).toHaveText('2 / 2');
+    await expect(viewer.getByTestId('attach-img')).toHaveAttribute('src', /.+/);
+    await expect.poll(() => viewer.getByTestId('attach-img').evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await viewer.getByTestId('attach-zoom-in').click();
+    await expect(viewer.getByTestId('attach-zoom')).not.toHaveText('100%');
+    await page.screenshot({ path: shot('desktop-viewer.png') });
+    await viewer.getByTestId('attach-prev').click();
+    await expect(viewer.locator('.attach-title-name')).toContainText('고치기 전 · before.png');
+    await viewer.getByTestId('attach-next').click();
+    await expect(viewer.locator('.attach-title-name')).toContainText('고친 뒤 · after.png');
+    // The card's own buttons are behind the viewer: Enter does not answer the issue.
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+    await expect(card).toHaveAttribute('data-task', 'T-1');
+    await expect(after).toBeFocused();
+    expect((await agty(standalone, ['task', 'show', 'T-1'])).task?.status).toBe('review');
+    copyShots(['desktop-card.png', 'desktop-viewer.png'], ARTIFACTS_ZOOM);
+  });
+});
+
+test.describe('desktop at 125%', () => {
+  test.use({ viewport: { width: 1152, height: 720 }, deviceScaleFactor: 1.25, standaloneOptions: { agents: [{ name: 'shop', running: false }] } });
+
+  test('the viewer on the owner\'s scaled screen @area:board', async ({ page, standalone }) => {
+    await startPictureCard(standalone);
+    const { card } = await startConfirm(page, 1);
+    const { after } = await pictureButtons(card);
+    await after.click();
+    const viewer = page.getByTestId('attach-viewer');
+    await expect(viewer).toBeVisible();
+    await expect.poll(() => viewer.getByTestId('attach-img').evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await page.screenshot({ path: shot('desktop-viewer-125.png') });
+    copyShots(['desktop-viewer-125.png'], ARTIFACTS_ZOOM);
+  });
 });
 
 test.describe('phone', () => {
@@ -500,6 +586,27 @@ test.describe('phone', () => {
     await page.getByTestId('confirm-queue').scrollIntoViewIfNeeded();
     await expect(bar).toBeInViewport();
     await page.screenshot({ path: shot('confirm-phone-queue.png') });
+  });
+
+  test('on a phone a tap on a picture opens the viewer @area:board', async ({ page, standalone }) => {
+    await startPictureCard(standalone);
+    await agty(standalone, ['task', 'update', 'T-1', '--check-device', 'phone']);
+    await page.locator('[data-dock="board"]').tap();
+    const entry = page.getByTestId('confirm-entry');
+    await expect(entry).toHaveAttribute('data-count', '1', { timeout: 15_000 });
+    await entry.getByTestId('confirm-start').tap();
+    const card = page.getByTestId('confirm-card');
+    const { before } = await pictureButtons(card);
+    await before.tap();
+    const viewer = page.getByTestId('attach-viewer');
+    await expect(viewer).toBeVisible();
+    await expect(viewer.locator('.attach-title-name')).toContainText('고치기 전 · before.png');
+    await expect.poll(() => viewer.getByTestId('attach-img').evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await page.screenshot({ path: shot('phone-viewer.png') });
+    copyShots(['phone-viewer.png'], ARTIFACTS_ZOOM);
+    await viewer.getByTestId('attach-close').tap();
+    await expect(viewer).toHaveCount(0);
+    await expect(card).toHaveAttribute('data-task', 'T-1');
   });
 
   test('on a phone a pick brings the top of the card into view @area:board', async ({ page, standalone }) => {

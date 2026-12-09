@@ -84,9 +84,11 @@ export function AttachmentGallery({
   // COMPOSE-PREVIEW: a text box that had focus when the viewer opened gets it back (caret kept)
   // when it closes; its keyboard hides meanwhile so the viewer's arrow keys work.
   const returnTo = useRef<HTMLElement | null>(null);
-  const open = useCallback((path: string, line?: number) => {
+  const open = useCallback((path: string, line?: number, from?: HTMLElement) => {
     const held = document.activeElement;
-    if (!returnTo.current && (held instanceof HTMLTextAreaElement || held instanceof HTMLInputElement)) {
+    // A caller that names its opener (a picture button) gets focus back on it; stepping inside keeps the first.
+    if (from && !returnTo.current) returnTo.current = from;
+    else if (!returnTo.current && (held instanceof HTMLTextAreaElement || held instanceof HTMLInputElement)) {
       returnTo.current = held;
       held.blur();
     }
@@ -573,8 +575,7 @@ export function AttachmentViewer({
         <span className="attach-title" title={file.path}>
           <span className="attach-title-name">{file.name}</span>
           <span className="attach-title-meta">
-            {files.length > 1 && `${index + 1} / ${files.length} · `}
-            {file.sizeKb ? sizeLabel(file.sizeKb) : t('usage.unknown')}
+            {[files.length > 1 && `${index + 1} / ${files.length}`, file.sizeKb > 0 && sizeLabel(file.sizeKb)].filter(Boolean).join(' · ')}
           </span>
         </span>
         <button

@@ -9,7 +9,7 @@
 import '../messenger/gameMessenger.css';
 import './confirm.css';
 
-import { type ClipboardEvent, type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ClipboardEvent, type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { BoardFactSource, BoardTask, RepoWorktree } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
@@ -20,8 +20,8 @@ import { rootFileTicket } from '../files/filesStore.js';
 import { hostDateTime, timeAgo } from '../format.js';
 import { type IconName, PixelIcon, SegBar } from '../game/parts.js';
 import { Icon, type LucideName } from '../icons/Icon.js';
-import { draftViewerFiles, useDraftTicketFor, useTicketFor } from '../messenger/attachmentGallery.js';
-import { type AttachmentChip, fileChip, MAX_ATTACHMENTS, uploadAttachment, uploadChips } from '../messenger/attachments.js';
+import { draftViewerFiles, type TicketFor, useDraftTicketFor, useOpenAttachment, useTicketFor, type ViewerFile } from '../messenger/attachmentGallery.js';
+import { type AttachmentChip, fileChip, linkedFileType, MAX_ATTACHMENTS, uploadAttachment, uploadChips } from '../messenger/attachments.js';
 import { AttachmentGallery } from '../messenger/AttachmentViewer.js';
 import { DraftChip, noteFiles, NoteText } from '../messenger/BubbleAttachments.js';
 import { messengerSend } from '../messenger/messengerStore.js';
@@ -165,14 +165,30 @@ function By({ by, at, project, now }: { by: string; at: string; project: string;
   );
 }
 
+/** The card's pictures open in the messenger's viewer under this path prefix (a project file, like the composer's drafts). */
+const SHOT_PREFIX = 'shot:';
+
+/** The before and after pictures the issue names, in the order the viewer walks them. */
+const shotsOf = (task: BoardTask) => [
+  ...(task.check?.before ? [{ kind: 'before' as const, file: task.check.before }] : []),
+  ...(task.check?.after ? [{ kind: 'after' as const, file: task.check.after }] : []),
+];
+
+/** The viewer's title says which picture it shows: the card's own word, then the file. */
+const shotViewerFiles = (task: BoardTask): ViewerFile[] =>
+  shotsOf(task).map((s) => ({
+    path: SHOT_PREFIX + s.file,
+    name: `${t(`confirm.${s.kind}`)} · ${s.file.split('/').at(-1)}`,
+    type: linkedFileType(s.file),
+    sizeKb: 0,
+  }));
+
 /** 고쳐졌다면 이렇게 보여요: the pictures the issue names (project files, served like 파일's), or the quiet line. */
 function Pictures({ task }: { task: BoardTask }) {
   const before = task.check?.before;
   const after = task.check?.after;
-  const shots = [
-    ...(before ? [{ kind: 'before' as const, file: before }] : []),
-    ...(after ? [{ kind: 'after' as const, file: after }] : []),
-  ];
+  const shots = shotsOf(task);
+  const openViewer = useOpenAttachment();
   const [urls, setUrls] = useState<Record<string, string>>({});
   useEffect(() => {
     let live = true;
@@ -202,7 +218,19 @@ function Pictures({ task }: { task: BoardTask }) {
                 </span>
               )}
               <figure className="cf-shot">
-                {urls[s.file] ? <img src={urls[s.file]} alt={s.file} /> : <span className="cf-shot-empty" />}
+                {urls[s.file] ? (
+                  <button
+                    type="button"
+                    className="cf-zoom"
+                    data-testid={`confirm-zoom-${s.kind}`}
+                    aria-label={t('confirm.zoom', { which: t(`confirm.${s.kind}`) })}
+                    onClick={(e) => openViewer?.(SHOT_PREFIX + s.file, undefined, e.currentTarget)}
+                  >
+                    <img src={urls[s.file]} alt={s.file} />
+                  </button>
+                ) : (
+                  <span className="cf-shot-empty" />
+                )}
                 <figcaption className={`cf-cap cf-cap-${s.kind}`}>
                   {s.kind === 'after' ? <I name="check" pixel="check" /> : <I name="x" pixel="stop" />}
                   {t(s.kind === 'after' ? 'confirm.after' : 'confirm.before')}
@@ -288,8 +316,14 @@ function Card({
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
-  const ticketFor = useDraftTicketFor(useTicketFor(task.project), chips);
-  const viewerFiles = useMemo(() => [...noteFiles(task.note ?? ''), ...draftViewerFiles(chips)], [task.note, chips]);
+  const noteTicket = useTicketFor(task.project);
+  const shotTicket = useCallback<TicketFor>(
+    (path, mode) =>
+      path.startsWith(SHOT_PREFIX) ? rootFileTicket({ kind: 'project', project: task.project }, path.slice(SHOT_PREFIX.length), mode) : noteTicket(path, mode),
+    [noteTicket, task.project],
+  );
+  const ticketFor = useDraftTicketFor(shotTicket, chips);
+  const viewerFiles = useMemo(() => [...shotViewerFiles(task), ...noteFiles(task.note ?? ''), ...draftViewerFiles(chips)], [task, chips]);
   const merge = confirmMerge(worktree);
   const check = task.check;
   const checkBy = check ? lastWriter(task, 'check') : null;

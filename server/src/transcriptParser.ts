@@ -9,6 +9,7 @@ import { TEXT_IDLE_DELAY_MS, TOOL_DONE_DELAY_MS } from './constants.js';
 import { updateContextUsage } from './contextUsage.js';
 import { readEnv } from './env.js';
 import { applyPermissionMode } from './permissionMode.js';
+import { isNoResponsePlaceholder } from './providers/hook/claude/claude.js';
 import { endQuestion, settleQuestion } from './question.js';
 import { hasInlineTeammates, hasPromotedBackgroundAgent } from './teamUtils.js';
 import {
@@ -194,7 +195,8 @@ export function processTranscriptLine(
     // WAITING-PERSIST: the main chain's newest assistant text, read at the turn's end.
     if (record.type === 'assistant' && record.isSidechain !== true) {
       const said = assistantText(assistantContent);
-      if (said) agent.lastAssistantText = said;
+      // T-263: the empty-reply placeholder says nothing: it must not end a question that was asked.
+      if (said && !isNoResponsePlaceholder(record.message?.model, said)) agent.lastAssistantText = said;
     }
 
     if (record.type === 'assistant' && Array.isArray(assistantContent)) {

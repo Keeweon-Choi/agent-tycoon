@@ -15,6 +15,8 @@
  * of every project (devroomView), conflict pre-checks while viewed, auto-cleanup after a merge, and
  * the review loop's sentHead / fixed / `since` diffs.
  *
+ * T-264: taskReleases -> taskReleasesResult, the 이슈 tab's versions (taskReleases.ts), on request only.
+ *
  * Projects are addressed by name (the E1 registry's),
  * never by path. The writes are gated like the other actions of T-0010, in the
  * same order and with Korean refusals, and none of them runs git when
@@ -51,6 +53,7 @@ import type {
   ReviewNoteWrite,
   ReviewSend,
   ReviewSendResult,
+  TaskReleasesResult,
 } from '../../../../../core/src/messages.js';
 import { DEVROOM_CHANGES_KEEP_MS } from '../../../constants.js';
 import { SEND_TEXT_MAX } from '../../chatSend.js';
@@ -76,6 +79,8 @@ import {
   ReviewNotes,
   ReviewNotesError,
 } from './reviewNotes.js';
+import type { ReleaseTask } from './taskReleases.js';
+import { ReleaseRecord, taskReleases } from './taskReleases.js';
 import type { WorktreeChanges } from './worktreeRead.js';
 import { readWorktreeChanges, readWorktreeDetail, readWorktreeDiff } from './worktreeRead.js';
 import { Worktrees } from './worktrees.js';
@@ -268,6 +273,8 @@ export interface RepoManagerOptions {
   /** B5.4: the name of the agent given worktree assignment `assignmentId` when it may be working
    *  in that worktree now (the office's holdsWorktree); its folder is then not removed. */
   holderOf?: (assignmentId: string, taskId: string | undefined) => string | undefined;
+  /** T-264: the Tasks of project `name` (the 이슈 tab's versions). */
+  tasks?: (name: string) => readonly ReleaseTask[];
 }
 
 export interface ConflictHandoffInput {
@@ -303,6 +310,10 @@ export class RepoManager {
   private readonly mergeQueues = new Map<string, Promise<unknown>>();
   /** W4: the merges of every project, kept across restarts. */
   private readonly history: MergeHistory;
+  /** T-264: which release each issue's branch was seen in. */
+  private readonly releases: ReleaseRecord;
+  /** T-264: the taskReleases run in flight per project (overlapping requests share its answer). */
+  private readonly releasesRuns = new Map<string, Promise<TaskReleasesResult>>();
   /** Privileged clients that asked to follow one task's review notes. */
   private readonly reviewViews = new Map<string, Set<WsSend>>();
   /** Task worktrees whose notes are being sent now (a double click sends them once). */
@@ -333,6 +344,7 @@ export class RepoManager {
       guard: (top, project) => installGuard(this.run, top, o.configDir, project),
     });
     this.history = new MergeHistory(path.join(o.configDir, 'merge-history.json'));
+    this.releases = new ReleaseRecord(path.join(o.configDir, 'task-releases.json'));
     this.reviewNotes = new ReviewNotes(path.join(o.configDir, 'review-notes.json'), {
       log: (line) => this.log(line),
     });
@@ -404,6 +416,16 @@ export class RepoManager {
             (err: unknown) => console.warn(`[agty repo] ${String(msg.type)}: ${String(err)}`),
           );
         }
+        return true;
+      }
+      case 'taskReleases': {
+        const req = parseTaskRequest(msg, false);
+        if (!req) console.warn('[agty repo] malformed taskReleases dropped');
+        else if (privileged)
+          void this.taskReleases(req).then(
+            (m) => send({ ...m }),
+            (err: unknown) => console.warn(`[agty repo] taskReleases: ${String(err)}`),
+          );
         return true;
       }
       case 'repoAction': {
@@ -1093,6 +1115,39 @@ export class RepoManager {
       return { ...head, ok: true, ...(await listConflicts(this.run, spec.path)) };
     } catch (err) {
       if (!(err instanceof RepoError)) console.warn(`[agty repo] conflicts: ${String(err)}`);
+      return { ...head, ok: false, error: err instanceof RepoError ? err.message : koText('git_run_failed') };
+    }
+  }
+
+  /** T-264: the project's releases and where its issues shipped; requests that overlap share one run. */
+  private taskReleases(req: { requestId: string; project: string }): Promise<TaskReleasesResult> {
+    let run = this.releasesRuns.get(req.project);
+    if (!run) {
+      run = this.taskReleasesRun(req.project).finally(() => this.releasesRuns.delete(req.project));
+      this.releasesRuns.set(req.project, run);
+    }
+    return run.then((body) => ({ ...body, requestId: req.requestId }));
+  }
+
+  private async taskReleasesRun(name: string): Promise<TaskReleasesResult> {
+    const head = { type: 'taskReleasesResult' as const, requestId: '', project: name };
+    const proj = this.project(name);
+    if (!proj) return { ...head, ok: false, ...refused('project_unregistered') };
+    try {
+      const top = await repoRoot(this.run, proj.folder);
+      const branches = this.worktrees.branchesOf(proj.name);
+      const answer = await taskReleases({
+        run: this.run,
+        top,
+        project: proj.name,
+        tasks: this.o.tasks?.(proj.name) ?? [],
+        branchOf: (id) => branches.get(id),
+        record: this.releases,
+      });
+      return { ...head, ok: true, ...answer };
+    } catch (err) {
+      if (!(err instanceof RepoError)) console.warn(`[agty repo] taskReleases: ${String(err)}`);
+      if (err instanceof RepoError && err.message === koText('git_not_repo')) return { ...head, ok: false, ...refused('git_not_repo') };
       return { ...head, ok: false, error: err instanceof RepoError ? err.message : koText('git_run_failed') };
     }
   }

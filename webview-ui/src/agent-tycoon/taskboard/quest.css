@@ -1,14 +1,9 @@
-/* FEAT-QUESTS-GPT-LOOK (GPT mockup 4, 이슈 보드): the 이슈 board as a quest board, with depth. A row of
-   count tiles and the MVP, a filter bar (sunken), the status groups as raised-head columns over a
+/* FEAT-QUESTS-GPT-LOOK (GPT mockup 4, 이슈 보드): the 이슈 board as a quest board, with depth. The
+   version / week picker (T-264), a filter bar (sunken), the status groups as raised-head columns over a
    sunken well, raised cards (98.css bevel, NES.css press: index.css .ui-card), pills by tone, and on a
    wide board a detail side panel. Narrow boxes keep one list (the order the board has); the layout is
    TaskBoard.tsx's data-layout (list | cols | side, QUEST_*_PX in constants.ts). Tokens are the
    existing ones; no blur, no radius. */
-.quest-summary {
-  display: grid;
-  grid-template-columns: repeat(var(--quest-tiles), minmax(0, 1fr));
-  gap: 8px;
-}
 .quest-tile {
   border-radius: var(--ui-r-win);
   position: relative;
@@ -17,77 +12,6 @@
   background: var(--surface-card);
   border: var(--ui-bw) solid var(--color-devroom-box-line);
   box-shadow: var(--bevel), var(--shadow-pixel);
-}
-/* A list (a narrow window, a phone): the tiles in one row, name over number, no icon tile. */
-[data-layout='list'] .quest-tile:not(.quest-mvp) > .ui-card-tile {
-  display: none;
-}
-[data-layout='list'] .quest-tile:not(.quest-mvp) {
-  grid-template-columns: minmax(0, 1fr);
-  padding: 6px 8px;
-}
-.quest-tile:not(.quest-mvp) {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto auto;
-  column-gap: 10px;
-  align-items: center;
-}
-.quest-tile > .ui-card-tile {
-  grid-row: span 2;
-}
-.quest-tile-k {
-  color: var(--color-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.quest-tile-v {
-  font-family: var(--font-data);
-  font-size: calc(32px * var(--ui-scale));
-  line-height: 1;
-}
-.quest-tile-v[data-zero] {
-  color: var(--color-text-muted);
-}
-.quest-tile[data-tone='doing'] {
-  border-color: var(--color-devroom-work-line);
-}
-.quest-tile[data-tone='doing'] .ui-card-tile {
-  color: var(--color-devroom-theirs-text);
-}
-.quest-tile[data-tone='review'] {
-  border-color: var(--color-devroom-review-line);
-}
-.quest-tile[data-tone='review'] .ui-card-tile {
-  color: var(--color-devroom-review);
-}
-.quest-tile[data-tone='blocked'] {
-  border-color: var(--color-danger);
-}
-.quest-tile[data-tone='blocked'] .ui-card-tile {
-  color: var(--color-devroom-bad);
-}
-.quest-tile[data-tone='done'] {
-  border-color: var(--color-devroom-on-line);
-}
-.quest-tile[data-tone='done'] .ui-card-tile {
-  color: var(--color-devroom-ok);
-}
-.quest-mvp {
-  grid-column: 1 / -1;
-}
-.quest-mvp-rows {
-  display: grid;
-  gap: 4px 24px;
-}
-[data-layout='cols'] .quest-mvp,
-[data-layout='side'] .quest-mvp {
-  grid-column: 1 / -1;
-}
-[data-layout='cols'] .quest-mvp-rows,
-[data-layout='side'] .quest-mvp-rows {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
 }
 /* A progress bar: the done share in the accent, the active share one step lighter. */
 .quest-bar {
@@ -109,29 +33,6 @@
   opacity: 0.5;
 }
 
-/* 지금 하는 일: a raised row per owner. */
-.quest-now {
-  border-radius: var(--ui-r-win);
-  padding: 10px;
-  background: var(--surface-body);
-  border: var(--ui-bw) solid var(--color-border);
-  box-shadow: var(--bevel), var(--shadow-pixel-3);
-}
-.quest-now-rows {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-  gap: 8px;
-  margin-top: 8px;
-  padding: 0;
-  list-style: none;
-}
-.quest-now-row {
-  padding: 8px 10px;
-}
-.quest-now-row > ul {
-  list-style: none;
-  padding: 0;
-}
 /* A small heading: an accent square, then the words. */
 .quest-h {
   display: flex;
@@ -576,4 +477,191 @@ summary.quest-h::before {
 /* A done card's 완료 stamp sits at its lower right: the foot leaves it room. */
 .quest-card[data-done] > .quest-body .quest-card-foot {
   padding-right: 84px;
+}
+
+/* T-264 (the T-262 mockup): the version / week picker. A narrow board: one row per group, the words
+   right of the name (under it when there is no room); a wide board: the groups side by side as cards. */
+.quest-ver.quest-tile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 6px;
+}
+/* Its place is kept while the releases are asked for, so the board does not jump when they come. */
+.quest-ver[aria-busy='true'] {
+  min-height: 300px;
+}
+[data-layout='cols'] .quest-ver[aria-busy='true'],
+[data-layout='side'] .quest-ver[aria-busy='true'] {
+  min-height: 130px;
+}
+.quest-ver-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 8px 4px;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs, 12px);
+}
+.quest-ver-way {
+  display: inline-flex;
+  border: var(--ui-bw) solid var(--color-border);
+  border-radius: var(--ui-r-pill);
+  overflow: hidden;
+}
+.quest-ver-way > button {
+  padding: 1px 10px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.quest-ver-way > button + button {
+  border-left: var(--ui-bw) solid var(--color-border);
+}
+.quest-ver-way > button:hover {
+  color: var(--color-text);
+}
+.quest-ver-way > button[aria-pressed='true'] {
+  background: var(--color-devroom-box);
+  color: var(--color-accent-text);
+  font-weight: var(--ui-weight-strong);
+}
+.quest-ver-way > button:focus-visible {
+  outline: var(--ui-bw) solid var(--color-accent);
+  outline-offset: -2px;
+}
+.quest-ver-rows {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.quest-ver-row {
+  display: grid;
+  grid-template-areas: 'icon line' 'icon bar';
+  grid-template-columns: 20px minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 5px;
+  align-items: center;
+  width: 100%;
+  padding: 5px 10px;
+  border: var(--ui-bw) solid transparent;
+  border-radius: var(--ui-r-card);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+.quest-ver-row:hover {
+  background: var(--color-devroom-box);
+}
+.quest-ver-row[aria-pressed='true'] {
+  background: var(--color-devroom-box);
+  border-color: var(--color-devroom-accent-line);
+  box-shadow: var(--bevel);
+}
+.quest-ver-row[data-fold] {
+  grid-template-areas: 'icon line';
+  padding-block: 4px;
+}
+.quest-ver-line {
+  grid-area: line;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  row-gap: 2px;
+  min-width: 0;
+}
+.quest-ver-line > .quest-ver-words {
+  margin-left: auto;
+}
+.quest-ver-icon {
+  grid-area: icon;
+  display: flex;
+  color: var(--color-text-muted);
+}
+.quest-ver-name {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.quest-ver-name > strong {
+  font-weight: var(--ui-weight-strong);
+  white-space: nowrap;
+}
+.quest-ver-row[data-fold] .quest-ver-name > strong {
+  font-weight: inherit;
+  color: var(--color-text-muted);
+}
+.quest-ver-sub {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 0.85em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.quest-ver-words {
+  white-space: nowrap;
+  font-weight: var(--ui-weight-strong);
+}
+.quest-ver-row .quest-bar {
+  grid-area: bar;
+  height: 6px;
+}
+.quest-ver-row[data-tone='review'] :is(.quest-ver-words, .quest-ver-icon) {
+  color: var(--color-devroom-review);
+}
+.quest-ver-row[data-tone='bad'] :is(.quest-ver-words, .quest-ver-icon) {
+  color: var(--color-devroom-bad);
+}
+.quest-ver-row[data-tone='busy'] :is(.quest-ver-words, .quest-ver-icon) {
+  color: var(--color-devroom-theirs-text);
+}
+.quest-ver-row[data-tone='ok'] :is(.quest-ver-words, .quest-ver-icon) {
+  color: var(--color-devroom-ok);
+  font-weight: inherit;
+}
+.quest-ver-row[data-tone='muted'] .quest-ver-words {
+  color: var(--color-text-muted);
+  font-weight: inherit;
+}
+[data-layout='cols'] .quest-ver-rows,
+[data-layout='side'] .quest-ver-rows {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+[data-layout='cols'] .quest-ver-row,
+[data-layout='side'] .quest-ver-row {
+  height: 100%;
+  align-content: start;
+  padding: 10px 12px;
+  border-color: var(--color-devroom-box-line);
+  background: var(--surface-body);
+}
+[data-layout='cols'] .quest-ver-row[aria-pressed='true'],
+[data-layout='side'] .quest-ver-row[aria-pressed='true'] {
+  background: var(--color-devroom-box);
+  border-color: var(--color-devroom-accent-line);
+}
+[data-layout='cols'] .quest-ver-line,
+[data-layout='side'] .quest-ver-line {
+  flex-direction: column;
+  align-items: flex-start;
+}
+[data-layout='cols'] .quest-ver-line > .quest-ver-words,
+[data-layout='side'] .quest-ver-line > .quest-ver-words {
+  margin-left: 0;
+}
+[data-layout='cols'] .quest-ver-name,
+[data-layout='side'] .quest-ver-name {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+[data-layout='cols'] .quest-ver-words,
+[data-layout='side'] .quest-ver-words {
+  white-space: normal;
 }

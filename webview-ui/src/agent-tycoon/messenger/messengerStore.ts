@@ -336,6 +336,9 @@ let answerSend: ((m: PermissionAnswer) => void) | null = null;
 
 /** T-169: when each lead's picker was last seen closed. */
 const pickerOffAt = new Map<number, number>();
+/** T-270: history requests a full transcript overtook (a reconnect's chatView answer): their page
+ *  was asked against items no longer held, so it is dropped when it comes, not glued on with a gap. */
+const overtaken = new Set<string>();
 let commandTimer: ReturnType<typeof setTimeout> | null = null;
 const emit = () => listeners.forEach((l) => l());
 const set = (next: Partial<MessengerSnapshot>) => {
@@ -961,6 +964,11 @@ export function messengerHandleMessage(
     if (snapshot.historyBusy[msg.agentId] !== msg.requestId) return;
     const busy = { ...snapshot.historyBusy };
     delete busy[msg.agentId];
+    // Still busy until now, so the next page is not refused as conversation_loading; then asked anew.
+    if (overtaken.delete(msg.requestId)) {
+      set({ historyBusy: busy });
+      return;
+    }
     set({
       historyBusy: busy,
       historyDone: { ...snapshot.historyDone, [msg.agentId]: msg.done },
@@ -1038,6 +1046,8 @@ export function messengerHandleMessage(
     // and push its oldest out, so the window stays as it is (the jump to the bottom reloads the tail).
     const windowed = msg.append && snapshot.historyWindowed[msg.agentId];
     const items = !msg.append ? msg.items : windowed ? prev : mergeItems(prev, msg.items);
+    const asked = snapshot.historyBusy[msg.agentId];
+    if (!msg.append && asked) overtaken.add(asked);
     const unseen = windowed ? (snapshot.windowedNew[msg.agentId] ?? []) : [];
     const replies = windowed
       ? msg.items.filter((i) => i.kind === 'assistant' && !unseen.includes(i.id)).map((i) => i.id)
@@ -1334,6 +1344,7 @@ export function requestHistory(agentId: number, requestId: string): void {
   // No answer: stop waiting (a late reply no longer matches) so a retry can go out.
   setTimeout(() => {
     if (snapshot.historyBusy[agentId] !== requestId) return;
+    overtaken.delete(requestId);
     const busy = { ...snapshot.historyBusy };
     delete busy[agentId];
     set({

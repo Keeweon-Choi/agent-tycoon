@@ -191,6 +191,7 @@ components:
         - $ref: '#/components/schemas/ChatSearchAllResult'
         - $ref: '#/components/schemas/ChatFilesResult'
         - $ref: '#/components/schemas/WorkContent'
+        - $ref: '#/components/schemas/SubagentTaskResult'
         - $ref: '#/components/schemas/ChatSendResult'
         - $ref: '#/components/schemas/ChatPendingResult'
         - $ref: '#/components/schemas/ChatWakeResult'
@@ -239,6 +240,8 @@ components:
         - $ref: '#/components/schemas/OfficeBackground'
         # agty: 작업 현황 (DEV-BOARD)
         - $ref: '#/components/schemas/TaskBoard'
+        # agty: the 이슈 tab's versions (T-264)
+        - $ref: '#/components/schemas/TaskReleasesResult'
         # agty: delegation approvals (C6)
         - $ref: '#/components/schemas/DelegationApprovals'
         # agty: what the agents' own work lists say (U-48 phase 1)
@@ -307,6 +310,7 @@ components:
         - $ref: '#/components/schemas/ChatSearchAll'
         - $ref: '#/components/schemas/ChatFiles'
         - $ref: '#/components/schemas/WorkView'
+        - $ref: '#/components/schemas/SubagentTask'
         - $ref: '#/components/schemas/ChatSend'
         - $ref: '#/components/schemas/ChatSendNow'
         - $ref: '#/components/schemas/ChatCancel'
@@ -372,6 +376,8 @@ components:
         - $ref: '#/components/schemas/SetOfficeBackground'
         # agty: 작업 현황 (DEV-BOARD)
         - $ref: '#/components/schemas/TaskEdit'
+        # agty: the 이슈 tab's versions (T-264)
+        - $ref: '#/components/schemas/TaskReleases'
         - $ref: '#/components/schemas/CodexUsageCheck'
         # agty: the agent CLI notice (AGENT-CLI)
         - $ref: '#/components/schemas/AgentCliRecheck'
@@ -5410,6 +5416,53 @@ components:
         on:
           type: boolean
 
+    SubagentTask:
+      description: |
+        T-261: the 타임라인's sub-agent card asks what one run was given (`execution`:
+        `claude:<spawn tool_use id>`). The daemon looks the run up in its own records (the page
+        never names a file) and reads the task from the sub-agent's own transcript's first record,
+        else the spawn's call in its spawner's transcript (the newest 4 MB only). Conversation
+        content: only with --allow-chat and for privileged clients, like `workView`. Answered to the
+        asking socket only (`subagentTaskResult`).
+      type: object
+      additionalProperties: false
+      required: [type, requestId, execution]
+      properties:
+        type:
+          const: subagentTask
+        requestId:
+          type: string
+        execution:
+          type: string
+
+    SubagentTaskResult:
+      description: |
+        T-261: the answer to `subagentTask`. `text`: the task as the spawner wrote it, run through
+        the secret masker, at most 4000 characters (`cut: true` when it was longer). Neither `text`
+        nor `error`: no text of it can be found (its transcript is gone, or the spawn is further
+        back than the read). `error`/`errorCode`: refused (chat off, no permission, no record of
+        the run, a bad id).
+      type: object
+      additionalProperties: false
+      required: [type, requestId, execution]
+      properties:
+        type:
+          const: subagentTaskResult
+        requestId:
+          type: string
+        execution:
+          type: string
+        text:
+          type: string
+        cut:
+          type: boolean
+        error:
+          type: string
+        errorCode:
+          type: string
+        errorParams:
+          $ref: '#/components/schemas/ErrorParams'
+
     WorkContent:
       description: |
         What a temp is doing (T-0056), to a client that has its `workView`
@@ -5853,6 +5906,14 @@ components:
           type: array
           items:
             type: number
+        ownerIds:
+          description: |
+            T-261: the chat item id of each of `ownerAt`, in the same order (present with it), so
+            the 타임라인's 대화 보기 opens the conversation at that very message: a time alone
+            can name a neighbour (the parts of one joined turn carry their headers' minute).
+          type: array
+          items:
+            type: string
         question:
           $ref: '#/components/schemas/QuestionWait'
 
@@ -8406,6 +8467,62 @@ components:
         id: { type: string }
         fields:
           $ref: '#/components/schemas/TaskEditFields'
+
+    TaskReleases:
+      description: |
+        T-264: the 이슈 tab opened on project `project` (or an issue of it
+        changed status): its releases and where its issues shipped, answered
+        once with `taskReleasesResult` to the sender. Nothing polls.
+      type: object
+      additionalProperties: false
+      required: [type, requestId, project]
+      properties:
+        type: { const: taskReleases }
+        requestId: { type: string }
+        project: { type: string }
+
+    TaskRelease:
+      description: |
+        A version-shaped git tag of the project's repository, without a
+        leading `v`; `at` is when the tag was made.
+      type: object
+      additionalProperties: false
+      required: [version, at]
+      properties:
+        version: { type: string }
+        at: { type: string }
+
+    TaskReleasesResult:
+      description: |
+        T-264: `releases` oldest first (the newest 100); `shipped` the
+        version each review/done issue's branch was seen in (kept after the
+        branch is deleted); `pending` the issues whose branch no release
+        holds yet. An issue in neither is placed by the page from its own
+        history. `ok: false` with `errorCode` `project_unregistered` or
+        `git_not_repo` (or another repository failure): the page shows the
+        week view.
+      type: object
+      additionalProperties: false
+      required: [type, requestId, project, ok]
+      properties:
+        type: { const: taskReleasesResult }
+        requestId: { type: string }
+        project: { type: string }
+        ok: { type: boolean }
+        releases:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskRelease'
+        shipped:
+          type: object
+          additionalProperties: { type: string }
+        pending:
+          type: array
+          items: { type: string }
+        error: { type: string }
+        errorCode: { type: string }
+        errorParams:
+          $ref: '#/components/schemas/ErrorParams'
 
     DelegationApprovals:
       description: |

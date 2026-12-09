@@ -4,6 +4,7 @@ import type { CompactionRecord, ContextLimitBasis } from '../../core/src/message
 import type { HookProvider } from '../../core/src/provider.js';
 import type { AgentStateStore } from './agentStateStore.js';
 import {
+  CLAUDE_SYNTHETIC_MODEL,
   COMPACTION_LOG_KEPT,
   CONTEXT_SEED_TAIL_BYTES,
   CONTEXT_WINDOW_TIERS,
@@ -226,7 +227,7 @@ function declaredBy(record: unknown, provider?: HookProvider | null): Declared {
   if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0)
     return { window: Math.round(reported), basis: 'reported' };
   const model = (record as TranscriptRecord | null)?.message?.model;
-  if (typeof model !== 'string' || !model || model === '<synthetic>') return {};
+  if (typeof model !== 'string' || !model || model === CLAUDE_SYNTHETIC_MODEL) return {};
   const window = provider?.contextWindowForModel?.(model);
   const basis =
     provider?.contextWindowBasis?.(model) ?? (window === undefined ? 'unknown' : 'estimated');

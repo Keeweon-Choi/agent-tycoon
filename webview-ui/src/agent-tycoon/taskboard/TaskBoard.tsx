@@ -1,11 +1,11 @@
 /**
- * 작업 탭의 '업무' (DEV-BOARD): 지금 하는 일, then the board by status. One
- * single-column list on every screen (the 현황판 window and the phone page are
- * both narrow), nothing wider than its box. Cards open in place: note, links,
+ * 작업 탭의 '업무' (DEV-BOARD): the version / week picker (T-264, GroupPicker.tsx), then the picked
+ * group's board by status. One single-column list on every screen (the 현황판 window and the phone
+ * page are both narrow), nothing wider than its box. Cards open in place: note, links,
  * history, the linked runs, and (privileged screens) a status/owner/priority/
- * note editor. D6: the assignee on the card, children under their parent, and
+ * note editor. D6: the assignee on the card, children under their parent (T-264: of the same status), and
  * in the detail the facts and Executions, each with its source (관측 / 보고 /
- * 추정). The board also has an MVP summary, calculated from reported tasks.
+ * 추정).
  * GAME-UI-1 G2 (cockpit 09, the 퀘스트 게시판): each card is a pinned request: id and priority
  * stars, the title, its requirement chip and evidence lights (QuestReq, lazy), the assignee's
  * face; a done Task carries a 완료 stamp (dropped once when it turns done while shown). Wide
@@ -35,7 +35,7 @@ import { transport } from '../../transport/index.js';
 import { openDevRoom } from '../devroom/devroomStore.js';
 import { Face } from '../devroom/WorktreeRail.js';
 import { timeAgo } from '../format.js';
-import { DataText, type IconName, PixelIcon, Stamp } from '../game/parts.js';
+import { DataText, PixelIcon, Stamp } from '../game/parts.js';
 import { hudGetSnapshot, minimizeWindow } from '../hud/hudStore.js';
 import { NoteText } from '../messenger/BubbleAttachments.js';
 import { useAgtyStore } from '../officeStore.js';
@@ -46,6 +46,7 @@ import { serverLine } from '../serverText.js';
 import { TaskWorktreeChip, TaskWorktreeDetail } from '../workbench/TaskWorktree.js';
 import { TaskWorktreeScope } from '../workbench/taskWorktreeScope.js';
 import { issueFocus, useWorkbench } from '../workbench/workbenchStore.js';
+import { GroupPicker } from './GroupPicker.js';
 import {
   assigneeOf,
   type BoardFilter,
@@ -58,25 +59,20 @@ import {
   filterChoices,
   filterItems,
   type Goal,
-  goalProgress,
   GOALS,
   groupItems,
   isFailedRun,
   nestItems,
   newlyDone,
   NO_FILTER,
-  nowStrip,
   type ObservedRun,
-  OTHER_GOAL,
   rebaseDraft,
   stampDate,
   STATUS_ORDER,
   statusesOf,
-  toggleGoalFilter,
-  trackedCount,
-  usesGoals,
   withMoves,
 } from './taskBoardState.js';
+import { useIssueGroups } from './useIssueGroups.js';
 
 // SPT-P3-ISSUES: the spec part (요구사항 filter, a Task's requirements) is a lazy chunk.
 const ReqFilter = lazy(() => import('../spec/TaskReqs.js').then((m) => ({ default: m.ReqFilter })));
@@ -143,24 +139,6 @@ const GOAL_LABELS: Record<Goal, TranslationKey> = {
 
 function goalText(goal: string): string {
   return GOALS.includes(goal as Goal) ? t(GOAL_LABELS[goal as Goal]) : goal;
-}
-
-const MVP_PROGRESS_OPEN_KEY = 'agty.task-board.mvp-progress-open';
-
-function savedMvpProgressOpen(): boolean {
-  try {
-    return localStorage.getItem(MVP_PROGRESS_OPEN_KEY) !== 'closed';
-  } catch {
-    return true;
-  }
-}
-
-function saveMvpProgressOpen(open: boolean): void {
-  try {
-    localStorage.setItem(MVP_PROGRESS_OPEN_KEY, open ? 'open' : 'closed');
-  } catch {
-    // A locked-down browser keeps the current visit's setting only.
-  }
 }
 
 function ownerText(o: BoardTaskOwner | null): string {
@@ -428,44 +406,6 @@ function ExecutionRow({ e, now }: { e: BoardExecution; now: number }) {
         </span>
       )}
     </p>
-  );
-}
-
-function NowStrip({ items, now }: { items: BoardItem[]; now: number }) {
-  const rows = nowStrip(items);
-  return (
-    <section className="quest-now" aria-label={t('tasks.now')} data-testid="task-now">
-      <strong className="quest-h">{t('tasks.now')}</strong>
-      {rows.length === 0 && <p className={`${muted} mt-4`}>{t('tasks.nowEmpty')}</p>}
-      <ul className="quest-now-rows">
-        {rows.map((row) => (
-          <li key={row.key} className="min-w-0 ui-card quest-now-row" data-testid="task-now-row">
-            <div className="flex flex-wrap items-center gap-4 text-sm">
-              <strong className="break-words min-w-0">{row.owner?.name || t('tasks.owner.unassigned')}</strong>
-              {row.owner?.name && <span className={chip}>{t(`tasks.owner.${row.owner.kind}`)}</span>}
-            </div>
-            <ul className="mt-2 space-y-2">
-              {row.items.map((i) => (
-                <li key={i.key} className="text-xs min-w-0 break-words" data-task-id={i.id}>
-                  <span className="text-text-muted">{i.id}</span> {i.title}
-                  <span className="text-text-muted">
-                    {i.since && ` · ${t('tasks.since', { time: timeAgo(i.since, now) })}`}
-                    {i.task?.branch && ` · ${t('tasks.branch', { branch: i.task.branch })}`}
-                  </span>
-                  {i.source === 'reported' &&
-                    i.runs.map((r) => (
-                      <span key={r.id}>
-                        {' '}
-                        <RunBadge run={r} now={now} />
-                      </span>
-                    ))}
-                </li>
-              ))}
-            </ul>
-          </li>
-        ))}
-      </ul>
-    </section>
   );
 }
 
@@ -924,99 +864,6 @@ function FilterSelect({
   );
 }
 
-function MvpProgress({
-  progress,
-  filter,
-  setFilter,
-  open,
-  setOpen,
-  apart,
-}: {
-  /** U-48: tracked items the progress does not count. */
-  apart: number;
-  progress: ReturnType<typeof goalProgress>;
-  filter: BoardFilter;
-  setFilter: (next: BoardFilter | ((current: BoardFilter) => BoardFilter)) => void;
-  open: boolean;
-  setOpen: (open: boolean) => void;
-}) {
-  const percent = progress.overall.total ? Math.round((progress.overall.done / progress.overall.total) * 100) : 0;
-  const changeOpen = () => {
-    const next = !open;
-    setOpen(next);
-    saveMvpProgressOpen(next);
-  };
-  return (
-    <section className="quest-tile quest-mvp" data-testid="mvp-progress">
-      <div className="flex items-center gap-8 min-w-0">
-        <span className="ui-card-tile">
-          <PixelIcon name="flag" />
-        </span>
-        <div className="min-w-0 flex-1 space-y-4">
-          <p className="text-xs">{t('tasks.mvp.progress', { ...progress.overall, percent })}</p>
-          <span className="quest-bar" aria-hidden="true">
-            <span style={{ width: `${percent}%` }} />
-          </span>
-        </div>
-        <Button
-          size="icon_md"
-          aria-label={t(open ? 'tasks.mvp.hide' : 'tasks.mvp.show')}
-          aria-expanded={open}
-          onClick={changeOpen}
-        >
-          {open ? '▼' : '▶'}
-        </Button>
-      </div>
-      {apart > 0 && (
-        <p className={muted} data-testid="tracked-apart">
-          {t('tasks.tracked.apart', { count: apart })}
-        </p>
-      )}
-      {open && (
-        <div className="quest-mvp-rows">
-          {progress.goals.map((row) => {
-            const goal = row.goal;
-            const donePercent = row.total ? (row.done / row.total) * 100 : 0;
-            const activePercent = row.total ? (row.active / row.total) * 100 : 0;
-            const label = goal === OTHER_GOAL ? t('tasks.goal.other') : goalText(goal);
-            const rowClass = `w-full grid grid-cols-[minmax(0,1fr)_minmax(64px,2fr)_auto] items-center gap-6 text-left text-xs min-w-0 ${
-              goal !== OTHER_GOAL && filter.goal === goal ? 'text-accent-text' : 'text-text'
-            }`;
-            const contents = (
-              <>
-                <span className="truncate">{label}</span>
-                <span className="quest-bar" aria-hidden="true">
-                  <span style={{ width: `${donePercent}%` }} />
-                  <span data-active style={{ width: `${activePercent}%` }} />
-                </span>
-                <span className="text-text-muted tabular-nums">{row.done}/{row.total}</span>
-              </>
-            );
-            if (goal === OTHER_GOAL) {
-              return (
-                <div key={goal} className={rowClass}>
-                  {contents}
-                </div>
-              );
-            }
-            return (
-              <button
-                key={goal}
-                type="button"
-                className={rowClass}
-                aria-pressed={filter.goal === goal}
-                onClick={() => setFilter((current) => toggleGoalFilter(current, goal))}
-              >
-                {contents}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </section>
-  );
-}
-
 export function TaskBoardView({ now }: { now: number }) {
   const { taskBoard, codexTasks, officeJobs, officeReadOnly, tracked, officeSnapshot } = useAgtyStore();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
@@ -1037,7 +884,6 @@ export function TaskBoardView({ now }: { now: number }) {
   const boardRef = useRef<HTMLDivElement>(null);
   const layout = useLayout(boardRef);
   const doneOpen = doneChoice ?? layout !== 'list';
-  const [mvpProgressOpen, setMvpProgressOpen] = useState(savedMvpProgressOpen);
   const specProject = useContext(TaskWorktreeScope)?.project ?? null;
   const [reqOpen, setReqOpen] = useState(false);
   const boardOnly = useMemo(
@@ -1066,8 +912,8 @@ export function TaskBoardView({ now }: { now: number }) {
     if (edit) send(edit.id, edit.fields);
   };
   const choices = useMemo(() => filterChoices(items), [items]);
-  const progress = useMemo(() => goalProgress(items, filter), [items, filter]);
-  const shown = filterItems(items, filter);
+  const picker = useIssueGroups(items, specProject, now, asked && { id: asked.id, ask: asked.ask });
+  const shown = filterItems(items, filter).filter((i) => picker.picked.keys.has(i.key));
   const q = query.trim().toLowerCase();
   const matched = q
     ? shown.filter((i) =>
@@ -1106,15 +952,7 @@ export function TaskBoardView({ now }: { now: number }) {
     }),
     [orchs, seen.fresh, specProject, layout, canDrag],
   );
-  const counts = (status: BoardTaskStatus) => matched.filter((i) => i.status === status).length;
   const openItem = layout === 'side' && openKey ? items.find((i) => i.key === openKey) : undefined;
-  const tiles: Array<{ id: string; icon: IconName; label: string; value: number }> = [
-    { id: 'all', icon: 'list', label: t('questsLook.all'), value: matched.length },
-    { id: 'doing', icon: 'gear', label: t('tasks.status.doing'), value: counts('doing') },
-    { id: 'review', icon: 'lens', label: t('tasks.status.review'), value: counts('review') },
-    ...(counts('blocked') ? [{ id: 'blocked', icon: 'stop' as const, label: t('tasks.status.blocked'), value: counts('blocked') }] : []),
-    { id: 'done', icon: 'check', label: t('tasks.status.done'), value: counts('done') },
-  ];
   const toggle = (key: string) => setOpenKey(openKey === key ? null : key);
   return (
     <div className="space-y-8 min-w-0 quest-board" data-testid="task-board" data-layout={layout} data-dragging={dragging !== null || undefined} ref={boardRef}>
@@ -1123,199 +961,174 @@ export function TaskBoardView({ now }: { now: number }) {
           {t('tasks.corrupt', { error: serverLine(taskBoard.corrupt) })}
         </p>
       )}
-      {/* The overview first (the owner, 10-24 09:18: "진행상황이 한 눈에"): the counts, the MVP, then what runs now. */}
-      <div className="quest-summary" style={{ ['--quest-tiles' as string]: tiles.length }}>
-        {tiles.map((tile) => (
-          <div key={tile.id} className="quest-tile" data-tone={tile.id} data-testid="quest-tile" data-count={tile.value}>
-            <span className="ui-card-tile">
-              <PixelIcon name={tile.icon} />
-            </span>
-            <span className="quest-tile-k">{tile.label}</span>
-            <span className="quest-tile-v" data-zero={!tile.value || undefined}>
-              {tile.value}
-            </span>
-          </div>
-        ))}
-        {usesGoals(progress) && (
-          <MvpProgress
-            progress={progress}
-            filter={filter}
-            setFilter={setFilter}
-            open={mvpProgressOpen}
-            setOpen={setMvpProgressOpen}
-            apart={trackedCount(Object.values(tracked), filter.project)}
-          />
-        )}
-      </div>
-      <NowStrip items={shown} now={now} />
-      <div className="quest-filters">
-        <label className="quest-search">
-          <PixelIcon name="lens" size={16} />
-          <input
-            type="search"
-            aria-label={t('questsLook.searchLabel')}
-            placeholder={t('questsLook.search')}
-            className="ui-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            data-testid="quest-search"
-          />
-        </label>
-        <FilterSelect
-          label={t('tasks.filter.project')}
-          value={filter.project}
-          options={choices.projects.map((p) => [p, p])}
-          onChange={(project) => setFilter({ ...filter, project })}
-        />
-        <FilterSelect
-          label={t('tasks.filter.goal')}
-          value={filter.goal}
-          options={choices.goals.map((g) => [g, goalText(g)])}
-          onChange={(goal) => setFilter({ ...filter, goal })}
-        />
-        <FilterSelect
-          label={t('tasks.filter.owner')}
-          value={filter.owner}
-          options={choices.owners.map(([key, o]) => [key, ownerText(o)])}
-          onChange={(owner) => setFilter({ ...filter, owner })}
-        />
-        <FilterSelect
-          label={t('tasks.priority')}
-          value={filter.priority}
-          options={choices.priorities.map((p) => [p, p])}
-          onChange={(priority) => setFilter({ ...filter, priority })}
-        />
-        {specProject &&
-          (reqOpen || filter.requirement ? (
-            <Suspense fallback={null}>
-              <ReqFilter
-                project={specProject}
-                value={filter.requirement}
-                onChange={(requirement) => setFilter((f) => ({ ...f, requirement }))}
-                onClose={() => setReqOpen(false)}
+      {/* T-264: the picker in the old summary's place; the board waits for it (nothing jumps when the releases come). */}
+      <GroupPicker view={picker} items={items} now={now} />
+      {picker.ready && (
+        <>
+          <div className="quest-filters">
+            <label className="quest-search">
+              <PixelIcon name="lens" size={16} />
+              <input
+                type="search"
+                aria-label={t('questsLook.searchLabel')}
+                placeholder={t('questsLook.search')}
+                className="ui-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                data-testid="quest-search"
               />
-            </Suspense>
-          ) : (
-            <button type="button" className={button} onClick={() => setReqOpen(true)} data-testid="spec-issues-filter">
-              {t('spec.issues.filter')} ▾
-            </button>
-          ))}
-        {!officeReadOnly && !adding && (
-          <Button size="sm" variant="accent" onClick={() => setAdding('todo')}>
-            + {t('tasks.add')}
-          </Button>
-        )}
-      </div>
-      {adding && <AddTask key={adding} projects={choices.projects} first={adding} onDone={() => setAdding(null)} />}
-      {items.length === 0 && <p className={`${muted} py-12 text-center`}>{t('tasks.empty')}</p>}
-      {items.length > 0 && matched.length === 0 && (
-        <p className={`${muted} py-12 text-center`}>{t('tasks.emptyFilter')}</p>
-      )}
-      <div className="quest-main">
-        <div className="quest-cols">
-          {groups
-            // While a card is dragged every status is a column it can go to, an empty one too.
-            .filter((g) => g.total > 0 || dragging !== null)
-            .map((g) => {
-              const folded = g.status === 'done' && !doneOpen;
-              return (
-                <section
-                  key={g.status}
-                  className="min-w-0 quest-col"
-                  data-testid="task-group"
-                  data-status={g.status}
-                  data-order={COLUMN_ORDER.indexOf(g.status)}
-                  data-drop={over === g.status || undefined}
-                  {...(quest.drag && {
-                    onDragOver: (e: DragEvent) => {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (over !== g.status) setOver(g.status);
-                    },
-                    onDragLeave: (e: DragEvent) => {
-                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null);
-                    },
-                    onDrop: (e: DragEvent) => {
-                      e.preventDefault();
-                      drop(g.status, e.dataTransfer.getData('text/plain'));
-                    },
-                  })}
-                >
-                  <div className="quest-colh">
-                    {g.status === 'done' ? (
-                      <button type="button" className="quest-colt text-left" aria-expanded={!folded} onClick={() => setDoneChoice(!doneOpen)}>
-                        <PixelIcon name={STATUS_ICON.done} />
-                        {folded ? '▶' : '▼'} {t('tasks.doneFold', { count: g.total })}
-                      </button>
-                    ) : (
-                      <>
-                        <h3 className="quest-colt" aria-label={`${t(`tasks.status.${g.status}`)} (${g.total})`}>
-                          <PixelIcon name={STATUS_ICON[g.status]} />
-                          <span>{t(`tasks.status.${g.status}`)}</span>
-                          <span className="quest-colv">{g.total}</span>
-                        </h3>
-                        {g.status === 'review' && g.total > 0 && !officeReadOnly && (
-                          <Button size="sm" variant="accent" data-testid="confirm-start-board" onClick={() => openConfirm(specProject)}>
-                            {t('confirm.start')}
-                          </Button>
-                        )}
-                        {!officeReadOnly && (
-                          <Button size="icon_md" aria-label={t('questsLook.addIn', { status: t(`tasks.status.${g.status}`) })} onClick={() => setAdding(g.status)}>
-                            +
-                          </Button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  {!folded && (
-                    <ul className="quest-well">
-                      {g.items.map((item) => (
-                        <TaskCard
-                          key={item.key}
-                          item={item}
-                          now={now}
-                          openKey={openKey}
-                          onToggle={toggle}
-                          readOnly={officeReadOnly}
-                          removed={removed}
-                          children={nest.children.get(item.key)}
-                          quest={quest}
-                        />
-                      ))}
-                      {g.total > g.items.length && (
-                        <li className={muted}>{t('tasks.doneMore', { shown: g.items.length, count: g.total })}</li>
-                      )}
-                    </ul>
-                  )}
-                </section>
-              );
-            })}
-        </div>
-        {openItem && (
-          <aside className="quest-side ui-window" aria-label={t('questsLook.side')} data-testid="quest-side">
-            <div className="quest-side-head ui-head">
-              <span className="quest-id">{openItem.id !== openItem.title ? openItem.id : ''}</span>
-              {openItem.task?.priority && (
-                <span className={chip} data-tone={PRIORITY_PILL[openItem.task.priority]}>
-                  {openItem.task.priority}
-                </span>
-              )}
-              <Button size="icon_md" aria-label={t('questsLook.close')} onClick={() => setOpenKey(null)}>
-                ×
+            </label>
+            <FilterSelect
+              label={t('tasks.filter.project')}
+              value={filter.project}
+              options={choices.projects.map((p) => [p, p])}
+              onChange={(project) => setFilter({ ...filter, project })}
+            />
+            <FilterSelect
+              label={t('tasks.filter.owner')}
+              value={filter.owner}
+              options={choices.owners.map(([key, o]) => [key, ownerText(o)])}
+              onChange={(owner) => setFilter({ ...filter, owner })}
+            />
+            <FilterSelect
+              label={t('tasks.priority')}
+              value={filter.priority}
+              options={choices.priorities.map((p) => [p, p])}
+              onChange={(priority) => setFilter({ ...filter, priority })}
+            />
+            {specProject &&
+              (reqOpen || filter.requirement ? (
+                <Suspense fallback={null}>
+                  <ReqFilter
+                    project={specProject}
+                    value={filter.requirement}
+                    onChange={(requirement) => setFilter((f) => ({ ...f, requirement }))}
+                    onClose={() => setReqOpen(false)}
+                  />
+                </Suspense>
+              ) : (
+                <button type="button" className={button} onClick={() => setReqOpen(true)} data-testid="spec-issues-filter">
+                  {t('spec.issues.filter')} ▾
+                </button>
+              ))}
+            {!officeReadOnly && !adding && (
+              <Button size="sm" variant="accent" onClick={() => setAdding('todo')}>
+                + {t('tasks.add')}
               </Button>
+            )}
+          </div>
+          {adding && <AddTask key={adding} projects={choices.projects} first={adding} onDone={() => setAdding(null)} />}
+          {items.length === 0 && <p className={`${muted} py-12 text-center`}>{t('tasks.empty')}</p>}
+          {items.length > 0 && matched.length === 0 && (
+            <p className={`${muted} py-12 text-center`}>{t('tasks.emptyFilter')}</p>
+          )}
+          <div className="quest-main">
+            <div className="quest-cols">
+              {groups
+                // While a card is dragged every status is a column it can go to, an empty one too.
+                .filter((g) => g.total > 0 || dragging !== null)
+                .map((g) => {
+                  const folded = g.status === 'done' && !doneOpen;
+                  return (
+                    <section
+                      key={g.status}
+                      className="min-w-0 quest-col"
+                      data-testid="task-group"
+                      data-status={g.status}
+                      data-order={COLUMN_ORDER.indexOf(g.status)}
+                      data-drop={over === g.status || undefined}
+                      {...(quest.drag && {
+                        onDragOver: (e: DragEvent) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (over !== g.status) setOver(g.status);
+                        },
+                        onDragLeave: (e: DragEvent) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null);
+                        },
+                        onDrop: (e: DragEvent) => {
+                          e.preventDefault();
+                          drop(g.status, e.dataTransfer.getData('text/plain'));
+                        },
+                      })}
+                    >
+                      <div className="quest-colh">
+                        {g.status === 'done' ? (
+                          <button type="button" className="quest-colt text-left" aria-expanded={!folded} onClick={() => setDoneChoice(!doneOpen)}>
+                            <PixelIcon name={STATUS_ICON.done} />
+                            {folded ? '▶' : '▼'} {t('tasks.doneFold', { count: g.total })}
+                          </button>
+                        ) : (
+                          <>
+                            <h3 className="quest-colt" aria-label={`${t(`tasks.status.${g.status}`)} (${g.total})`}>
+                              <PixelIcon name={STATUS_ICON[g.status]} />
+                              <span>{t(`tasks.status.${g.status}`)}</span>
+                              <span className="quest-colv">{g.total}</span>
+                            </h3>
+                            {g.status === 'review' && g.total > 0 && !officeReadOnly && (
+                              <Button size="sm" variant="accent" data-testid="confirm-start-board" onClick={() => openConfirm(specProject)}>
+                                {t('confirm.start')}
+                              </Button>
+                            )}
+                            {!officeReadOnly && (
+                              <Button size="icon_md" aria-label={t('questsLook.addIn', { status: t(`tasks.status.${g.status}`) })} onClick={() => setAdding(g.status)}>
+                                +
+                              </Button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      {!folded && (
+                        <ul className="quest-well">
+                          {g.items.map((item) => (
+                            <TaskCard
+                              key={item.key}
+                              item={item}
+                              now={now}
+                              openKey={openKey}
+                              onToggle={toggle}
+                              readOnly={officeReadOnly}
+                              removed={removed}
+                              children={nest.children.get(item.key)}
+                              quest={quest}
+                            />
+                          ))}
+                          {g.total > g.items.length && (
+                            <li className={muted}>{t('tasks.doneMore', { shown: g.items.length, count: g.total })}</li>
+                          )}
+                        </ul>
+                      )}
+                    </section>
+                  );
+                })}
             </div>
-            <div className="quest-side-body">
-              <strong className="quest-title break-words">{openItem.title}</strong>
-              <span className="quest-card-foot">
-                {!openItem.tracked && <Who item={openItem} now={now} quest={quest} removed={removed} />}
-                <StatusPill status={openItem.status} failed={isFailedRun(openItem)} />
-              </span>
-              <DevroomOpen item={openItem} quest={quest} />
-              <TaskDetail item={openItem} now={now} readOnly={officeReadOnly} />
-            </div>
-          </aside>
-        )}
-      </div>
+            {openItem && (
+              <aside className="quest-side ui-window" aria-label={t('questsLook.side')} data-testid="quest-side">
+                <div className="quest-side-head ui-head">
+                  <span className="quest-id">{openItem.id !== openItem.title ? openItem.id : ''}</span>
+                  {openItem.task?.priority && (
+                    <span className={chip} data-tone={PRIORITY_PILL[openItem.task.priority]}>
+                      {openItem.task.priority}
+                    </span>
+                  )}
+                  <Button size="icon_md" aria-label={t('questsLook.close')} onClick={() => setOpenKey(null)}>
+                    ×
+                  </Button>
+                </div>
+                <div className="quest-side-body">
+                  <strong className="quest-title break-words">{openItem.title}</strong>
+                  <span className="quest-card-foot">
+                    {!openItem.tracked && <Who item={openItem} now={now} quest={quest} removed={removed} />}
+                    <StatusPill status={openItem.status} failed={isFailedRun(openItem)} />
+                  </span>
+                  <DevroomOpen item={openItem} quest={quest} />
+                  <TaskDetail item={openItem} now={now} readOnly={officeReadOnly} />
+                </div>
+              </aside>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

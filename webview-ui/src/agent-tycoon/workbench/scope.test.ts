@@ -31,7 +31,8 @@ const task = (id: string, project: string): BoardTask => ({
   id,
   project,
   title: `title-${id}`,
-  status: 'todo',
+  // T-264: work in progress is this week's, the group the board shows first.
+  status: 'doing',
   source: 'reported',
   createdAt: '2026-10-24T00:00:00.000Z',
   updatedAt: '2026-10-24T00:00:00.000Z',

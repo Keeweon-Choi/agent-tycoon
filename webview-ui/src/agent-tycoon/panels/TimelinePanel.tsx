@@ -33,6 +33,8 @@ import {
   TIMELINE_PIN_INSET_PX,
   TIMELINE_ROW_MIN_PX,
   TIMELINE_ROW_PAD_PX,
+  TIMELINE_TASK_FOLD_CHARS,
+  TIMELINE_TASK_LINES,
   TIMELINE_TICK_GAP_PX,
   TIMELINE_TICK_MS,
 } from '../../constants.js';
@@ -46,6 +48,7 @@ import { showOffice } from '../hud/hudStore.js';
 import { openMessenger, useMessenger } from '../messenger/messengerStore.js';
 import { reveal } from '../notify/openTarget.js';
 import { useAgtyStore } from '../officeStore.js';
+import { serverText } from '../serverText.js';
 import { useWaitReasons } from '../waiting.js';
 import { workbenchProjects } from '../workbench/workbenchState.js';
 import { Face } from './Dashboard.js';
@@ -571,6 +574,7 @@ export function TimelinePanel({ agentTools }: { agentTools: Record<number, ToolA
                         offset={offset}
                         w={past ? w : null}
                         doors={!past || liveKeys.has(pickedAt.p.run.key)}
+                        onPick={(key) => (lay.at.has(key) ? () => setPicked(key) : null)}
                         onClose={() => setPicked(null)}
                       />
                     )}
@@ -804,6 +808,7 @@ function RunCard({
   offset,
   w,
   doors,
+  onPick,
   onClose,
 }: {
   p: Placed;
@@ -819,6 +824,8 @@ function RunCard({
   w: TimeWindow | null;
   /** Its door may be shown: the 실행 tab holds the run (a past day's older runs it does not). */
   doors: boolean;
+  /** T-261: how to open another run's card (null: it is not on the chart). */
+  onPick: (key: string) => (() => void) | null;
   onClose: () => void;
 }) {
   const { taskBoard } = useAgtyStore();
@@ -838,6 +845,8 @@ function RunCard({
       : t('timeline.card.rangeOpen', { from: at(run.start), duration: spanText(now - run.start) });
   const facts: { text: string; bad?: boolean }[] = [];
   let door: { label: string; go: () => void } | null = null;
+  let sent: ReactNode = null;
+  let task: ReactNode = null;
   if (s.kind === 'job') {
     // The time is said once, in the head beside the times (T-228 review): the fact is the outcome alone.
     facts.push({ text: jobStatus(s.job, now, false).text + exitText(s.job.exit), bad: run.failed });
@@ -851,16 +860,49 @@ function RunCard({
     if (run.endUnknown) facts.push({ text: t('timeline.card.endUnknown') });
     if (s.run.spawner) facts.push({ text: t('timeline.card.spawnedBy', { name: s.run.spawner }) });
     facts.push({ text: t('timeline.card.noOutcome') });
+    task = <TaskText key={s.run.execution} execution={s.run.execution} />;
   } else if (s.kind === 'owner') {
-    facts.push({ text: t('timeline.card.sent', { name: s.name, count: s.times.length, times: s.times.map(at).join(', ') }) });
-    door = { label: t('timeline.card.openChat'), go: () => openMessenger(s.agentId) };
+    // T-261: the door and each time open the conversation at that message (its id when the daemon sent it).
+    const goTo = (i: number) => openMessenger(s.agentId, { at: s.times[i], ...(s.ids[i] && { id: s.ids[i] }) });
+    sent = (
+      <p data-testid="timeline-card-fact">
+        {t('timeline.card.sent', { name: s.name, count: s.times.length })}{' '}
+        {s.times.map((ms, i) => (
+          <span key={i}>
+            {i > 0 && ', '}
+            <button type="button" className="tl-time" data-testid="timeline-card-time" aria-label={t('timeline.card.goTo', { time: at(ms) })} onClick={() => goTo(i)}>
+              {at(ms)}
+            </button>
+          </span>
+        ))}
+      </p>
+    );
+    door = { label: t('timeline.card.openChat'), go: () => goTo(0) };
   } else if (s.kind === 'spawn') {
     facts.push({ text: t('timeline.card.spawned', { name: s.spawner, count: s.runs.length }) });
-    for (const r of s.runs) facts.push({ text: `${at(Date.parse(r.started))} · ${r.desc ?? t('timeline.row.subagent')}` });
+    // T-261: each run's line opens its own card, which says what it was given (one read, one task at a time:
+    // a line per run stays a line).
+    sent = s.runs.map((r) => {
+      const time = at(Date.parse(r.started));
+      const desc = r.desc ?? t('timeline.row.subagent');
+      const go = onPick(r.execution);
+      return (
+        <p key={r.execution} data-testid="timeline-card-fact">
+          {go ? (
+            <button type="button" className="tl-time" data-testid="timeline-card-run" aria-label={t('timeline.card.pickRun', { time, desc })} onClick={go}>
+              {time} · {desc}
+            </button>
+          ) : (
+            `${time} · ${desc}`
+          )}
+        </p>
+      );
+    });
   } else if (s.kind === 'wait') {
     for (const a of s.asks) facts.push({ text: t('timeline.card.waitAsk', { name: a.name, ago: timeAgo(iso(a.since), now) }) });
     const first = s.asks[0];
-    if (first) door = { label: t('timeline.card.openChat'), go: () => openMessenger(first.agentId) };
+    // T-261: at the Lead's message that asked (its id: the contact's newest reply).
+    if (first) door = { label: t('timeline.card.openChat'), go: () => openMessenger(first.agentId, { at: first.since, ...(first.id && { id: first.id }) }) };
   } else if (s.execution.kind === 'agent') {
     const who = run.issue?.assignee?.assignmentId === s.execution.ref ? run.issue.assignee.name : null;
     if (who) facts.push({ text: t('timeline.card.handedTo', { name: who }) });
@@ -907,11 +949,13 @@ function RunCard({
           ×
         </button>
       </header>
+      {task}
       {facts.map((f, i) => (
         <p key={i} className={f.bad ? 'tl-card-bad' : undefined} data-testid="timeline-card-fact">
           {f.text}
         </p>
       ))}
+      {sent}
       {(run.issue || door) && (
         <footer className="tl-card-foot">
           {run.issue && (
@@ -928,6 +972,59 @@ function RunCard({
         </footer>
       )}
     </section>
+  );
+}
+
+type TaskState = { kind: 'loading' } | { kind: 'text'; text: string; cut: boolean } | { kind: 'missing' } | { kind: 'error'; text: string };
+let taskSeq = 0;
+
+/** T-261: what a sub-agent run was given, asked of the daemon once per card (only with chat on: it is conversation content). */
+function useRunTask(execution: string, on: boolean): TaskState {
+  const [got, setGot] = useState<TaskState>({ kind: 'loading' });
+  useEffect(() => {
+    if (!on) return;
+    const requestId = `subagent-task-${++taskSeq}`;
+    const off = transport.onMessage((m) => {
+      if (m.type !== 'subagentTaskResult' || m.requestId !== requestId) return;
+      setGot(m.text ? { kind: 'text', text: m.text, cut: !!m.cut } : m.error || m.errorCode ? { kind: 'error', text: serverText(m) } : { kind: 'missing' });
+    });
+    transport.send({ type: 'subagentTask', requestId, execution });
+    return off;
+  }, [execution, on]);
+  return got;
+}
+
+/** 맡긴 일: the task as its spawner wrote it, its first lines and 더 보기 for the rest; or why it is not shown. */
+function TaskText({ execution }: { execution: string }) {
+  const chat = useAgtyStore().officeSnapshot?.chat === true;
+  const task = useRunTask(execution, chat);
+  const [open, setOpen] = useState(false);
+  let body: ReactNode;
+  if (!chat) body = <p className="tl-task-note">{t('timeline.task.chatOff')}</p>;
+  else if (task.kind === 'loading') body = <p className="tl-task-note">{t('timeline.task.loading')}</p>;
+  else if (task.kind === 'missing') body = <p className="tl-task-note">{t('timeline.task.missing')}</p>;
+  else if (task.kind === 'error') body = <p className="tl-task-note">{task.text}</p>;
+  else {
+    const long = task.cut || task.text.length > TIMELINE_TASK_FOLD_CHARS || task.text.split('\n').length > TIMELINE_TASK_LINES;
+    body = (
+      <>
+        <p className="tl-task-text" data-testid="timeline-card-task-text" data-open={open || undefined} style={{ '--tl-task-lines': TIMELINE_TASK_LINES } as CSSProperties}>
+          {task.text}
+          {open && task.cut && <span className="tl-task-note"> … {t('timeline.task.cut')}</span>}
+        </p>
+        {long && (
+          <button type="button" className="tl-time tl-task-more" data-testid="timeline-card-task-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {t(open ? 'timeline.task.fold' : 'timeline.task.more')}
+          </button>
+        )}
+      </>
+    );
+  }
+  return (
+    <div className="tl-task" data-testid="timeline-card-task">
+      <span className="tl-task-head">{t('timeline.task.head')}</span>
+      {body}
+    </div>
   );
 }
 

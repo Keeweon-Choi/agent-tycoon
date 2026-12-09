@@ -27,7 +27,7 @@ import * as fs from 'fs';
 import { parseQuote, REPLY_QUOTE_MAX, snippet } from '../../../core/src/agent-tycoon/reply.js';
 import { escapeRe, koText, ROOM_NOTICE_END, ROOM_NOTICE_LINE, RUN_LINE_END, RUN_LINE_START } from '../../../core/src/agent-tycoon/serverText.js';
 import type { ChatAttachment, ChatEmployee, ChatItem, ChatReply } from '../../../core/src/messages.js';
-import { formatToolStatus } from '../providers/hook/claude/claude.js';
+import { formatToolStatus, isNoResponsePlaceholder } from '../providers/hook/claude/claude.js';
 import { SENT_MAX, sentLines } from './files/outbox.js';
 import { LABEL } from './labels.js';
 import { maskText } from './mask.js';
@@ -782,8 +782,12 @@ function recordItems(r: Rec, n: number, opts: LineOptions): ChatItem[] {
           }
   } else if (r.type === 'assistant') {
     const updates = r.thinkingDisplay === 'updates';
+    const model = (r.message as { model?: unknown } | undefined)?.model;
     for (const b of blocks) {
-      if (b?.type === 'text') text('assistant', b.text);
+      // T-263: the empty-reply placeholder is no message: no bubble, preview, search hit, reply or push text.
+      if (b?.type === 'text') {
+        if (!isNoResponsePlaceholder(model, b.text)) text('assistant', b.text);
+      }
       else if (updates && b?.type === 'thinking') text('assistant', b.thinking);
       else if (b?.type === 'tool_use' && typeof b.name === 'string') {
         const sent = opts.outbox && b.name === 'SendUserFile' ? sentFiles(b.input) : null;

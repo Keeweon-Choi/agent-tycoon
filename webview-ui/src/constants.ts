@@ -1929,6 +1929,10 @@ export const GAME_WEEK_BAR_PX = 36;
 /** FEAT-QUESTS-GPT-LOOK: the board's width (px) from which the status groups are columns, and from which a card's detail opens in a side panel. */
 export const QUEST_COLS_MIN_PX = 860;
 export const QUEST_SIDE_MIN_PX = 1180;
+/** T-264: the 이슈 tab's picker: how many recent releases (or weeks: this, last, the one before) get a row of their own. */
+export const ISSUE_GROUPS_RECENT = 3;
+/** T-264: how long the picker waits for the releases answer before it shows the week view anyway. */
+export const ISSUE_GROUPS_WAIT_MS = 2_000;
 
 // ── GAME-UI-1 G3: party roster, job run, game HUD (agent-tycoon/game; specs/ui-mock-1103/ideas/agents 05-07) ──
 /** 컨텍스트 남음 at or under this is amber (05). */
@@ -2037,6 +2041,10 @@ export const TIMELINE_CARD_POINT_AT = 0.45;
 export const TIMELINE_LINK_TEXT_DY = TIMELINE_BAR_PX + 8;
 /** Room kept under the rows for the picked run's card. */
 export const TIMELINE_CARD_ROOM_PX = 190;
+/** T-261: a sub-agent's task shows this many lines folded (더 보기 opens the rest the daemon sent, up to its cap). */
+export const TIMELINE_TASK_LINES = 4;
+/** T-261: a folded task longer than this (characters) also has 더 보기 (a few long lines wrap past the fold). */
+export const TIMELINE_TASK_FOLD_CHARS = 280;
 /** T-228: one host day (ms); the 7일 and 30일 periods are this many host days, today included. */
 export const TIMELINE_DAY_MS = 24 * 60 * 60_000;
 export const TIMELINE_PERIOD_DAYS = { week: 7, month: 30 } as const;

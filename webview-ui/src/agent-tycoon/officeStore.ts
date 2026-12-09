@@ -65,7 +65,7 @@ import { openTaskReview } from './repo/reviewToast.js';
 import { compactHolds, levelWatch, rebirthWatch, restWatch } from './rest.js';
 import { serverLine, serverText } from './serverText.js';
 import { specHandleMessage } from './spec/specStore.js';
-import { docSourcesHandleMessage } from './taskboard/taskBoardState.js';
+import { docSourcesHandleMessage, releasesHandleMessage } from './taskboard/taskBoardState.js';
 import { workHandleMessage } from './work/workStore.js';
 import { approvalsHandleMessage } from './workbench/approvals.js';
 
@@ -283,6 +283,9 @@ export function agtyHandleMessage(msg: ServerMessage): void {
     }
     case 'trackingSources':
       docSourcesHandleMessage(msg);
+      break;
+    case 'taskReleasesResult':
+      releasesHandleMessage(msg);
       break;
     case 'specChanged':
       specHandleMessage(msg);

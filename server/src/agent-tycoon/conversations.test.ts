@@ -8,6 +8,7 @@ import type { Lead } from './conversations.js';
 import { Conversations, listedText, MAX_OPEN_PER_CLIENT, MAX_TAILS, QUESTION_WORDS_MAX, questionWords } from './conversations.js';
 import { TurnLedger } from './engine/turnLedger.js';
 import { RosterStore } from './roster.js';
+import { chatItems } from './transcriptView.js';
 
 const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agty-conv-'));
 const line = (type: 'user' | 'assistant', text: string, n: number) =>
@@ -216,6 +217,10 @@ describe('messenger conversations', () => {
     fs.appendFileSync(t.leads[0].transcript!, line('user', '[Request interrupted by user for tool use]', 5));
     t.conv.poll();
     expect(t.contacts()[0].ownerAt).toEqual([Date.UTC(2026, 9, 22, 1, 0, 1), Date.UTC(2026, 9, 22, 1, 0, 4)]);
+    // T-261: each time's chat item id, the one the conversation itself holds for that message.
+    const own = chatItems(fs.readFileSync(t.leads[0].transcript!, 'utf8')).filter((i) => i.kind === 'user' && !i.from && !i.text.startsWith('[Request interrupted'));
+    expect(own.map((i) => i.text)).toEqual(['hello 0', '두 번째 부탁']);
+    expect(t.contacts()[0].ownerIds).toEqual(own.map((i) => i.id));
   });
 
   it('T-185 × T-186: a lead past the tails has ownerAt from its glance, kept through a long tool run', () => {
@@ -364,6 +369,49 @@ describe('messenger history requests', () => {
       { type: 'chatSearchResult', requestId: 'missing', error: expect.any(String) },
       { type: 'chatFilesResult', requestId: 'missing', files: [], error: expect.any(String) },
     ]);
+  });
+
+  it('T-259: after a reconnect deep in a long conversation, older pages go on to the start without an error', async () => {
+    const t = setup(1);
+    // 20 old messages, a 17 MB stretch without any, then 400 messages each with 60 kB beside it (24 MB).
+    const filler = (bytes: number) => JSON.stringify({ type: 'progress', data: 'x'.repeat(bytes) }) + '\n';
+    const said = (n: number) => line(n % 2 ? 'assistant' : 'user', `m${n}`, n);
+    const rows = [
+      ...Array.from({ length: 20 }, (_, n) => said(n)),
+      ...Array.from({ length: 272 }, () => filler(64 * 1024)),
+      ...Array.from({ length: 400 }, (_, n) => said(20 + n) + filler(60 * 1024)),
+    ];
+    fs.writeFileSync(t.leads[0].transcript!, rows.join(''));
+    const ask = async (client: (m: Record<string, unknown>) => void, requestId: string, before?: string) => {
+      t.conv.history(client, 100, requestId, before);
+      for (let waited = 0; waited < 20_000; waited += 5) {
+        const answer = t.got.find((m) => m.requestId === requestId);
+        if (answer) return answer as { items: Array<{ id: string; text: string }>; done: boolean; error?: string };
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error(`no answer to ${requestId}`);
+    };
+    const held: string[] = [];
+    let before: string | undefined;
+    let request = 0;
+    // One socket for four pages: 320 messages, 19 MB from the end.
+    for (; request < 4; request++) {
+      const page = await ask(t.client, `r${request}`, before);
+      held.unshift(...page.items.map((i) => i.text));
+      before = page.items[0].id;
+    }
+    // Every request after it on a new socket (a reconnect each time): no cursor is ever there.
+    for (let done = false; !done; request++) {
+      expect(request).toBeLessThan(20);
+      t.conv.drop(t.client);
+      const page = await ask(t.client, `r${request}`, before);
+      expect(page.error, `request ${request}`).toBeUndefined();
+      expect(page.items.length || page.done, `request ${request}`).toBeTruthy();
+      held.unshift(...page.items.map((i) => i.text));
+      before = page.items[0]?.id ?? before;
+      done = page.done;
+    }
+    expect(held).toEqual(Array.from({ length: 420 }, (_, n) => `m${n}`));
   });
 
   it('the library lists the boss\'s attachments and marks one the project folder no longer holds', async () => {

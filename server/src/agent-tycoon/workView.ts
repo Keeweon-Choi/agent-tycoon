@@ -17,6 +17,7 @@ import * as path from 'path';
 
 import { type Refused, refused } from '../../../core/src/agent-tycoon/serverText.js';
 import type { ChatItem, WorkKind, WorkRun } from '../../../core/src/messages.js';
+import { SUBAGENT_TASK_MAX_CHARS, SUBAGENT_TASK_SCAN_BYTES } from '../constants.js';
 import { codexReader } from './codexView.js';
 import { type CodexRecord, ID_RE as CODEX_ID_RE } from './engine/codex.js';
 import type { WsSend } from './hooks.js';
@@ -120,7 +121,7 @@ export interface SubOptions {
 
 /** A transcript file's first record (a fork's: the one after its context reference), read once per file
  *  (same path and inode). */
-class Head {
+export class Head {
   private seen: { file: string; ino: number; items: ChatItem[]; at: number | null } | null = null;
   constructor(private readonly parse: (line: string, n: number) => ChatItem[]) {}
 
@@ -468,6 +469,59 @@ export function runReader(id: string, records: RunRecords): WorkReader | Refused
     };
   };
   return withRun(inner, state);
+}
+
+/**
+ * T-261: what sub-agent run `id` was given, for the 타임라인's card: the first record of its own transcript
+ * (a sidecar), else the spawn's call in its spawner's transcript, searched in the newest
+ * SUBAGENT_TASK_SCAN_BYTES only (read asynchronously; only the lines naming the spawn are parsed). Masked,
+ * then cut at SUBAGENT_TASK_MAX_CHARS. `{}`: no text of it can be found. A Codex run has no such task here.
+ */
+export async function runTask(id: string, records: RunRecords): Promise<{ text?: string; cut?: boolean } | Refused> {
+  const run = parseRunId(id);
+  if (!run) return refused('work_run_bad_id');
+  if (run.provider !== 'claude') return {};
+  const b = records.binding(`claude:${run.spawnId}`);
+  if (!b) return refused('work_record_missing');
+  const lead =
+    usableTranscript(b.transcript, records.projectsRoot) ??
+    (b.transcript === undefined && b.spawner ? usableTranscript(records.transcriptOf(b.spawner), records.projectsRoot) : null);
+  if (!lead) return {};
+  const own = new SidecarFinder(lead, run.spawnId).find();
+  const first =
+    own && within(own, path.dirname(lead))
+      ? new Head((l, n) => lineItems(l, n, { sidechain: true, lead: {} })).read(own).items.filter((i) => i.kind === 'user')
+      : await spawnPrompt(lead, run.spawnId);
+  const text = maskText(first.map((i) => i.text).join('\n\n')).trim();
+  if (!text) return {};
+  return text.length > SUBAGENT_TASK_MAX_CHARS ? { text: text.slice(0, SUBAGENT_TASK_MAX_CHARS), cut: true } : { text };
+}
+
+/** The spawn's prompt out of the newest SUBAGENT_TASK_SCAN_BYTES of its spawner's transcript (none: not in there). */
+async function spawnPrompt(file: string, spawnId: string): Promise<ChatItem[]> {
+  let fh: fs.promises.FileHandle | null = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const size = (await fh.stat()).size;
+    const start = Math.max(0, size - SUBAGENT_TASK_SCAN_BYTES);
+    const buf = Buffer.alloc(size - start);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, start);
+    const data = buf.subarray(0, bytesRead);
+    // The spawn's call is the first line naming it (its progress records and result come after it).
+    for (let at = data.indexOf(spawnId); at >= 0; at = data.indexOf(spawnId, at + 1)) {
+      const from = data.lastIndexOf(0x0a, at) + 1;
+      const to = data.indexOf(0x0a, at);
+      const prompt = spawnLineItems(data.subarray(from, to < 0 ? data.length : to).toString('utf8'), spawnId).filter((i) => i.id.endsWith('-prompt'));
+      if (prompt.length) return prompt;
+      if (to < 0) break;
+      at = to;
+    }
+    return [];
+  } catch {
+    return [];
+  } finally {
+    await fh?.close();
+  }
 }
 
 /** `inner` (null: nothing to read) with how its run stands: said again whenever that changed. */

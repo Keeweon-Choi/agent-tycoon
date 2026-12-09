@@ -147,6 +147,12 @@ export {
   TASK_DESCRIPTION_DISPLAY_MAX_LENGTH,
 } from '../../core/src/constants.js';
 
+// ── Claude Code's own transcript lines ──────────────────────
+/** The model id Claude Code gives a line it writes itself (an API error, an interrupt, the empty-reply placeholder). */
+export const CLAUDE_SYNTHETIC_MODEL = '<synthetic>';
+/** The text of the line Claude Code writes when a turn ends with an empty reply (2.1.340). Its terminal draws nothing for it. */
+export const CLAUDE_NO_RESPONSE_TEXT = 'No response requested.';
+
 // ── Multi-Server Discovery ──────────────────────────────────
 /** Subdirectory (of the office folder, server/src/officeFolder.ts) holding one registry entry per live
  *  server, so a hook event can fan out to every running instance instead of
@@ -261,6 +267,11 @@ export const HUE_SHIFT_MAX_DEG = 360;
 
 /** Maximum transcript bytes read by one messenger search. */
 export const CHAT_SEARCH_MAX_BYTES = 64 * 1024 * 1024;
+/** T-259: maximum transcript bytes one history page reads before its first item: seeking the message
+ *  a new socket's page starts from (no cursor after a reconnect), or crossing a stretch with no items. */
+// ponytail: a page starting deeper than this (a conversation chain over 1 GiB) whose message is gone
+// gets the too-big error; raise it, or seek by time, if chains grow that long.
+export const CHAT_SEEK_MAX_BYTES = 1024 * 1024 * 1024;
 /** Maximum search matches returned to one client. */
 export const CHAT_SEARCH_MAX_HITS = 50;
 /** The messenger-wide search (searchAll.ts), bounded so a big history never stalls a PC that also does heavy work:
@@ -811,3 +822,11 @@ export const WEBVIEW_ERROR_WINDOW_MS = 60_000;
 export const RUN_HISTORY_MAX_MS = 32 * 24 * 60 * 60 * 1000;
 /** A runHistory requestId's length at most (a longer one is not answered). */
 export const RUN_HISTORY_ID_MAX = 128;
+
+// ── T-261: what a sub-agent run was given (workView.ts runTask) ──
+/** The task's text on the wire at most (characters, after masking): the card's 더 보기 shows up to this. */
+export const SUBAGENT_TASK_MAX_CHARS = 4_000;
+/** How much of the spawner's transcript end is read for the spawn's call when the sub-agent has no transcript of its own (bytes). */
+export const SUBAGENT_TASK_SCAN_BYTES = 4 * 1024 * 1024;
+/** A subagentTask requestId's length at most (a longer one is not answered). */
+export const SUBAGENT_TASK_ID_MAX = 128;

@@ -91,6 +91,7 @@ export type ServerMessage =
   | ChatSearchAllResult
   | ChatFilesResult
   | WorkContent
+  | SubagentTaskResult
   | ChatSendResult
   | ChatPendingResult
   | ChatWakeResult
@@ -126,6 +127,7 @@ export type ServerMessage =
   | GoneConversationDeleteResult
   | OfficeBackground
   | TaskBoard
+  | TaskReleasesResult
   | DelegationApprovals
   | TrackedItems
   | TrackingSources
@@ -183,6 +185,7 @@ export type ClientMessage =
   | ChatSearchAll
   | ChatFiles
   | WorkView
+  | SubagentTask
   | ChatSend
   | ChatSendNow
   | ChatCancel
@@ -233,6 +236,7 @@ export type ClientMessage =
   | WebviewError
   | SetOfficeBackground
   | TaskEdit
+  | TaskReleases
   | CodexUsageCheck
   | AgentCliRecheck
   | AgentRulesRequest
@@ -1794,6 +1798,17 @@ export interface WorkRunWord {
 
 export type WorkRunWordState = 'waiting' | 'delivered' | 'relayed' | 'dropped';
 
+export interface SubagentTaskResult {
+  type: 'subagentTaskResult';
+  requestId: string;
+  execution: string;
+  text?: string;
+  cut?: boolean;
+  error?: string;
+  errorCode?: string;
+  errorParams?: Record<string, string | number>;
+}
+
 export interface ChatSendResult {
   type: 'chatSendResult';
   requestId: string;
@@ -1908,6 +1923,7 @@ export interface MessengerContact {
   roomReply?: MessengerRoomReply;
   replies: string[];
   ownerAt?: number[];
+  ownerIds?: string[];
   question?: QuestionWait;
 }
 
@@ -2188,13 +2204,13 @@ export interface ProjectImportResult {
 export interface ProjectImportItemResult {
   folder: string;
   name: string;
-  status: AnonymousSchema_1173;
+  status: AnonymousSchema_1182;
   reason?: string;
   errorCode?: string;
   errorParams?: Record<string, string | number>;
 }
 
-export type AnonymousSchema_1173 = 'added' | 'skipped' | 'failed' | 'removed';
+export type AnonymousSchema_1182 = 'added' | 'skipped' | 'failed' | 'removed';
 
 export interface ProjectImportSuggestion {
   type: 'projectImportSuggestion';
@@ -2253,10 +2269,10 @@ export interface JobDigest {
 
 export interface JobDigestStep {
   name: string;
-  state: AnonymousSchema_1201;
+  state: AnonymousSchema_1210;
 }
 
-export type AnonymousSchema_1201 = 'done' | 'running' | 'failed' | 'waiting';
+export type AnonymousSchema_1210 = 'done' | 'running' | 'failed' | 'waiting';
 
 export interface JobDigestLine {
   text: string;
@@ -2577,6 +2593,24 @@ export interface BoardTaskCheck {
 }
 
 export type BoardTaskCheckDevice = 'phone' | 'pc' | 'both';
+
+export interface TaskReleasesResult {
+  type: 'taskReleasesResult';
+  requestId: string;
+  project: string;
+  ok: boolean;
+  releases?: TaskRelease[];
+  shipped?: Record<string, string>;
+  pending?: string[];
+  error?: string;
+  errorCode?: string;
+  errorParams?: Record<string, string | number>;
+}
+
+export interface TaskRelease {
+  version: string;
+  at: string;
+}
 
 export interface DelegationApprovals {
   type: 'delegationApprovals';
@@ -2923,7 +2957,7 @@ export interface ReviewNoteWrite {
   requestId: string;
   project: string;
   task: string;
-  op: AnonymousSchema_1537;
+  op: AnonymousSchema_1559;
   id?: string;
   file?: string;
   side?: 'new';
@@ -2932,7 +2966,7 @@ export interface ReviewNoteWrite {
   body?: string;
 }
 
-export type AnonymousSchema_1537 = 'add' | 'edit' | 'delete';
+export type AnonymousSchema_1559 = 'add' | 'edit' | 'delete';
 
 export interface ReviewSend {
   type: 'reviewSend';
@@ -3033,6 +3067,12 @@ export interface WorkView {
   on: boolean;
 }
 
+export interface SubagentTask {
+  type: 'subagentTask';
+  requestId: string;
+  execution: string;
+}
+
 export interface ChatSend {
   type: 'chatSend';
   requestId: string;
@@ -3099,10 +3139,10 @@ export interface GroupThread {
   requestId: string;
   room: string;
   posts: string[];
-  mode?: AnonymousSchema_1637;
+  mode?: AnonymousSchema_1662;
 }
 
-export type AnonymousSchema_1637 = 'probe' | 'fold';
+export type AnonymousSchema_1662 = 'probe' | 'fold';
 
 export interface GroupPost {
   type: 'groupPost';
@@ -3115,14 +3155,14 @@ export interface GroupPost {
 export interface GroupAction {
   type: 'groupAction';
   requestId: string;
-  action: AnonymousSchema_1644;
+  action: AnonymousSchema_1669;
   id?: string;
   name?: string;
   members?: string[];
   on?: boolean;
 }
 
-export type AnonymousSchema_1644 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
+export type AnonymousSchema_1669 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
 
 export interface SlashCommands {
   type: 'slashCommands';
@@ -3349,12 +3389,12 @@ export interface PushSubscribe {
   kindsOff?: NoticeKind[];
   subagents: boolean;
   remoteTurnEnds?: boolean;
-  lang?: AnonymousSchema_1765;
+  lang?: AnonymousSchema_1790;
 }
 
 export type NoticeKind = 'turnEnd' | 'attention' | 'job' | 'reply';
 
-export type AnonymousSchema_1765 = 'en' | 'ko';
+export type AnonymousSchema_1790 = 'en' | 'ko';
 
 export interface PushUnsubscribe {
   type: 'pushUnsubscribe';
@@ -3416,6 +3456,12 @@ export interface TaskEditFields {
   note?: string;
 }
 
+export interface TaskReleases {
+  type: 'taskReleases';
+  requestId: string;
+  project: string;
+}
+
 export interface CodexUsageCheck {
   type: 'codexUsageCheck';
 }
@@ -3426,19 +3472,19 @@ export interface AgentCliRecheck {
 
 export interface AgentRulesRequest {
   type: 'agentRulesRequest';
-  language: AnonymousSchema_1794;
+  language: AnonymousSchema_1822;
   text?: string;
   useBuiltInRules?: boolean;
 }
 
-export type AnonymousSchema_1794 = 'ko' | 'en';
+export type AnonymousSchema_1822 = 'ko' | 'en';
 
 export interface NewAgentPermissionRequest {
   type: 'newAgentPermissionRequest';
-  mode: AnonymousSchema_1798;
+  mode: AnonymousSchema_1826;
 }
 
-export type AnonymousSchema_1798 = 'ask' | 'bypass';
+export type AnonymousSchema_1826 = 'ask' | 'bypass';
 
 export interface DelegationDecision {
   type: 'delegationDecision';

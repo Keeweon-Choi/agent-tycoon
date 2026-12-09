@@ -11,7 +11,6 @@
  * - show the resting session under 검토, and nothing for the session outside the project;
  * - put the line that names T-7 under the Task T-7 card (and out of the session's fold);
  * - show the Codex checklist under the run's card ([x] reported, the open box inferred);
- * - keep the MVP summary at the Tasks (1/2) and say the agent items are counted apart;
  * - follow a change of the list and of the session's rest live, and drop everything
  *   when the page is closed (the daemon's RSS is recorded in each phase);
  * - fit a phone screen (393x852).
@@ -262,11 +261,6 @@ async function main() {
       'desktop: the first open box of a running Codex task is 진행 중, 추정',
     );
 
-    const mvp = await desk.getByTestId('mvp-progress').innerText();
-    check(/1\/2/.test(mvp), `desktop: the MVP summary counts the Tasks only (${mvp.replace(/\n/g, ' | ')})`);
-    const apart = await desk.getByTestId('tracked-apart').innerText();
-    check(/추적 항목\(에이전트 목록·문서\) \d+개는 따로 셈/.test(apart), `desktop: ${apart}`);
-    check(!/%.*(에이전트|세션)/.test(mvp), 'desktop: no percentage on tracked items');
     const rssViewing = rssKb(daemon.pid!);
     console.log(`daemon RSS, viewing with tracked items: ${rssViewing} kB`);
     await shot(desk, 'desktop-board');

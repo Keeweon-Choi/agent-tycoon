@@ -109,11 +109,16 @@ export function approvals(
 }
 
 /** A question waits since the Lead's message that asked it (its last message, when that is the Lead's). */
-export function questionAsks(waits: readonly Approval[], contacts: readonly Pick<MessengerContact, 'agentId' | 'lastKind' | 'lastAt' | 'preview'>[]): Ask[] {
+export function questionAsks(
+  waits: readonly Approval[],
+  contacts: readonly (Pick<MessengerContact, 'agentId' | 'lastKind' | 'lastAt' | 'preview'> & Partial<Pick<MessengerContact, 'replies'>>)[],
+): Ask[] {
   return waits.flatMap((a) => {
     const c = contacts.find((x) => x.agentId === a.agentId);
+    // T-261: the last item is the Lead's message, so the newest of its replies is that very message.
+    const id = c?.replies?.at(-1);
     return a.reason === 'question' && c?.lastKind === 'assistant' && c.lastAt !== undefined
-      ? [{ name: a.name, agentId: a.agentId, since: c.lastAt, text: c.preview ?? null }]
+      ? [{ name: a.name, agentId: a.agentId, since: c.lastAt, text: c.preview ?? null, ...(id && { id }) }]
       : [];
   });
 }

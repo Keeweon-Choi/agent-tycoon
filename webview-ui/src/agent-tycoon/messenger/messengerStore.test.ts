@@ -111,6 +111,25 @@ it('prepends pages in order, dedupes ids, and accepts only the active request', 
   expect(snap().historyDone[1]).toBe(true);
 });
 
+it('T-270: a page asked before a full transcript replaced the list is dropped, not glued on with a gap', () => {
+  const held = [item('user', 'held', 20), item('assistant', 'held too', 21)];
+  agtyHandleMessage({ type: 'chatTranscript', agentId: 1, items: held, canSend: true });
+  requestHistory(1, 'asked');
+  // The reconnect's chatView answer: only the newest part, far from what the page asked older than.
+  const tail = [item('assistant', 'newest', 90)];
+  agtyHandleMessage({ type: 'chatTranscript', agentId: 1, items: tail, canSend: true });
+  expect(snap().historyBusy[1]).toBe('asked'); // no second page while the daemon still reads this one
+  const older = [item('user', 'older', 10)];
+  agtyHandleMessage({ type: 'chatHistoryResult', agentId: 1, requestId: 'asked', items: older, done: true });
+  expect(snap().items[1]).toEqual(tail);
+  expect(snap().historyBusy[1]).toBeUndefined();
+  expect(snap().historyDone[1]).toBe(false);
+  // The next page, asked against what is held now, is taken as usual.
+  requestHistory(1, 'next');
+  agtyHandleMessage({ type: 'chatHistoryResult', agentId: 1, requestId: 'next', items: held, done: false });
+  expect(snap().items[1].map((x) => x.text)).toEqual(['held', 'held too', 'newest']);
+});
+
 it('gives up on a history or search request the daemon never answers', () => {
   vi.useFakeTimers();
   try {
@@ -198,6 +217,30 @@ describe('a notice jump never lands on a neighbour (NOTICE-JUMP)', () => {
       step: 'found',
       item: stale[1],
     });
+  });
+  it("T-261: the boss's message by time alone can land on a neighbour; by its id it lands on it", () => {
+    // One joined turn (written at 10:58) carries its parts' header minutes (MSG-SPLIT): two of the boss's
+    // in the same minute, and an engine notice from the minute before after them.
+    const line = T0 + 120_000;
+    const minute = T0 + 60_000;
+    const before = { ...item('assistant', 'earlier reply', 30), id: `${T0 + 30_000}-aaaaaaaa-0` };
+    const first = { ...item('user', 'first', 0), at: minute, id: `${line}-bbbbbbbb-0` };
+    const second = { ...item('user', 'second', 0), at: minute, id: `${line}-bbbbbbbb-1` };
+    const notice = { ...item('user', 'job done', 0), at: T0, from: 'system' as const, id: `${line}-bbbbbbbb-2` };
+    const rows = [before, first, second, notice];
+    const go = (target: { at: number; id?: string }) => jumpStep(rows, target, { live: true, historyDone: false, waitedOut: false });
+    // By time: the newest message at or before that minute, in list order: the notice, not the boss's.
+    expect(go({ at: minute })).toEqual({ step: 'found', item: notice });
+    // By id: each lands on its own.
+    expect(go({ at: minute, id: first.id })).toEqual({ step: 'found', item: first });
+    expect(go({ at: minute, id: second.id })).toEqual({ step: 'found', item: second });
+    // Even a message before the joined turn: the notice's minute is earlier than its own time.
+    expect(go({ at: before.at })).toEqual({ step: 'found', item: notice });
+    expect(go({ at: before.at, id: before.id })).toEqual({ step: 'found', item: before });
+    // In a list whose times only grow, a time alone lands on the message of that time.
+    expect(jumpStep([before, first], { at: before.at }, { live: true, historyDone: false, waitedOut: false })).toEqual({ step: 'found', item: before });
+    // Above the loaded part: older pages first, by id or by time.
+    expect(jumpStep(rows, { at: T0 - 3_600_000, id: `${T0 - 3_600_000}-cccccccc-0` }, { live: true, historyDone: false, waitedOut: false }).step).toBe('older');
   });
   it('a conversation never loaded waits', () => {
     expect(jumpStep([], { at: T0 + 5_000 }, cold).step).toBe('wait');

@@ -510,6 +510,7 @@ export class Office {
     };
     this.repos = new RepoManager({
       projects: () => this.projectFolders(),
+      tasks: (name) => this.tasks.list({ project: name }),
       readOnly: opts.readOnly,
       configDir: configDirectory(opts.home ?? os.homedir()),
       looking: (send) => !this.hidden.has(send),
