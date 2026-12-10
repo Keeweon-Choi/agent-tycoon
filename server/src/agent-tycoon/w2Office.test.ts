@@ -11,11 +11,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { koText } from '../../../core/src/agent-tycoon/serverText.js';
 import { readLiveSessions } from './engine/agents/claude/sessions.js';
 import type { CodexTasksOptions } from './engine/codex.js';
 import { codexDir } from './engine/codex.js';
 import type { TempRepo } from './engine/git/testRepo.js';
 import { GIT_AVAILABLE, makeTempRepo } from './engine/git/testRepo.js';
+import type { McpTools } from './engine/mcpTools.js';
+import type { WorkerRuns } from './office/workerRuns.js';
 import { startEngineOffice } from './officeTestKit.js';
 
 vi.setConfig({ testTimeout: 90_000 });
@@ -79,6 +82,123 @@ describe.skipIf(!GIT_AVAILABLE)('W2 in the office', () => {
       expect(await o.restart('alpha-b')).toBe(o.folder);
       // A folder the user gave (not a worktree of the daemon's): never moved.
       expect(await o.restart('alpha-c')).toBe(o.own);
+    } finally {
+      o.cleanup();
+    }
+  });
+
+  it('T-297: a Worker whose Task went to another agent starts in the project’s folder again', async () => {
+    const o = await office();
+    try {
+      const project = { name: 'alpha', folder: o.folder };
+      const t1 = o.task('Login page');
+      expect(await o.worktree(t1, 'alpha-a')).toMatchObject({ ok: true });
+      const wt = path.join(o.folder, '.worktrees', 'feat-t1-login-page');
+      o.t.office.tasks.update(t1, { assignee: { assignmentId: o.id('alpha-a'), name: 'alpha-a' } }, 'cli');
+      expect(await o.restart('alpha-a')).toBe(wt);
+      o.t.office.tasks.update(t1, { assignee: { assignmentId: o.id('alpha-b'), name: 'alpha-b' } }, 'cli');
+      expect(await o.restart('alpha-a')).toBe(o.folder);
+      expect(o.t.office.repos.worktrees.forTask('alpha', t1)).toMatchObject({ assignmentId: o.id('alpha-a') });
+      expect(o.t.office.codexTaskWorktree(project, t1, o.id('alpha-a'))).toBeNull();
+      o.t.office.tasks.update(t1, { assignee: null }, 'cli');
+      expect(await o.restart('alpha-a')).toBe(wt);
+      expect(o.t.office.codexTaskWorktree(project, t1, o.id('alpha-a'))).toEqual({ path: wt, branch: 'feat/t1-login-page' });
+    } finally {
+      o.cleanup();
+    }
+  });
+
+  it('T-297: the office gives a Task’s worktree to its assignee only when it does not seat', async () => {
+    const o = await office();
+    try {
+      const taskId = o.task('Assigned task');
+      o.t.office.tasks.update(taskId, { assignee: { assignmentId: o.id('alpha-a'), name: 'alpha-a' } }, 'cli');
+      expect(
+        await o.ask({ type: 'repoAction', action: 'worktreeNew', project: 'alpha', taskId, assignee: 'alpha-b' }),
+      ).toMatchObject({ ok: false, error: koText('worktree_not_assignee', { task: taskId, name: 'alpha-a' }) });
+      expect(o.t.office.repos.worktrees.forTask('alpha', taskId)).toBeUndefined();
+      expect(
+        await o.ask({ type: 'repoAction', action: 'worktreeNew', project: 'alpha', taskId, assignee: 'alpha-b', assigns: true }),
+      ).toMatchObject({ ok: false, error: koText('worktree_not_assignee', { task: taskId, name: 'alpha-a' }) });
+      expect(o.t.office.repos.worktrees.forTask('alpha', taskId)).toBeUndefined();
+    } finally {
+      o.cleanup();
+    }
+  });
+
+  it('T-297: delegate_task makes the worktree of a re-assigned Task for its new assignee', async () => {
+    const o = await office();
+    try {
+      const task = o.task('Delegated worktree');
+      o.t.office.tasks.update(task, { assignee: { assignmentId: o.id('alpha-a'), name: 'alpha-a' } }, 'cli');
+      expect(o.t.office.repos.worktrees.forTask('alpha', task)).toBeUndefined();
+      expect(await o.engine('start', 'alpha-b')).toMatchObject({ ok: true });
+      const mcp = (o.t.office as unknown as { mcp: McpTools }).mcp;
+      const result = await mcp.call('alpha', 'delegate_task', {
+        idempotencyKey: 't297-no-claim',
+        task: { id: task, worktree: 'new' },
+        target: { agentId: o.id('alpha-b') },
+        reassign: true,
+      });
+      expect(result).toMatchObject({ status: 'accepted', taskId: task, agentId: o.id('alpha-b') });
+      const worktree = o.t.office.repos.worktrees.forTask('alpha', task)!;
+      expect(worktree.assignmentId).toBe(o.id('alpha-b'));
+      expect(o.t.office.tasks.get(task)?.assignee?.assignmentId).toBe(o.id('alpha-b'));
+      const runs = (o.t.office as unknown as { workerRuns: WorkerRuns }).workerRuns;
+      expect(runs.assignedFolder({ name: 'alpha-b', assignmentId: o.id('alpha-b') })).toBe(path.join(o.folder, '.worktrees', worktree.task));
+    } finally {
+      o.cleanup();
+    }
+  });
+
+  it('T-297: delegate_task gives the worktree that is there to a re-assigned Task’s new assignee', async () => {
+    const o = await office();
+    try {
+      const task = o.task('Delegated existing worktree');
+      o.t.office.tasks.update(task, { assignee: { assignmentId: o.id('alpha-a'), name: 'alpha-a' } }, 'cli');
+      expect(await o.worktree(task)).toMatchObject({ ok: true });
+      const before = o.t.office.repos.worktrees.forTask('alpha', task)!;
+      expect(before.assignmentId).toBeUndefined();
+      expect(await o.engine('start', 'alpha-b')).toMatchObject({ ok: true });
+      const mcp = (o.t.office as unknown as { mcp: McpTools }).mcp;
+      const result = await mcp.call('alpha', 'delegate_task', {
+        idempotencyKey: 't297-reuse-existing',
+        task: { id: task, worktree: 'new' },
+        target: { agentId: o.id('alpha-b') },
+        reassign: true,
+      });
+      expect(result).toMatchObject({ status: 'accepted', taskId: task, agentId: o.id('alpha-b') });
+      const after = o.t.office.repos.worktrees.forTask('alpha', task)!;
+      expect(after.task).toBe(before.task);
+      expect(after.assignmentId).toBe(o.id('alpha-b'));
+      expect(o.t.office.tasks.get(task)?.assignee?.assignmentId).toBe(o.id('alpha-b'));
+    } finally {
+      o.cleanup();
+    }
+  });
+
+  it('T-297: a Worker that lost its newest Task starts in the older worktree that is still its own', async () => {
+    const o = await office();
+    try {
+      const a = o.task('A');
+      const b = o.task('B');
+      expect(await o.worktree(a, 'alpha-a')).toMatchObject({ ok: true });
+      expect(await o.worktree(b, 'alpha-a')).toMatchObject({ ok: true });
+      const aWorktree = path.join(o.folder, '.worktrees', 'feat-t1-a');
+      const bWorktree = path.join(o.folder, '.worktrees', 'feat-t2-b');
+      o.t.office.tasks.update(a, { assignee: { assignmentId: o.id('alpha-a'), name: 'alpha-a' } }, 'cli');
+      o.t.office.tasks.update(b, { assignee: { assignmentId: o.id('alpha-a'), name: 'alpha-a' } }, 'cli');
+      const runs = (o.t.office as unknown as { workerRuns: WorkerRuns }).workerRuns;
+      const agent = { name: 'alpha-a', assignmentId: o.id('alpha-a'), workFolder: bWorktree };
+      expect(runs.assignedFolder(agent)).toBe(bWorktree);
+      o.t.office.tasks.update(b, { assignee: { assignmentId: o.id('alpha-b'), name: 'alpha-b' } }, 'cli');
+      expect(runs.assignedFolder(agent)).toBe(aWorktree);
+      o.t.office.tasks.update(a, { status: 'done' }, 'cli');
+      if (o.t.office.repos.worktrees.forTask('alpha', a)?.status === 'active') expect(runs.assignedFolder(agent)).toBe(aWorktree);
+      o.t.office.tasks.update(a, { assignee: { assignmentId: o.id('alpha-b'), name: 'alpha-b' } }, 'cli');
+      expect(runs.assignedFolder(agent)).toBe(o.folder);
+      o.t.office.tasks.update(b, { assignee: null }, 'cli');
+      expect(runs.assignedFolder(agent)).toBe(bWorktree);
     } finally {
       o.cleanup();
     }

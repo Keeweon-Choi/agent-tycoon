@@ -186,9 +186,9 @@ describe('D3b: after promoting a Worker', () => {
     // The proposal goes to the new Lead (the seat); an ordinary Task follows its agent (by id).
     expect(tasks.get(proposal.id)!.assignee).toEqual({ assignmentId: ids['alpha-a'], name: 'alpha' });
     expect(tasks.get(assigned.id)!.assignee).toEqual({ assignmentId: ids.alpha, name: 'alpha-a' });
-    // The new Lead's first typed message is the swap prompt.
+    // The new Lead's first typed message is the swap prompt (T-293: behind the engine's marked line).
     await vi.waitFor(() => expect(t.typed.some((x) => x.id === t.bg('alpha'))).toBe(true), WAIT);
-    expect(t.typed.find((x) => x.id === t.bg('alpha'))!.text).toMatch(/^\[agty Lead 교체 · /);
+    expect(t.typed.find((x) => x.id === t.bg('alpha'))!.text).toMatch(/^\[agty · 보냄 · [^\n]*\] ⟨m:[a-z2-7]{8}⟩\n\[agty Lead 교체 · /);
     await vi.waitFor(() => expect(view()).toEqual(before), WAIT);
 
     // The project chat (its new Lead's fresh conversation) scrolls back into the old Lead's.

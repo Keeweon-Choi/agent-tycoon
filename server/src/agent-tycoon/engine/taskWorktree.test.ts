@@ -162,6 +162,24 @@ describe.skipIf(!GIT_AVAILABLE)('W2: a worktree for a Task', () => {
     expect(await make(t3.id, 'alpha-c1', true)).toMatchObject({ ok: true });
   });
 
+  it('T-297: handing a worktree to the Lead leaves no claim for its next assignee', async () => {
+    const s = rig();
+    let now = 1_000_000;
+    const d = { ...s.d, projects: () => ['alpha', 'beta'], claims: new Map(), now: () => now };
+    const w1 = { by: 'alpha-w1', agent: 'alpha-w1', project: 'alpha' };
+    const c1 = { by: 'alpha-c1', agent: 'alpha-c1', project: 'alpha' };
+    const lead = { by: 'alpha', agent: 'alpha', project: 'alpha' };
+    const task = s.add('a');
+    s.tasks.update(task.id, { assignee: { assignmentId: 'a_bbbbbbbbbb', name: 'alpha-w1' } }, 'cli');
+    expect(await answerWorktree(d, { op: 'new', task: task.id, assign: 'alpha-w1' }, w1)).toMatchObject({ ok: true });
+    s.roster.find((a) => a.name === 'alpha-w1')!.live = false;
+    now += CLAIM_MS + 1;
+    s.tasks.update(task.id, { assignee: { assignmentId: 'a_aaaaaaaaaa', name: 'alpha' } }, 'cli');
+    expect(await answerWorktree(d, { op: 'new', task: task.id }, lead)).toMatchObject({ ok: true, reused: true, assignee: 'alpha' });
+    s.tasks.update(task.id, { assignee: { assignmentId: 'a_cccccccccc', name: 'alpha-c1' } }, 'cli');
+    expect(await answerWorktree(d, { op: 'new', task: task.id }, c1)).toMatchObject({ ok: true, reused: true, assignee: 'alpha-c1' });
+  });
+
   it('delegate_task’s reuse: a Task that has its worktree gives that one to the new assignee', async () => {
     const { add, make, records, roster } = rig();
     const t = add('a');
@@ -283,6 +301,117 @@ describe.skipIf(!GIT_AVAILABLE)('W2: agty worktree new|list', () => {
     expect(await answerWorktree(d, { op: 'list' }, noProject)).toMatchObject({ ok: false, code: 'no_project' });
   });
 
+  it('T-297: a Task handed to another agent takes its worktree along, never while its holder may be working there', async () => {
+    const s = rig();
+    const d = { ...s.d, projects: () => ['alpha', 'beta'] };
+    s.r.git(['branch', 'dev']);
+    const w1 = { by: 'alpha-w1', agent: 'alpha-w1', project: 'alpha' };
+    const c1 = { by: 'alpha-c1', agent: 'alpha-c1', project: 'alpha' };
+    const lead = { by: 'alpha', agent: 'alpha', project: 'alpha' };
+    const owner = { by: 'cli', agent: null, project: null };
+    const assignW1 = (id: string) => s.tasks.update(id, { assignee: { assignmentId: 'a_bbbbbbbbbb', name: 'alpha-w1' } }, 'cli');
+    const assignC1 = (id: string) => s.tasks.update(id, { assignee: { assignmentId: 'a_cccccccccc', name: 'alpha-c1' } }, 'cli');
+    const t1 = s.add('a');
+    assignW1(t1.id);
+    const first = await answerWorktree(d, { op: 'new', task: t1.id, assign: 'alpha-w1' }, w1);
+    expect(first).toMatchObject({ ok: true, assignmentId: 'a_bbbbbbbbbb' });
+    assignC1(t1.id);
+    expect(s.records().map((x) => x.assignmentId)).toEqual(['a_bbbbbbbbbb']);
+    expect(await answerWorktree(d, { op: 'new', task: t1.id }, c1)).toMatchObject({ ok: false, code: 'worktree_in_use' });
+    expect(s.records().map((x) => x.assignmentId)).toEqual(['a_bbbbbbbbbb']);
+    s.roster.find((a) => a.name === 'alpha-w1')!.live = false;
+    expect(await answerWorktree(d, { op: 'new', task: t1.id }, c1)).toMatchObject({ ok: true, reused: true, assignee: 'alpha-c1', path: first.path });
+    expect(s.records().map((x) => x.assignmentId)).toEqual(['a_cccccccccc']);
+
+    const t2 = s.add('b');
+    assignW1(t2.id);
+    await answerWorktree(d, { op: 'new', task: t2.id, assign: 'alpha-w1' }, w1);
+    assignC1(t2.id);
+    expect(await answerWorktree(d, { op: 'new', task: t2.id, assign: 'alpha-c1' }, lead)).toMatchObject({ ok: true, reused: true, assignee: 'alpha-c1' });
+    expect(s.records().find((x) => x.taskId === t2.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+
+    const t3 = s.add('c');
+    assignW1(t3.id);
+    await answerWorktree(d, { op: 'new', task: t3.id, assign: 'alpha-w1' }, w1);
+    assignC1(t3.id);
+    expect(await answerWorktree(d, { op: 'new', task: t3.id, assign: 'alpha-c1' }, owner)).toMatchObject({ ok: true, reused: true, assignee: 'alpha-c1' });
+    expect(s.records().find((x) => x.taskId === t3.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+
+    expect(await answerWorktree(d, { op: 'new', task: t2.id }, lead)).toMatchObject({ ok: false, code: 'exists' });
+    expect(await answerWorktree(d, { op: 'new', task: t2.id, assign: 'alpha-w1' }, lead)).toMatchObject({ ok: false, code: 'worktree_not_assignee' });
+    expect(s.records().find((x) => x.taskId === t2.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+    expect(await answerWorktree(d, { op: 'new', task: t1.id }, c1)).toMatchObject({ ok: false, code: 'exists' });
+    const unassigned = s.add('unassigned');
+    await answerWorktree(d, { op: 'new', task: unassigned.id }, owner);
+    expect(await answerWorktree(d, { op: 'new', task: unassigned.id, assign: 'alpha-c1' }, lead)).toMatchObject({ ok: false, code: 'exists' });
+    expect(await answerWorktree(d, { op: 'new', task: t2.id }, w1)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(await answerWorktree(d, { op: 'new', task: t3.id, branch: 'fix/alpha-other' }, c1)).toMatchObject({ ok: false, code: 'exists' });
+    expect(s.records().find((x) => x.taskId === t3.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+
+    const t4 = s.add('d');
+    assignC1(t4.id);
+    await answerWorktree(d, { op: 'new', task: t4.id, assign: 'alpha-c1' }, c1);
+    assignW1(t4.id);
+    expect(await answerWorktree(d, { op: 'new', task: t4.id, branch: 'fix/alpha-other' }, w1)).toMatchObject({ ok: false, code: 'exists' });
+    expect(s.records().find((x) => x.taskId === t4.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+    expect(await answerWorktree(d, { op: 'new', task: t4.id, assign: 'alpha-w1', base: 'dev' }, lead)).toMatchObject({ ok: false, code: 'exists' });
+    expect(s.records().find((x) => x.taskId === t4.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+    expect(await answerWorktree(d, { op: 'new', task: t4.id }, lead)).toMatchObject({ ok: false, code: 'exists' });
+    expect(s.records().find((x) => x.taskId === t4.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+    expect(await answerWorktree(d, { op: 'new', task: t4.id }, owner)).toMatchObject({ ok: false, code: 'exists' });
+    expect(s.records().find((x) => x.taskId === t4.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+    expect(await answerWorktree(d, { op: 'new', task: t4.id, assign: 'alpha-c1' }, lead)).toMatchObject({ ok: false, code: 'worktree_not_assignee' });
+    expect(s.records().find((x) => x.taskId === t4.id)).toMatchObject({ assignmentId: 'a_cccccccccc' });
+    expect(await answerWorktree(d, { op: 'new', task: t4.id }, w1)).toMatchObject({ ok: true, reused: true, assignee: 'alpha-w1' });
+    expect(s.records().find((x) => x.taskId === t4.id)).toMatchObject({ assignmentId: 'a_bbbbbbbbbb' });
+  });
+
+  it('T-297: a Task’s worktree is given to its assignee only', async () => {
+    const s = rig();
+    const d = { ...s.d, projects: () => ['alpha', 'beta'] };
+    const lead = { by: 'alpha', agent: 'alpha', project: 'alpha' };
+    const owner = { by: 'cli', agent: null, project: null };
+    const task = s.add('assigned');
+    s.tasks.update(task.id, { assignee: { assignmentId: 'a_bbbbbbbbbb', name: 'alpha-w1' } }, 'cli');
+    for (const who of [lead, owner]) {
+      const out = await answerWorktree(d, { op: 'new', task: task.id, assign: 'alpha-c1' }, who);
+      expect(out).toMatchObject({ ok: false, code: 'worktree_not_assignee' });
+      expect(out.error).toContain(task.id);
+      expect(out.error).toContain('alpha-w1');
+    }
+    expect(s.repos.worktrees.all()).toEqual([]);
+    expect(s.tasks.get(task.id)).not.toHaveProperty('worktree');
+    expect(await s.make({ taskId: task.id, assignee: 'alpha-c1' })).toMatchObject({ ok: false, code: 'worktree_not_assignee' });
+    expect(await s.make({ taskId: task.id, assignee: 'alpha-c1', assigns: true })).toMatchObject({ ok: true, assignmentId: 'a_cccccccccc' });
+    const unassigned = s.add('unassigned');
+    expect(await answerWorktree(d, { op: 'new', task: unassigned.id, assign: 'alpha-c1' }, lead)).toMatchObject({ ok: true });
+  });
+
+  it('T-297: an agent that is not the Lead leaves --base out; the Lead and the owner choose it', async () => {
+    const s = rig();
+    const d = { ...s.d, projects: () => ['alpha', 'beta'] };
+    s.r.git(['branch', 'dev']);
+    const w1 = { by: 'alpha-w1', agent: 'alpha-w1', project: 'alpha' };
+    const lead = { by: 'alpha', agent: 'alpha', project: 'alpha' };
+    const owner = { by: 'cli', agent: null, project: null };
+    const own = s.add('own');
+    s.tasks.update(own.id, { assignee: { assignmentId: 'a_bbbbbbbbbb', name: 'alpha-w1' } }, 'cli');
+    expect(await answerWorktree(d, { op: 'new', task: own.id, base: 'dev' }, w1)).toMatchObject({
+      ok: false,
+      code: 'forbidden',
+      error: '어느 브랜치에서 갈라져 어디로 머지될지(--base)는 리드가 정해요. --base 없이 다시 해 주세요(프로젝트의 기본 브랜치에서 갈라져요). 다른 브랜치가 필요하면 리드에게 부탁하세요',
+    });
+    expect(s.tasks.get(own.id)).not.toHaveProperty('branch');
+    expect(await answerWorktree(d, { op: 'new', task: own.id }, w1)).toMatchObject({ ok: true, base: 'main' });
+    const leadTask = s.add('lead');
+    expect(await answerWorktree(d, { op: 'new', task: leadTask.id, assign: 'alpha-w1', base: 'dev' }, lead)).toMatchObject({ ok: true, base: 'dev' });
+    const ownerTask = s.add('owner');
+    expect(await answerWorktree(d, { op: 'new', task: ownerTask.id, base: 'dev' }, owner)).toMatchObject({ ok: true, base: 'dev' });
+    expect(await answerWorktree(d, { op: 'new', task: 'T-99', base: 'dev' }, w1)).toMatchObject({ ok: false, code: 'unknown_task' });
+    const beta = s.add('beta', 'beta');
+    expect(await answerWorktree(d, { op: 'new', task: beta.id, base: 'dev' }, w1)).toMatchObject({ ok: false, code: 'out_of_scope' });
+  });
+
   it('list: every project’s worktrees with Task and assignee (an agent sees its project’s), or one Task’s', async () => {
     const s = rig();
     const d = { ...s.d, projects: () => ['alpha', 'beta'] };
@@ -387,6 +516,7 @@ describe.skipIf(!GIT_AVAILABLE)('DV4: the owner makes a worktree and seats an ag
     const b = s.add('b');
     await s.seat({ taskId: a.id, branch: 'feat/a-one', assignee: 'alpha-w1' });
     await s.make({ taskId: b.id });
+    s.tasks.update(b.id, { assignee: { assignmentId: 'a_cccccccccc', name: 'alpha-c1' } }, 'cli');
     s.calls.length = 0;
     const out = await s.seat({ taskId: b.id, assignee: 'alpha-w1' });
     expect(out).toMatchObject({ ok: true, taskId: b.id, reused: true, assignee: 'alpha-w1' });

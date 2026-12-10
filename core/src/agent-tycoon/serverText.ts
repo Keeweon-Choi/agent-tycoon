@@ -802,6 +802,14 @@ export const SERVER_TEXT = {
     ko: '리드가 아닌 에이전트는 자기에게 맡겨진 작업의 worktree 만 만들 수 있고, 자기에게만 배정할 수 있어요. 다른 작업은 리드에게 부탁하세요',
     en: 'An agent other than the Lead makes a worktree only for a task assigned to it, and only for itself. Ask your Lead for other tasks.',
   },
+  worktree_base_lead_only: {
+    ko: '어느 브랜치에서 갈라져 어디로 머지될지(--base)는 리드가 정해요. --base 없이 다시 해 주세요(프로젝트의 기본 브랜치에서 갈라져요). 다른 브랜치가 필요하면 리드에게 부탁하세요',
+    en: "Which branch a task starts from and is merged into (--base) is the Lead's to choose. Leave --base out (the project's main branch is used), or ask your Lead.",
+  },
+  worktree_not_assignee: {
+    ko: 'Task {task} 는 {name} 에게 맡겨진 작업이에요. worktree 는 담당자에게만 줄 수 있어요. 담당자를 먼저 바꾸거나 에이전트 없이 만들어 주세요(사무실의 앉히기는 담당자도 같이 바꿔요)',
+    en: 'Task {task} is assigned to {name}. Its worktree goes to its assignee only: change the assignee first, or leave the agent out (seating an agent in the office changes the assignee too).',
+  },
   task_write_no_lead: {
     ko: '프로젝트에 제안을 받을 리드가 없어요',
     en: 'Your project has no Lead to propose to.',
@@ -3168,6 +3176,13 @@ export const ROOM_NOTICE_LINE = '⟨공지 · 답장 불필요⟩ 아래는 단�
 /** ROOM-MODES: the line that closes that tail, so the DM view cuts exactly the 공지 and nothing
  *  Claude Code joins after them (another message, terminal text, a task notice). */
 export const ROOM_NOTICE_END = '⟨공지 끝⟩';
+
+/** T-293: the sentence under the engine's own header line that opens a start's inbox delivery whose last
+ *  file is a message that waited (messenger.ts inboxDelivery): `INBOX_LINE_START`, how many inbox files
+ *  follow, `INBOX_LINE_END`. A sentence, not the header alone: the conversation view reads `[agty · 보냄 · …]`
+ *  as the engine's only with a body under it (transcriptView SYSTEM_HEADER). */
+export const INBOX_LINE_START = '받은 편지함에서 기다리던 글 ';
+export const INBOX_LINE_END = '건이에요.';
 
 /** T-241: what the agent that started a sub-agent learns once the owner's words went to that sub-agent
  *  directly (not through it): this line, then one `DIRECT_LEAD_TO` line per message. Information only, worded

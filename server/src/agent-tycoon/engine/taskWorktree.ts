@@ -56,6 +56,8 @@ export interface TaskWorktreeRequest {
   branch?: string;
   /** The agent (a name) it is given to; none: nobody yet. */
   assignee?: string | null;
+  /** The caller makes `assignee` the Task's assignee itself (a seat, delegate_task); without it a Task that has an assignee gives its worktree to that agent only. */
+  assigns?: boolean;
   base?: string;
   slug?: string;
   /** The caller's project (an agent's token); null or absent: the owner. */
@@ -114,6 +116,8 @@ export async function worktreeForTask(
     if (agent.project !== project)
       return { ok: false as const, code: 'out_of_scope', error: koText('agent_other_project', { name: agent.name, project }) };
   }
+  if (found?.assignee?.assignmentId && agent && agent.assignmentId !== found.assignee.assignmentId && !req.assigns)
+    return refuse('worktree_not_assignee', koText('worktree_not_assignee', { task: found.id, name: found.assignee.name }));
   const wts = d.repos.worktrees;
   return d.repos.write(project, privileged, source, 'worktreeNew', async (proj) => {
     // DV4: the owner's branch is checked before its Task is made (a refusal leaves nothing).
@@ -164,7 +168,7 @@ export async function worktreeForTask(
       const why = err instanceof Error ? err.message : String(err);
       return { ok: false as const, code: 'worktree_failed', error: koText('task_without_worktree', { task: task.id, why }) };
     }
-    if (agent?.assignmentId) d.claims?.set(key, { assignmentId: agent.assignmentId, until: now + CLAIM_MS });
+    if (agent?.assignmentId && agent.role !== 'lead') d.claims?.set(key, { assignmentId: agent.assignmentId, until: now + CLAIM_MS });
     // The Task says where its work is (a report, by the caller); the daemon observes git later.
     const up = d.tasks.update(task.id, { branch: rec.branch, worktree: rec.path }, req.by);
     const notes = [
@@ -222,7 +226,7 @@ export async function seatInWorktree(d: SeatDeps, req: SeatRequest, privileged: 
   // The Lead works in its project's own folder: it is never seated (nor restarted for it).
   if (req.seat && req.assignee && d.roster().find((x) => x.name === req.assignee)?.role === 'lead')
     return { ok: false, code: 'seat_lead', error: koText('seat_lead') };
-  const r = await worktreeForTask(d, { ...req, reuse: !!req.seat && req.branch === undefined }, privileged, source);
+  const r = await worktreeForTask(d, { ...req, assigns: !!req.seat, reuse: !!req.seat && req.branch === undefined }, privileged, source);
   if (!r.ok || !req.seat || !r.assignee || !r.assignmentId || !r.taskId || !r.project || !r.task) return r;
   const { assignee: name, assignmentId, taskId, project } = r;
   const notes = [`${r.branch} · ${WORKTREES_DIR}/${r.task}`];
@@ -291,15 +295,33 @@ export async function answerWorktree(
       const to = str(a.assign);
       if (me?.role !== 'lead' && t && t.project === scope && (!own || (to !== undefined && to !== who.agent)))
         return refuse('forbidden', koText('worktree_not_own_task'));
+      // T-297 (T-294's review, P2): a `done` merges a Task's work into its worktree's base, so the base is the Lead's
+      // to choose: an agent that is not the Lead leaves --base out (the project's main branch).
+      if (me?.role !== 'lead' && t && t.project === scope && str(a.base) !== undefined)
+        return refuse('forbidden', koText('worktree_base_lead_only'));
     }
+    // T-297 (T-294's review, P1): a Task handed to another agent takes its worktree along. Only a seat moves the
+    // record, so after a plain re-assign it still names the agent that lost the Task (or nobody): the Task's
+    // assignee asking for it (itself, or the Lead or the owner with --assign <it>) is given the worktree that is
+    // there by the reuse path, under its rule (worktree_in_use while the earlier holder may be working in it).
+    const task = d.tasks.get(taskId);
+    const assigned = task?.assignee?.assignmentId;
+    const heir = assigned ? d.roster().find((x) => x.assignmentId === assigned) : undefined;
+    const heirId = heir?.assignmentId;
+    const heirName = heir?.name;
+    const had = task && heir ? d.repos.worktrees.forTask(task.project, task.id) : undefined;
+    const handOver =
+      !!heirId && !!heirName && !!had && had.assignmentId !== heirId &&
+      str(a.base) === undefined && str(a.branch) === undefined && (str(a.assign) ?? who.agent) === heirName;
     const r = await worktreeForTask(
       d,
       {
         taskId,
-        assignee: str(a.assign) ?? null,
+        assignee: handOver ? heirName : (str(a.assign) ?? null),
         ...(str(a.base) && { base: str(a.base) }),
         // The Lead's own naming (type/scope-what) instead of feat/t<id>-<slug>; branchName.ts rules apply.
         ...(str(a.branch) && { branch: str(a.branch) }),
+        ...(handOver && { reuse: true }),
         scope,
         by: who.by,
         createdBy: who.agent ? `agent:${who.agent}` : 'cli',

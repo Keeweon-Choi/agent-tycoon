@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // deliberately exercises its real socket client.
 // @ts-expect-error no declaration file for the JavaScript manager
 import { realDeps as managerDeps } from '../../../../agent-tycoon/install/manager.mjs';
+import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import { CONTROL_LONG_MS, PTY_PERMISSION_WAIT_MS } from '../../constants.js';
 import { controlEndpoint } from '../configPath.js';
 import { ensureOwnerToken, ownerTokenMatches } from '../controlIdentity.js';
@@ -711,6 +712,39 @@ describe('local control channel', () => {
     expect(started).toEqual([
       ['job', 'alpha'], ['job', 'alpha'], ['job', 'alpha'], ['job', 'beta'], ['job', 'beta'],
       ['codex', 'alpha'], ['codex', 'alpha'], ['codex', 'alpha'], ['codex', 'beta'], ['codex', 'beta'],
+    ]);
+  });
+
+  it("T-296: job and codex --task: an agent's token names only a Task of its own project; the owner any", async () => {
+    const started: Array<[string, unknown]> = [];
+    const deps = {
+      names: () => ['alpha', 'alpha-a', 'beta'],
+      projectAt: () => null,
+      agentOf: (t: string) => ({ 'lead-token': 'alpha', 'worker-token': 'alpha-a' })[t] ?? null,
+      projectOf: (n: string) => (n === 'alpha-a' ? 'alpha' : n),
+      taskProject: (id: string) => ({ 'T-1': 'alpha', 'T-2': 'beta' })[id] ?? null,
+      isOwner,
+      job: (r: { task: unknown }) => (started.push(['job', r.task]), { ok: true }),
+      codex: (r: { task: unknown }) => (started.push(['codex', r.task]), Promise.resolve({ ok: true } as Reply)),
+    } as unknown as ControlDeps;
+    const ask = (cmd: string, task: string, who: { token: string } | { owner: string }, d = deps) =>
+      answerControl({ cmd, cwd: '/tmp', source: 'cli', ...who, args: { cmd: 'make', spec: '/s.md', task } }, d);
+    const foreign = { ok: false, code: 'out_of_scope', error: koText('task_other_project', { task: 'T-2' }) };
+    for (const cmd of ['job', 'codex']) {
+      for (const token of ['lead-token', 'worker-token']) {
+        expect(await ask(cmd, 'T-2', { token })).toEqual(foreign);
+        expect(await ask(cmd, 'T-1', { token })).toMatchObject({ ok: true }); // a Worker names its Lead's Task
+      }
+      expect(await ask(cmd, 'T-9', { token: 'lead-token' })).toMatchObject({ ok: true }); // start refuses an unknown Task
+      expect(await ask(cmd, 'T-2', { owner: OWNER })).toMatchObject({ ok: true });
+      expect(await ask(cmd, 'T-2', { owner: 'not-the-owner' })).toMatchObject({ ok: true });
+    }
+    const unscoped = { ...deps, taskProject: undefined } as unknown as ControlDeps;
+    expect(await ask('job', 'T-2', { token: 'lead-token' }, unscoped)).toMatchObject({ ok: true });
+    expect(started).toEqual([
+      ['job', 'T-1'], ['job', 'T-1'], ['job', 'T-9'], ['job', 'T-2'], ['job', 'T-2'],
+      ['codex', 'T-1'], ['codex', 'T-1'], ['codex', 'T-9'], ['codex', 'T-2'], ['codex', 'T-2'],
+      ['job', 'T-2'],
     ]);
   });
 });

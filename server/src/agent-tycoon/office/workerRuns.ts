@@ -131,22 +131,30 @@ export class WorkerRuns {
     }
   }
 
+  /** T-297 (T-294's review, P1): a Task's worktree is no longer `assignmentId`'s own once its Task is assigned to
+   *  another agent: a plain re-assign moves no record (only a seat does). A Task with no assignee, or none at all,
+   *  changes nothing. */
+  private lostTask(rec: { taskId?: string }, assignmentId: string): boolean {
+    const now = rec.taskId ? this.deps.tasks().get(rec.taskId)?.assignee?.assignmentId : undefined;
+    return !!now && now !== assignmentId;
+  }
+
   /** W2: where a Codex Worker's new run for Task `task` goes: the Task's recorded worktree when
-   *  it is this Worker's or nobody's (another Worker's is never shared), and it is there. */
+   *  it is this Worker's or nobody's and its Task is still its own (another Worker's is never shared), and it is there. */
   codexTaskWorktree(
     project: { name: string; folder: string },
     task: string,
     assignmentId: string,
   ): { path: string; branch: string } | null {
     const rec = this.deps.repos().worktrees.forTask(project.name, task);
-    if (!rec || (rec.assignmentId && rec.assignmentId !== assignmentId)) return null;
+    if (!rec || (rec.assignmentId && (rec.assignmentId !== assignmentId || this.lostTask(rec, assignmentId)))) return null;
     const at = this.worktreeFolder(project.folder, rec.task);
     return at ? { path: at, branch: rec.branch } : null;
   }
 
   /**
    * W2: where a Claude Worker starts next (Engine's `assignedFolder`): the worktree last given
-   * to it (and there); else, when its folder is one of the daemon's worktrees that is no longer
+   * to it while its Task is still its own (and there). A Task that is done but not merged yet still counts; else, when its folder is one of the daemon's worktrees that is no longer
    * its own (given to another agent, or removed), its project's folder again; otherwise null
    * (no change: a folder the user gave it stays).
    */
@@ -157,7 +165,7 @@ export class WorkerRuns {
     const recs = this.deps.repos().worktrees.all().filter((r) => r.project === project);
     const when = (r: { assignedAt?: string; created: string }) => r.assignedAt ?? r.created;
     const mine = recs
-      .filter((r) => r.status === 'active' && r.assignmentId === p.assignmentId)
+      .filter((r) => r.status === 'active' && r.assignmentId === p.assignmentId && !this.lostTask(r, p.assignmentId!))
       .sort((a, b) => when(b).localeCompare(when(a)))[0];
     const at = mine && this.worktreeFolder(folder, mine.task);
     if (at) return at;

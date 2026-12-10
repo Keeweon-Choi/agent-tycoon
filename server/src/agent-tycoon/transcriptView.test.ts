@@ -16,6 +16,7 @@ import {
   TASK_NOTICE_NAME,
   TranscriptTail,
   turnMessageId,
+  turnParts,
   userTurnText,
 } from './transcriptView.js';
 
@@ -1227,5 +1228,40 @@ describe('T-263: the empty-reply placeholder is no message', () => {
     expect(lineItems(err).map((i) => i.text)).toEqual(['API Error: 529 overloaded']);
     expect(lineItems(line('<synthetic>', `${PHRASE} more`)).map((i) => i.text)).toEqual([`${PHRASE} more`]);
     expect(lineItems(line('claude-fable-5-2', PHRASE)).map((i) => i.text)).toEqual([PHRASE]);
+  });
+});
+
+describe("T-293: the engine's part in front of a start's inbox delivery", () => {
+  const AT = '2026-10-21T23:07:00';
+  const turn = (content: string) => rec({ type: 'user', uuid: 'abcdef12', timestamp: new Date(AT).toISOString(), message: { content } });
+  const PART = '[agty · 보냄 · 10-21 23:05] ⟨m:engine23⟩\n받은 편지함에서 기다리던 글 2건이에요.';
+  const HANDOVER = '[agty renew · 10-21 23:04] 컨텍스트가 포화돼 새 대화로 이어 간다.\n--- 인수인계 ---\n배포 마무리';
+  const OWNER = '[사장 · 메신저 · 10-21 23:05] ⟨m:owner234⟩\nhello';
+  const ROOM = "[beta · 단톡방 'dev' · 10-21 23:05] ⟨m:roompost⟩\nroom words";
+
+  it('is a bubble of its own (the engine\'s, its id), cut from a hand-over that has no header of ours', () => {
+    const items = chatItems(turn(`${PART}\n\n${HANDOVER}\n\n${OWNER}`));
+    expect(items.map((i) => [i.from ?? 'owner', i.messageId, i.text])).toEqual([
+      ['system', 'engine23', '받은 편지함에서 기다리던 글 2건이에요.'],
+      ['system', undefined, HANDOVER],
+      ['owner', 'owner234', 'hello'],
+    ]);
+    // The answer binds to the last waiting message, as without the part.
+    expect(turnMessageId(`${PART}\n\n${HANDOVER}\n\n${OWNER}`)).toBe('owner234');
+  });
+
+  it('is no channel: what follows it decides the room', () => {
+    expect(roomOfPrompt(`${PART}\n\n${ROOM}`)).toBe('dev');
+    expect(roomOfPrompt(`${PART}\n\n${OWNER}\n\n${ROOM}`)).toBeNull();
+    expect(roomOfPrompt(`${PART}\n\n${OWNER}`)).toBeNull();
+    // Only at the very start of the turn: the same lines after a message cut nothing more.
+    expect(roomOfPrompt(`${OWNER}\n\n${PART}\n\n${ROOM}`)).toBeNull();
+  });
+
+  it('is read only at the very start of the turn, and only with its count', () => {
+    // After a message the same lines start a part by their header alone: the hand-over stays in it.
+    expect(turnParts(`${OWNER}\n\n${PART}\n\n${HANDOVER}`)).toHaveLength(2);
+    // Without a number it is not the engine's part: one bubble, as any notice with a body.
+    expect(turnParts(`${PART.replace('2건', '여러건')}\n\n${HANDOVER}`)).toHaveLength(1);
   });
 });

@@ -1791,7 +1791,7 @@ export class Office {
         taskWorktree: (r) =>
           worktreeForTask(
             this.workerRuns.taskWorktreeDeps(),
-            { taskId: r.taskId, assignee: r.assignee, scope: r.project, by: r.by, createdBy: `agent:${r.by}`, reuse: true },
+            { taskId: r.taskId, assignee: r.assignee, assigns: true, scope: r.project, by: r.by, createdBy: `agent:${r.by}`, reuse: true },
             true,
             `mcp:${r.by}`,
           ),
@@ -1810,6 +1810,7 @@ export class Office {
           subagentHook: (agent, event, on) => this.direct?.hook(agent, event, on, written) ?? null,
           isOwner: (credential) => ownerTokenMatches(home, credential),
           projectOf: (name) => engine.projectOf(name),
+          taskProject: (id) => this.tasks.get(id)?.project ?? null,
           engineAction: (req) => engine.run(req, true, 'cli'),
           moveAll: (stop) => (stop ? engine.moveAllStop(true) : engine.moveAll(true)),
           // AUTO-TRUST: `agty trust`, the owner's command (control.ts refuses an agent's token).

@@ -1483,7 +1483,7 @@ async function worktree(rest) {
   }
   return finish(
     r,
-    r.ok && `worktree 를 만들었어요: ${r.path} (브랜치 ${r.branch}, 기준 ${r.base})${r.note ? `\n${r.note}` : ''}`,
+    r.ok && `${r.reused ? `있던 worktree 를 ${r.assignee} 에게 넘겼어요` : 'worktree 를 만들었어요'}: ${r.path} (브랜치 ${r.branch}, 기준 ${r.base})${r.note ? `\n${r.note}` : ''}`,
   );
 }
 

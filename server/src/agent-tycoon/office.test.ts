@@ -1163,14 +1163,16 @@ describe('office with the built-in engine', () => {
     expect((await office.engine!.run({ type: 'engineAction', requestId: 'a', action: 'add', name: 'alpha', folder: work } as never, true, 'test')).ok).toBe(true);
     const token = office.engine!.tokens.issue('alpha');
     const agty = (args: string[]) =>
-      new Promise<{ status: number | null; out: string }>((resolve) => {
+      new Promise<{ status: number | null; out: string; err: string }>((resolve) => {
         const child = spawn(process.execPath, [path.join(REPO_ROOT, 'agent-tycoon/bin/agty'), ...args], {
           cwd: work,
           env: { PATH: process.env.PATH, HOME: home, AGTY_AGENT_TOKEN: token, AGTY_WAIT_POLL_MS: '100' },
         });
         let out = '';
+        let err = '';
         child.stdout.on('data', (b: Buffer) => (out += b.toString()));
-        child.on('close', (status) => resolve({ status, out }));
+        child.stderr.on('data', (b: Buffer) => (err += b.toString()));
+        child.on('close', (status) => resolve({ status, out, err }));
       });
     const inbox = () => {
       const dir = path.join(home, '.config/agent-tycoon/inbox/alpha');
@@ -1178,6 +1180,42 @@ describe('office with the built-in engine', () => {
     };
     return { home, office, agty, inbox };
   }
+
+  it("T-296: an agent's job --task hangs on a Task of its own project only", async () => {
+    const { home, office, agty } = await alphaAgent();
+    const beta = path.join(home, 'w', 'beta');
+    fs.mkdirSync(beta, { recursive: true });
+    expect(
+      (
+        await office.engine!.run(
+          { type: 'engineAction', requestId: 'b', action: 'add', name: 'beta', folder: beta } as never,
+          true,
+          'test',
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      office.tasks.import(
+        [
+          { id: 'T-1', project: 'alpha', title: 'ours' },
+          { id: 'T-2', project: 'beta', title: 'theirs' },
+        ],
+        'cli',
+      ),
+    ).toMatchObject({ ok: true });
+
+    const before = office.jobs!.list(true).length;
+    const foreign = await agty(['job', '--task', 'T-2', 'true']);
+    expect(office.tasks.get('T-2')!.executions).toBeUndefined();
+    expect(office.jobs!.list(true)).toHaveLength(before);
+    expect(foreign.status).not.toBe(0);
+    expect(`${foreign.out}${foreign.err}`).toMatch(/out_of_scope|다른 프로젝트의 작업/);
+
+    const ours = await agty(['job', '--task', 'T-1', 'true']);
+    expect(ours.status).toBe(0);
+    expect(office.tasks.get('T-1')!.executions).toHaveLength(1);
+    expect(office.tasks.get('T-1')!.executions![0].id).toMatch(/^job:/);
+  }, 30_000);
 
   it('T-109 review 3: the notice does not start an agent the owner switched off; its line waits in the inbox', async () => {
     const { office, agty, inbox } = await alphaAgent();

@@ -25,7 +25,16 @@
 import * as fs from 'fs';
 
 import { parseQuote, REPLY_QUOTE_MAX, snippet } from '../../../core/src/agent-tycoon/reply.js';
-import { escapeRe, koText, ROOM_NOTICE_END, ROOM_NOTICE_LINE, RUN_LINE_END, RUN_LINE_START } from '../../../core/src/agent-tycoon/serverText.js';
+import {
+  escapeRe,
+  INBOX_LINE_END,
+  INBOX_LINE_START,
+  koText,
+  ROOM_NOTICE_END,
+  ROOM_NOTICE_LINE,
+  RUN_LINE_END,
+  RUN_LINE_START,
+} from '../../../core/src/agent-tycoon/serverText.js';
 import type { ChatAttachment, ChatEmployee, ChatItem, ChatReply } from '../../../core/src/messages.js';
 import { formatToolStatus, isNoResponsePlaceholder } from '../providers/hook/claude/claude.js';
 import { SENT_MAX, sentLines } from './files/outbox.js';
@@ -91,6 +100,17 @@ export const TASK_NOTICE_NAME = koText('task_notice');
  * first bytes are exactly the header `Messenger.header()` writes.  This keeps a
  * quoted/header-like line in an ordinary DM from disappearing. */
 const ROOM_HEADER = /^\[[^·\]\n]+ · 단톡방 '([^'\]\n]+)' · \d{2}-\d{2} \d{2}:\d{2}\]\n/;
+
+/** T-293: the engine's own part that opens a start's inbox delivery whose last file is a message that
+ *  waited (messenger.ts inboxDelivery): its marked header, the sentence, the blank line. A part of its own
+ *  (turnParts), never the turn's channel (roomOfPrompt). Anchored, no `m` flag: one pass.
+ *  ponytail: an unnamed message of the owner's own (`agty send` with no sender, words typed at the terminal)
+ *  whose body begins with this sentence is read as the part too, and what follows it is cut and routed on its
+ *  own. Nobody else can write that header; keep the sentence out of the start of a body (messageOf) if it
+ *  ever matters. */
+const INBOX_PART = new RegExp(
+  `^\\[${LABEL} · 보냄 · [^\\]\\n]*\\] ⟨m:[a-z2-7]{8}⟩\\n${escapeRe(INBOX_LINE_START)}\\d+${escapeRe(INBOX_LINE_END)}\\n\\n`,
+);
 
 /** Our header lines (messenger.ts header()), without the C2 mark. */
 const OUR_HEADERS = [BOSS_HEADER, PEER_HEADER, SYSTEM_HEADER, ROOM_HEADER];
@@ -173,7 +193,8 @@ export const turnMessageId = (prompt: string): string | undefined =>
 export const roomOfPrompt = (prompt: string): string | null =>
   // A multi-line post typed into our PTY host arrives inside Claude's <pasted_content> wrapper (11-01).
   // TYPIST-STALE: a header that went in alone (headerOnly) is that room's turn too.
-  ROOM_HEADER.exec(unmark(`${prompt.replace(PASTED, '$1').trim()}\n`).text)?.[1] ?? null;
+  // T-293: an inbox delivery's engine part in front is no channel: what follows it decides.
+  ROOM_HEADER.exec(unmark(`${prompt.replace(PASTED, '$1').trim().replace(INBOX_PART, '')}\n`).text)?.[1] ?? null;
 
 /** A part of a joined turn (turnParts) that stays out of the DM: a room post, or the room 공지
  *  that rode in this paste (ROOM-MODES: ROOM_NOTICE_LINE and everything the messenger put after it). */
@@ -265,6 +286,10 @@ export function turnParts(prompt: string): string[] {
     const ours = marked ? OUR_HEADERS : [PEER_HEADER, SYSTEM_HEADER];
     if (ours.some((h) => h.test(`${head}\n`))) starts.push(m.index + m[0].indexOf('['));
   }
+  // T-293: the engine's part in front of an inbox delivery ends at its blank line, whatever file follows
+  // (a hand-over has no header of ours to cut at).
+  const inbox = INBOX_PART.exec(text)?.[0].length;
+  if (inbox !== undefined && !starts.includes(inbox)) starts.push(inbox);
   // ROOM-MODES: the 공지 tail (messenger pasteOf) is one part of its own, exactly from its line to
   // its closing line (no body can carry either: defang); whatever follows is a part again.
   for (let i = text.indexOf(ROOM_NOTICE_LINE); i >= 0; i = text.indexOf(ROOM_NOTICE_LINE, i + 1)) {

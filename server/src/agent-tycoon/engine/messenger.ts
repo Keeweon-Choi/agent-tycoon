@@ -65,7 +65,7 @@ import {
   replySender,
   snippet,
 } from '../../../../core/src/agent-tycoon/reply.js';
-import { type Coded, refused, ROOM_NOTICE_END, ROOM_NOTICE_LINE, RUN_LINE_END, RUN_LINE_START } from '../../../../core/src/agent-tycoon/serverText.js';
+import { type Coded, INBOX_LINE_END, INBOX_LINE_START, refused, ROOM_NOTICE_END, ROOM_NOTICE_LINE, RUN_LINE_END, RUN_LINE_START } from '../../../../core/src/agent-tycoon/serverText.js';
 import { slashTextProblem } from '../../../../core/src/agent-tycoon/slashText.js';
 import { OWNER_BUSY_MS } from '../../../../core/src/constants.js';
 import type { ChatReply } from '../../../../core/src/messages.js';
@@ -137,7 +137,8 @@ export interface QueuedSend {
   ifIdle: boolean;
   /** ms since the epoch: the header's time, and the start of `--if-idle`'s wait. */
   created: number;
-  /** The start hook's delivery of these inbox files: `text` is their content as is. */
+  /** The start hook's delivery of these inbox files: `text` is their content as is, plus the engine's
+   *  own line that carries `messageId` (inboxDelivery). */
   inbox?: string[];
   /** A validated boss slash command: type it without the normal messenger header. */
   raw?: true;
@@ -613,6 +614,39 @@ function leadLine(m: QueuedSend): string {
   if (m.run) return `${runLine(m.run)}\n`;
   return `${defang(m.quote ?? quoteLine(m.replyTo!.sender ?? BOSS_NAME, m.replyTo!.text))}\n`;
 }
+
+/** T-293: the first line of a message toInbox wrote (header(): one of our header lines, which holds no `]`
+ *  inside, as transcriptView's header shapes, and its marks). It only chooses where the engine's line goes
+ *  (inboxDelivery): a false match changes how a delivery looks, never whether it is typed. */
+const MARKED_FIRST_LINE =
+  /^\[[^\]\n]*\] ⟨m:[a-z2-7]{8}⟩(?: ⟨(?:re:[A-Za-z0-9._:-]{1,64}|run:[A-Za-z0-9_-]{1,64})⟩)?$/;
+
+/** T-293: a start's inbox delivery (each file's text as it is, in order) and the id it is guarded by
+ *  like any message (attempt, seen, deliver): always a fresh one, on a line of the engine's own (the
+ *  header an engine send gets), so a mark found in a transcript proves that this very delivery was typed.
+ *  No file's own mark is ever the delivery's: it proves only that its file went in once, in some paste
+ *  (a typed file can wait in the inbox again, behind or before others, or edited: review-t293 F1-F3).
+ *  Where the line goes: when the last file is a message that waited (it keeps its own header and mark,
+ *  and the turn binds to it, as before T-293), in a part of its own in front of the delivery, with
+ *  INBOX_LINE_* saying how many files follow; otherwise (a hand-over, the 자동 복구 line, a job notice,
+ *  a Lead swap prompt) directly in front of the last file. A daemon restart finds the same queue item
+ *  (same id); a delivery made again at a later start gets a new id and is typed again: the files of a
+ *  session that went with its paste unread (or with no paste offset) are typed a second time. */
+export function inboxDelivery(texts: string[], created: number, id = newMessageId()): { text: string; messageId: string } {
+  const last = texts.at(-1) ?? '';
+  const nl = last.indexOf('\n');
+  const line = header({ from: null, source: 'engine', created, messageId: id });
+  const text = MARKED_FIRST_LINE.test(nl < 0 ? last : last.slice(0, nl))
+    ? [`${line}\n${INBOX_LINE_START}${texts.length}${INBOX_LINE_END}`, ...texts].join('\n\n')
+    : [...texts.slice(0, -1), `${line}\n${last}`].join('\n\n');
+  return { text, messageId: id };
+}
+
+/** The paste carries the item's mark, so the transcript can tell it was typed (the restart guard,
+ *  seen, deliver's id). Not a raw command: it has no header to carry one, and stays unguarded. Not an
+ *  inbox delivery queued before T-293: its fresh id is in no text, and it is typed unguarded as then. */
+const guarded = (m: QueuedSend): boolean =>
+  !!m.messageId && !m.raw && (!m.inbox || m.text.includes(` ⟨m:${m.messageId}⟩`));
 
 /** What one paste types: the messages joined by a blank line, then the room 공지 among them after
  *  ROOM_NOTICE_LINE, one line apart, closed by ROOM_NOTICE_END (so none starts a part of the turn:
@@ -1296,7 +1330,7 @@ export class Messenger {
       return;
     }
     if (!files.length) return;
-    const text = files
+    const texts = files
       .map((f) => {
         try {
           return fs.readFileSync(path.join(dir, f), 'utf-8').trimEnd();
@@ -1304,23 +1338,11 @@ export class Messenger {
           return '';
         }
       })
-      .filter(Boolean)
-      .join('\n\n');
+      .filter(Boolean);
     const created = this.now();
     // "0-" sorts before every timestamped name: the first message of the session.
     this.enqueue(
-      {
-        v: 1,
-        to: name,
-        text,
-        from: null,
-        source: 'engine',
-        ifIdle: false,
-        created,
-        inbox: files,
-        // Typed as is: the marks are the inbox files' own (the first one binds the turn).
-        messageId: newMessageId(),
-      },
+      { v: 1, to: name, ...inboxDelivery(texts, created), from: null, source: 'engine', ifIdle: false, created, inbox: files },
       `0-${stampName(created, '.json')}`,
     );
   }
@@ -1634,7 +1656,7 @@ export class Messenger {
     // TYPIST-STALE: the prompt the transcript ends with before this try (boxPrompt).
     const before = s.transcript ? (lastPrompt(tail(s.transcript))?.key ?? '') : undefined;
     // T-226: on disk before the paste: a daemon stopped while it waits for the verdict leaves it too.
-    const guard = item.messageId && !item.raw && !item.inbox ? { id: item.messageId, since: this.now() } : undefined;
+    const guard = guarded(item) ? { id: item.messageId!, since: this.now() } : undefined;
     if (guard) this.markAwaiting(items, guard);
     // T-88: where this paste's marks are looked for from (seen), whatever the turn writes after it.
     if (s.transcript) {
@@ -1950,10 +1972,15 @@ export class Messenger {
             this.markAwaiting(w.items);
           }
           this.awaiting.delete(to);
-          // An inbox delivery's files stay where they are, for the next start.
+          // An inbox delivery's files stay where they are, for the next start, unless its mark is in the
+          // transcript it was typed into (the last look, as other messages get; before done(), which
+          // forgets the paste offset): then they go where a delivered inbox's go.
           for (const p of beforeHold())
-            if (p.item.inbox) this.done(p);
-            else if (this.readBefore(p.item)) {
+            if (p.item.inbox) {
+              const typed = guarded(p.item) && this.readBefore(p.item);
+              this.done(p);
+              if (typed) this.delivered(p.item);
+            } else if (this.readBefore(p.item)) {
               this.done(p);
               this.record(p.item, 'pane', 'already_typed', true);
             }
@@ -1990,7 +2017,7 @@ export class Messenger {
           continue;
         // TOKEN-GUARD: what the transcript already shows was typed (an unsure submit, a restart
         // between typing and removing the file) leaves the queue without a second paste.
-        const guard = !!s.transcript && !!first.item.messageId && !first.item.inbox;
+        const guard = !!s.transcript && guarded(first.item);
         let tailText: string | undefined;
         const typedBefore = (p: Pending): boolean => {
           const seen = guard && !!p.item.messageId && this.seen(s.transcript!, p.item.messageId, () => (tailText ??= tail(s.transcript!)));
@@ -1998,7 +2025,8 @@ export class Messenger {
           if (!seen) return false;
           this.guard({ trigger: 'tick', to, messageId: p.item.messageId, allowed: false, reason: 'already_typed' });
           this.done(p);
-          this.record(p.item, 'pane', 'already_typed', true);
+          if (p.item.inbox) this.delivered(p.item);
+          else this.record(p.item, 'pane', 'already_typed', true);
           return true;
         };
         if (typedBefore(first)) continue;

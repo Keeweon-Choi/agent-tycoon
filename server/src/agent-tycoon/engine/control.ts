@@ -29,6 +29,7 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 
+import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import type {
   EngineAction,
   EngineActionKind,
@@ -144,6 +145,8 @@ export interface ControlDeps {
   /** D3: the project an agent works for (a Lead's is its own name): jobs, Codex tasks and
    *  작업 현황 stay attributed to the project. */
   projectOf?(name: string): string | null;
+  /** T-296: the project of Task `id`, or null when there is no such Task. Unset: `--task` is not scoped. */
+  taskProject?(id: string): string | null;
   /** D3: `agty worker …`, the office's engine action (the owner's CLI only). */
   engineAction?(req: EngineAction): Promise<EngineActionResult>;
   workers?(): EngineProject[];
@@ -270,6 +273,16 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
     if (agent && project !== projectOf(agent)) return refuse('forbidden', OTHER_PROJECT_WORK);
     return { project };
   };
+  // T-296: job, codex --task: with an agent's token the Task is one of its own project (a Worker's is its
+  // Lead's), as `agty task` and the MCP Task tools have it. An unknown id keeps the start's own refusal; the
+  // owner and an unidentified caller name any Task, as before.
+  const foreignTask = (): Reply | null => {
+    const id = str(a.task);
+    const of = agent && id ? (d.taskProject?.(id) ?? null) : null;
+    return of !== null && of !== projectOf(agent)
+      ? refuse('out_of_scope', koText('task_other_project', { task: id! }))
+      : null;
+  };
   // S4.2: an agent token reaches only the rooms it is in, as the MCP room tools (mcpTools.room);
   // an unidentified caller (every `agty job`, a forged token) is in none but the all-members
   // room, so it reaches nothing an agent cannot. Only the owner skips the check. An unknown room
@@ -344,6 +357,8 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
       const work = workProject();
       if ('ok' in work) return work;
       const { project } = work;
+      const foreign = foreignTask();
+      if (foreign) return foreign;
       const gpu = a.gpu && typeof a.gpu === 'object' ? (a.gpu as Record<string, unknown>) : null;
       const vram = gpu?.vramGib ?? null;
       if (gpu && vram !== null && !(typeof vram === 'number' && Number.isFinite(vram) && vram >= 0))
@@ -386,6 +401,8 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
       const work = workProject();
       if ('ok' in work) return work;
       const { project } = work;
+      const foreign = foreignTask();
+      if (foreign) return foreign;
       return d.codex({
         spec,
         model: str(a.model),

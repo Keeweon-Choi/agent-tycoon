@@ -7,7 +7,7 @@ import { ROOM_NOTICE_LINE } from '../../../../core/src/agent-tycoon/serverText.j
 import { OWNER_BUSY_MS } from '../../../../core/src/constants.js';
 import { ChatManager } from '../chat.js';
 import { killFakeSessions, makeEngineHome, removeTestHome } from '../testHome.js';
-import { chatItems, lineItems, RoomTurnFilter } from '../transcriptView.js';
+import { chatItems, lineItems, roomOfPrompt, RoomTurnFilter, turnMessageId, turnParts } from '../transcriptView.js';
 import { Engine } from './engine.js';
 import { EngineEvents, eventsPath } from './events.js';
 import type {
@@ -23,11 +23,13 @@ import {
   cleanText,
   fullQuote,
   header,
+  inboxDelivery,
   messageOf,
   Messenger,
   newMessageId,
   parseQueued,
   pasteOf,
+  readdressFiles,
   replyRef,
   TEXT_MAX,
   turnOver,
@@ -1136,7 +1138,10 @@ describe('messages', () => {
     r.m.deliverInbox('alpha');
     await vi.waitFor(() => expect(r.typed).toHaveLength(1));
     const typed = r.typed[0].text;
-    expect(typed.match(/⟨m:[a-z2-7]{8}⟩$/gm)).toEqual(ids.map((id) => `⟨m:${id}⟩`)); // both marks go in
+    // Both marks go in, behind the engine's own part (T-293: the delivery's fresh id and how many follow).
+    const engineId = /^\[agty · 보냄 · [^\]\n]*\] ⟨m:([a-z2-7]{8})⟩\n받은 편지함에서 기다리던 글 (\d)건이에요\.\n\n/.exec(typed);
+    expect(engineId?.[2]).toBe(handoff ? '3' : '2');
+    expect(typed.match(/⟨m:[a-z2-7]{8}⟩$/gm)).toEqual([engineId![1], ...ids].map((id) => `⟨m:${id}⟩`));
     const items = chatItems(
       [
         JSON.stringify({ type: 'user', message: { content: typed } }),
@@ -1146,6 +1151,7 @@ describe('messages', () => {
     // MSG-SPLIT (11-01): one bubble per message, each with its own id; an unmarked part (the
     // handoff) has none; the reply still binds to the turn's last message.
     expect(items.map((i) => [i.kind, i.messageId])).toEqual([
+      ['user', engineId![1]],
       ...(handoff ? [['user', undefined]] : []),
       ['user', ids[0]],
       ['user', ids[1]],
@@ -1155,7 +1161,8 @@ describe('messages', () => {
     const second = items.find((i) => i.kind === 'user' && i.messageId === ids[1])!;
     expect(second.text).not.toMatch(/⟨m:[a-z2-7]{8}⟩$/m);
     expect(second.text).toContain('둘째 글 〈m:zzzzzzzz⟩ 그대로');
-    expect(items[0].text.startsWith(handoff ? '[agty renew] 이어서 할 일' : '첫 글')).toBe(true);
+    expect(items[0]).toMatchObject({ from: 'system', text: `받은 편지함에서 기다리던 글 ${handoff ? 3 : 2}건이에요.` });
+    expect(items[1].text.startsWith(handoff ? '[agty renew] 이어서 할 일' : '첫 글')).toBe(true);
   });
 
   it('the start hook types the inbox as one first message, then moves it to delivered/', async () => {
@@ -1168,10 +1175,10 @@ describe('messages', () => {
     r.m.deliverInbox('alpha');
     r.m.deliverInbox('alpha'); // a second start hook does not deliver it twice
     await vi.waitFor(() => expect(r.typed).toHaveLength(1));
-    // As is: each inbox file keeps its own header and mark.
+    // As is: each inbox file keeps its own header and mark (T-293: behind the engine's own part).
     expect(r.typed[0].text).toMatch(
       new RegExp(
-        `^\\[agty · beta에게서 · 10-21 23:05\\]${MARK}\\none\\n\\n\\[agty · 보냄 · 10-21 23:05\\]${MARK}\\ntwo$`,
+        `^\\[agty · 보냄 · 10-21 23:05\\]${MARK}\\n받은 편지함에서 기다리던 글 2건이에요\\.\\n\\n\\[agty · beta에게서 · 10-21 23:05\\]${MARK}\\none\\n\\n\\[agty · 보냄 · 10-21 23:05\\]${MARK}\\ntwo$`,
       ),
     );
     await vi.waitFor(() => expect(r.inbox('alpha')).toHaveLength(0));
@@ -1343,7 +1350,8 @@ describe('messages through the attach (fake claude, real PTY)', () => {
     expect(started).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(typedLog()).toHaveLength(1), LOADED_MS);
     expect(typedLog()[0]).toMatch(
-      new RegExp(`^\\[agty · 보냄 · \\d\\d-\\d\\d \\d\\d:\\d\\d\\]${MARK}\\rwaiting for you$`),
+      // T-293: behind the engine's own part (its fresh id, how many follow).
+      new RegExp(`^\\[agty · 보냄 · \\d\\d-\\d\\d \\d\\d:\\d\\d\\]${MARK}\\r받은 편지함에서 기다리던 글 1건이에요\\.\\r\\r\\[agty · 보냄 · \\d\\d-\\d\\d \\d\\d:\\d\\d\\]${MARK}\\rwaiting for you$`),
     );
     // Its turn (FAKE_TURN_MS) is running: queued, typed when it is done.
     const busy = await messenger.send(send('alpha', 'second', false, null));
@@ -3063,7 +3071,11 @@ describe('TYPIST-STALE: stale input, piled notices and a queue that waits past t
     expect(r.m.writeInbox('alpha', 'handoff')).toBe(true);
     r.m.deliverInbox('alpha'); // queued as an engine item naming its inbox file
     expect(r.m.queued).toEqual([
-      expect.objectContaining({ source: 'engine', text: 'handoff', inbox: expect.any(Array) }),
+      expect.objectContaining({
+        source: 'engine',
+        text: expect.stringMatching(/^\[agty · 보냄 · [^\n]*\] ⟨m:[a-z2-7]{8}⟩\nhandoff$/), // T-293: behind the engine's line
+        inbox: expect.any(Array),
+      }),
     ]);
     expect(r.m.takeInbox('alpha', 'handoff')).toBe(true);
     expect(r.readInbox('alpha')).toEqual([]);
@@ -3107,7 +3119,12 @@ describe('TYPIST-STALE: stale input, piled notices and a queue that waits past t
     r.m.writeInbox('alpha', `${REVIVE}11-03 09:51] 다시 띄웠다.`, REVIVE);
     expect(queued()).toEqual([]);
     r.m.deliverInbox('alpha');
-    expect(queued()).toEqual([`[사장 · 메신저 · 10-28 21:38] ⟨m:z44duxtf⟩\n안뇽\n\n${REVIVE}11-03 09:51] 다시 띄웠다.`]);
+    // T-293: the last file (the notice) carries no mark: the engine's marked line goes in front of it.
+    expect(queued()).toEqual([
+      expect.stringMatching(
+        /^\[사장 · 메신저 · 10-28 21:38\] ⟨m:z44duxtf⟩\n안뇽\n\n\[agty · 보냄 · 10-21 23:05\] ⟨m:[a-z2-7]{8}⟩\n\[agty 자동 복구 · 11-03 09:51\] 다시 띄웠다\.$/,
+      ),
+    ]);
   });
 
   it('a message held back by the input box goes as soon as that box went in and its turn ended, not after the pause', async () => {
@@ -3191,5 +3208,498 @@ describe('REPLY-FULL: a reply quotes the original whole when the agent no longer
     const q = fullQuote('사장', long);
     expect(q).toBe(`> 사장: ${'가'.repeat(1000)}… (원문 1500자 중 1000자)`);
     expect(fullQuote('사장', '가'.repeat(1000))).toBe(`> 사장: ${'가'.repeat(1000)}`);
+  });
+});
+
+// T-293 (audit S2-1): a start's inbox delivery carries a fresh mark of its own in what is typed (on the
+// engine's own line: a part in front of the delivery when the last file is a message that waited, else in
+// front of that last file) and is guarded as any message: a daemon that stops between the paste and the
+// removal of its queue file does not type it again.
+describe('T-293: an inbox delivery is typed once, also across a daemon restart', () => {
+  const T0 = Date.parse('2026-10-21T23:05:00+09:00');
+  const HANDOVER = '[agty renew · 10-21 23:04] 컨텍스트가 포화돼 새 대화로 이어 간다.\n--- 인수인계 ---\n배포 마무리';
+  const JOB = '[agty job] 작업 j1 끝났다 · exit 0: build · 로그 /tmp/j1.log';
+  const userTurn = (text: string) => JSON.stringify({ type: 'user', message: { role: 'user', content: text } });
+  type Last = 'message' | 'handover' | 'job';
+  const LASTS: Last[] = ['message', 'handover', 'job'];
+  /** alpha (off) gets the owner's words in its inbox, then `last` (a hand-over or a job notice written
+   *  straight there): the id of the owner's message when it is the last file. */
+  async function inboxOf(r: ReturnType<typeof rig>, last: Last): Promise<string | undefined> {
+    const sent = await r.m.send(boss('alpha', 'hello from the owner'));
+    if (!sent.ok || sent.delivered !== 'inbox' || !sent.messageId) throw new Error('not in the inbox');
+    r.advance(1_000);
+    if (last === 'handover') r.m.writeInbox('alpha', HANDOVER);
+    if (last === 'job') r.m.writeInbox('alpha', JOB);
+    return last === 'message' ? sent.messageId : undefined;
+  }
+  /** The inbox files a delivery holds: the owner's words, then the hand-over or the notice. */
+  const filesOf = (last: Last) => (last === 'message' ? 1 : 2);
+  /** The mark on the engine's own line in a paste (the delivery's: the only engine header in these). */
+  const markOf = (text: string) => /^\[agty · 보냄 · [^\]\n]*\] ⟨m:([a-z2-7]{8})⟩$/m.exec(text)?.[1];
+  const delivered = (r: ReturnType<typeof rig>) => {
+    try {
+      return fs.readdirSync(path.join(r.home, '.config/agent-tycoon/inbox/alpha/delivered')).filter((f) => f.endsWith('.md'));
+    } catch {
+      return [];
+    }
+  };
+
+  /** The start hook's delivery is pasted (its turn written to the transcript when `lands`) and the
+   *  daemon stops before the Typist answers; a second daemon starts on the same folders. */
+  async function pastedThenStopped(last: Last, lands: boolean) {
+    let transcript = '';
+    const r = rig({
+      type: (_id, text) => {
+        if (lands) fs.appendFileSync(transcript, `${userTurn(text)}\n`);
+        return new Promise<never>(() => undefined); // the daemon stops before this answers
+      },
+    });
+    transcript = path.join(r.home, 't.jsonl');
+    const lastId = await inboxOf(r, last);
+    fs.writeFileSync(transcript, `${PROMPT}\n${TURN_END}\n`);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript });
+    r.m.deliverInbox('alpha');
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    // The restart guard is on disk before the paste: the delivery's mark, looked for after a restart.
+    const [queued] = r.queueFiles().map((f) => parseQueued(fs.readFileSync(path.join(r.m.queueDir, f), 'utf-8')));
+    expect(queued?.awaiting?.id).toBe(markOf(r.typed[0].text));
+    r.m.dispose();
+    const clock = { now: T0 + 60_000 };
+    const typed: string[] = [];
+    const m = new Messenger({
+      home: r.home,
+      engine: r.engine,
+      typist: { type: (_id, text, o) => (typed.push(text), o?.onTyped?.(), Promise.resolve('typed')) },
+      events: new EngineEvents(eventsPath(r.home)),
+      timing: FAST,
+      now: () => clock.now,
+      log: () => undefined,
+    });
+    m.start();
+    cleanup.push(() => m.dispose());
+    return { r, m, typed, clock, lastId, pasted: r.typed[0].text };
+  }
+
+  it.each(LASTS)('pasted, then a restart: the transcript holds the paste (%s last): not typed again, the files delivered', async (last) => {
+    const { r, m, typed, lastId, pasted } = await pastedThenStopped(last, true);
+    if (lastId) {
+      // A fresh id in the engine's own part, never the owner's own mark.
+      expect(pasted).toMatch(new RegExp(`^\\[agty · 보냄 · 10-21 23:05\\]${MARK}\\n받은 편지함에서 기다리던 글 1건이에요\\.\\n\\n\\[사장 · 메신저 · 10-21 23:05\\] ⟨m:${lastId}⟩\\nhello from the owner$`));
+      expect(markOf(pasted)).not.toBe(lastId);
+    } else expect(pasted).toMatch(new RegExp(`^\\[사장 · 메신저 · 10-21 23:05\\]${MARK}\\nhello from the owner\\n\\n\\[agty · 보냄 · 10-21 23:05\\]${MARK}\\n\\[agty (renew|job)`));
+    await m.tick();
+    await vi.waitFor(() => expect(r.queueFiles()).toEqual([]));
+    expect(typed).toEqual([]);
+    expect(r.inbox('alpha')).toEqual([]);
+    expect(delivered(r)).toHaveLength(filesOf(last));
+    expect(r.events().filter((e) => e.type === 'inbox_deliver')).toEqual([
+      expect.objectContaining({ to: 'alpha', count: filesOf(last) }),
+    ]);
+  });
+
+  it.each(LASTS)('pasted, then a restart: the transcript lacks the paste (%s last): typed again, once', async (last) => {
+    const { r, m, typed, clock, pasted } = await pastedThenStopped(last, false);
+    await m.tick();
+    expect(typed).toEqual([]); // its mark is looked for first, until the turn has been over quietMs
+    for (let i = 0; i < 6; i++) {
+      await m.tick();
+      clock.now += 2_000; // past quietMs: the turn is over with no mark, then the retry pause
+    }
+    await vi.waitFor(() => expect(r.queueFiles()).toEqual([]));
+    expect(typed).toEqual([pasted]);
+    expect(delivered(r)).toHaveLength(filesOf(last));
+  });
+
+  it.each(LASTS)('a try that came back not ready after its paste went in (%s last) is not typed again', async (last) => {
+    let transcript = '';
+    const r = rig({
+      type: (_id, text) => {
+        fs.appendFileSync(transcript, `${userTurn(text)}\n`);
+        return Promise.resolve('notReady');
+      },
+    });
+    transcript = path.join(r.home, 't.jsonl');
+    await inboxOf(r, last);
+    fs.writeFileSync(transcript, `${PROMPT}\n${TURN_END}\n`);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript });
+    r.m.deliverInbox('alpha');
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    r.advance(60_000); // past the retry pause
+    await r.m.tick();
+    await vi.waitFor(() => expect(r.queueFiles()).toEqual([]));
+    expect(r.typed).toHaveLength(1);
+    expect(r.inbox('alpha')).toEqual([]);
+    expect(delivered(r)).toHaveLength(filesOf(last));
+  });
+
+  // The conversation view (transcriptView turnParts, chatItems) of the turn a delivery makes, before
+  // T-293 (the files joined as they are) and now, for each shape of inbox. The id is always the engine's
+  // own. A marked last file: one part of the engine's in front (a system bubble holding the sentence),
+  // each waiting message as before (its sender, its own mark), the answer bound to the last file's mark.
+  // An unmarked last file: it shows as the engine's with the new line's id and time.
+  const OWNER = messageOf({ v: 1, to: 'alpha', text: 'hello', from: null, source: 'messenger:pc', ifIdle: false, created: T0, messageId: 'owner234' });
+  const SECOND = messageOf({ v: 1, to: 'alpha', text: 'second', from: null, source: 'messenger:pc', ifIdle: false, created: T0, messageId: 'owner567' });
+  const REPLY = messageOf({ v: 1, to: 'alpha', text: 'thanks', from: null, source: 'messenger:pc', ifIdle: false, created: T0, messageId: 'ownerrpy', replyTo: { id: 'owner234', text: 'hello' } });
+  const LINE = '[agty · 보냄 · 10-21 23:05] ⟨m:engine23⟩';
+  const PART = (n: number) => `${LINE}\n받은 편지함에서 기다리던 글 ${n}건이에요.`;
+  const SENT = (n: number) => ['system', 'engine23', 0, `받은 편지함에서 기다리던 글 ${n}건이에요.`];
+  /** Each bubble: sender, id, time from T0 (the record is T0 + 2 min, a header's own time otherwise), text
+   *  (and the id it replies to, if it does). */
+  const view = (text: string) =>
+    chatItems(JSON.stringify({ type: 'user', timestamp: new Date(T0 + 120_000).toISOString(), message: { content: text } })).map(
+      (i) => [i.from ?? 'owner', i.messageId, i.at - T0, i.text, ...(i.replyTo ? [i.replyTo.id] : [])],
+    );
+  it.each([
+    ['[marked]', [OWNER], 'owner234', {
+      parts: [PART(1), OWNER],
+      before: [['owner', 'owner234', 120_000, 'hello']],
+      // the same bubble, at its header's time now that the turn is a joined one
+      after: [SENT(1), ['owner', 'owner234', 0, 'hello']],
+    }],
+    ['[marked, marked]', [OWNER, SECOND], 'owner567', {
+      parts: [PART(2), OWNER, SECOND],
+      before: [['owner', 'owner234', 0, 'hello'], ['owner', 'owner567', 0, 'second']],
+      after: [SENT(2), ['owner', 'owner234', 0, 'hello'], ['owner', 'owner567', 0, 'second']],
+    }],
+    ['[marked, unmarked]', [OWNER, HANDOVER], 'engine23', {
+      parts: [OWNER, `${LINE}\n${HANDOVER}`],
+      before: [['owner', 'owner234', 120_000, `hello\n\n${HANDOVER}`]],
+      after: [['owner', 'owner234', 0, 'hello'], ['system', 'engine23', 0, HANDOVER]],
+    }],
+    ['[unmarked, marked]', [HANDOVER, SECOND], 'owner567', {
+      parts: [PART(2), HANDOVER, SECOND],
+      before: [['system', undefined, -60_000, HANDOVER], ['owner', 'owner567', 0, 'second']],
+      after: [SENT(2), ['system', undefined, -60_000, HANDOVER], ['owner', 'owner567', 0, 'second']],
+    }],
+    ['[unmarked]', [JOB], 'engine23', {
+      parts: [`${LINE}\n${JOB}`],
+      before: [['owner', undefined, 120_000, JOB]],
+      after: [['system', 'engine23', 120_000, JOB]],
+    }],
+    ['[unmarked, unmarked]', [HANDOVER, JOB], 'engine23', {
+      parts: [HANDOVER, `${LINE}\n${JOB}`],
+      before: [['system', undefined, 120_000, `${HANDOVER}\n\n${JOB}`]],
+      after: [['system', undefined, -60_000, HANDOVER], ['system', 'engine23', 0, JOB]],
+    }],
+    // A reply (` ⟨re:…⟩` after its mark) is a message that waited too.
+    ['[marked, reply]', [OWNER, REPLY], 'ownerrpy', {
+      parts: [PART(2), OWNER, REPLY],
+      before: [['owner', 'owner234', 0, 'hello'], ['owner', 'ownerrpy', 0, 'thanks', 'owner234']],
+      after: [SENT(2), ['owner', 'owner234', 0, 'hello'], ['owner', 'ownerrpy', 0, 'thanks', 'owner234']],
+    }],
+  ] as const)('the shape %s: its text, id, view and binding', (_shape, files, bound, changed) => {
+    const before = files.join('\n\n');
+    const now = inboxDelivery([...files], T0, 'engine23');
+    expect(now.messageId).toBe('engine23');
+    expect(turnParts(now.text)).toEqual(changed.parts);
+    expect(now.text).toBe(changed.parts.join('\n\n'));
+    expect(view(before)).toEqual(changed.before);
+    expect(view(now.text)).toEqual(changed.after);
+    // The agent's answer binds to the turn's last marked message: the last file's own when it is one (as
+    // before T-293), else the engine line's.
+    expect(turnMessageId(now.text)).toBe(bound);
+    if (bound !== 'engine23') expect(turnMessageId(before)).toBe(bound);
+  });
+
+  // A room post that waited (a tagged room message in the inbox): the engine part in front changes nothing
+  // the room reads. The turn is still the room's (the DM shows no post and no answer, only the engine's
+  // sentence when the turn is a joined one), the answer is bound to the post's own delivery id, and the room
+  // relay (onReply) gets that id; the engine's own id rides along and names no post.
+  const ROOM = messageOf({ v: 1, to: 'alpha', text: 'room words', from: 'beta', source: 'cli', ifIdle: false, created: T0, messageId: 'roompost', group: { roomId: 'r1', roomName: 'dev', messageId: 'p1' } });
+  /** What the room filter gives for the turn and one answer: the turn's room, its DM items, the relays. */
+  const roomTurn = (text: string) => {
+    const replies: Array<{ room: string; deliveryId?: string; deliveryIds?: string[] }> = [];
+    const f = new RoomTurnFilter({ onReply: (x) => replies.push({ room: x.room.name, deliveryId: x.deliveryId, ...(x.deliveryIds && { deliveryIds: x.deliveryIds }) }) });
+    const user = f.items(JSON.stringify({ type: 'user', timestamp: new Date(T0).toISOString(), message: { content: text } })).map((i) => [i.from ?? 'owner', i.messageId, i.text]);
+    const answer = f.items(JSON.stringify({ type: 'assistant', timestamp: new Date(T0).toISOString(), message: { content: [{ type: 'text', text: 'ok' }] } })).map((i) => [i.kind, i.messageId]);
+    return { room: f.room, user, answer, replies };
+  };
+  it.each([
+    ['alone', [ROOM], {
+      parts: [PART(1), ROOM],
+      before: { room: 'dev', user: [], answer: [], replies: [{ room: 'dev', deliveryId: 'roompost' }] },
+      after: { room: 'dev', user: [SENT(1).filter((_, i) => i !== 2)], answer: [], replies: [{ room: 'dev', deliveryId: 'roompost', deliveryIds: ['engine23', 'roompost'] }] },
+    }],
+    ['followed by a second waiting message', [ROOM, SECOND], {
+      parts: [PART(2), ROOM, SECOND],
+      before: { room: 'dev', user: [['owner', 'owner567', 'second']], answer: [], replies: [{ room: 'dev', deliveryId: 'owner567', deliveryIds: ['roompost', 'owner567'] }] },
+      after: { room: 'dev', user: [SENT(2).filter((_, i) => i !== 2), ['owner', 'owner567', 'second']], answer: [], replies: [{ room: 'dev', deliveryId: 'owner567', deliveryIds: ['engine23', 'roompost', 'owner567'] }] },
+    }],
+  ] as const)('a room post that waited (%s): the turn stays the room\'s, bound to the post', (_case, files, changed) => {
+    const before = files.join('\n\n');
+    const now = inboxDelivery([...files], T0, 'engine23');
+    expect(turnParts(now.text)).toEqual(changed.parts);
+    expect(roomTurn(before)).toEqual(changed.before);
+    expect(roomTurn(now.text)).toEqual(changed.after);
+    // The DM view (chatItems): the post never shows there.
+    expect(view(now.text).map((i) => i[3])).not.toContain('room words');
+  });
+
+  it("a notice whose first line ends in a quoted mark is no message that waited: it gets the engine's line", () => {
+    // A job's name from a user's naming rule, say, cut by a newline right after a quoted header.
+    const notice = '[agty job] 작업 j1 끝났다 · exit 0: x] ⟨m:abcdefgh⟩\nmore';
+    expect(inboxDelivery([OWNER, notice], T0, 'engine23')).toEqual({ text: `${OWNER}\n\n${LINE}\n${notice}`, messageId: 'engine23' });
+  });
+
+  it('a 100 kB inbox is queued and guarded in linear time, bad shapes too', async () => {
+    const shapes = [
+      `[${'x'.repeat(100_000)}`, // a first line of 100 kB with no newline (a last file of it too)
+      `[${'] ⟨m:abcdefgh⟩'.repeat(8_000)}`, // a first line of marks that never ends a header
+      `[${'x ⟨m:abcdefgh⟩'.repeat(8_000)}`, // the same with no `]` but the first
+      '⟨m:'.repeat(33_000), // 100 kB of mark openers
+      `${OWNER}\n${'⟨m:'.repeat(33_000)}`, // a marked header, then 100 kB of mark openers
+      `[agty · 보냄 · ${'x'.repeat(100_000)}`, // an engine header that never closes (the view's INBOX_PART)
+      `${LINE}\n받은 편지함에서 기다리던 글 ${'1'.repeat(100_000)}`, // its sentence with 100 kB of digits, never ended
+    ];
+    for (const shape of shapes) {
+      let at = performance.now();
+      inboxDelivery([shape, shape], T0);
+      inboxDelivery([OWNER, shape], T0);
+      // A marked last file: the engine's part in front, read back by the view.
+      const marked = inboxDelivery([shape, OWNER], T0).text;
+      turnParts(marked);
+      roomOfPrompt(marked);
+      turnParts(shape);
+      roomOfPrompt(shape);
+      expect(performance.now() - at).toBeLessThan(1_000);
+      const r = rig();
+      const transcript = path.join(r.home, 't.jsonl');
+      // The guard reads 100 kB of mark openers in the transcript too.
+      fs.writeFileSync(transcript, `${userTurn('⟨m:'.repeat(33_000))}\n${TURN_END}\n`);
+      r.m.writeInbox('alpha', OWNER);
+      r.advance(1_000);
+      r.m.writeInbox('alpha', shape); // the last file
+      r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript });
+      at = performance.now();
+      r.m.deliverInbox('alpha');
+      await r.m.tick();
+      expect(performance.now() - at).toBeLessThan(1_000);
+      expect(r.typed.map((t) => t.text.endsWith(shape)), shape.slice(0, 20)).toEqual([true]);
+    }
+  });
+
+  /** Steps 1-4 of the loss (follow-up brief): a start pastes [X, Y] into a session whose transcript is not
+   *  known yet (no paste offset); the session works on it, then goes before the paste is settled, so the
+   *  files stay; `z` (if given) arrives while it is off; the next start resumes the same transcript,
+   *  which holds the paste of [X, Y]. */
+  async function lostThenResumed(z: string | null) {
+    const r = rig({ typed: 'unconfirmed' });
+    const transcript = path.join(r.home, 't.jsonl');
+    const x = await r.m.send(boss('alpha', 'X'));
+    r.advance(1_000);
+    const y = await r.m.send(boss('alpha', 'Y'));
+    if (!x.ok || !y.ok || x.delivered !== 'inbox' || y.delivered !== 'inbox') throw new Error('not in the inbox');
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' }); // a new session: no transcript yet
+    r.m.deliverInbox('alpha');
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    const first = r.typed[0].text;
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy' }); // it works on it: no verdict yet
+    await r.m.tick();
+    r.sessions.delete('alpha'); // it goes before the paste is settled
+    await r.m.tick();
+    r.advance(6_000); // past quietMs: its unconfirmed paste is given up
+    await r.m.tick();
+    expect(r.inbox('alpha')).toHaveLength(2); // the files stay
+    fs.writeFileSync(transcript, `${userTurn(first)}\n${TURN_END}\n`); // the paste did go in
+    if (z !== null) {
+      r.advance(1_000);
+      expect(await r.m.send(boss('alpha', z))).toMatchObject({ delivered: 'inbox' });
+    }
+    r.setResult('typed');
+    r.advance(60_000);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript }); // resumed: the same transcript
+    r.m.deliverInbox('alpha');
+    await r.m.tick();
+    await vi.waitFor(() => expect(r.queueFiles()).toEqual([]));
+    return { r, first };
+  }
+
+  it('the loss: [X, Y] pasted and never settled, Z arrives, the next start on the same transcript types [X, Y, Z]', async () => {
+    const { r } = await lostThenResumed('Z');
+    expect(r.typed).toHaveLength(2);
+    expect(bodies([{ text: r.typed[1].text.split('\n\n').at(-1)! }])).toEqual(['Z']);
+    expect(r.inbox('alpha')).toEqual([]);
+    expect(delivered(r)).toHaveLength(3);
+  });
+
+  it('the same without Z: [X, Y] is typed again (a new delivery, a new id), the files end delivered', async () => {
+    // Accepted duplicate (rule point 3): only the queue file recognises its delivery across a restart; a
+    // delivery made again at a later start is typed, whatever an earlier paste of the same files left.
+    const { r, first } = await lostThenResumed(null);
+    expect(r.typed).toHaveLength(2);
+    expect(markOf(r.typed[1].text)).not.toBe(markOf(first));
+    expect(r.typed[1].text.split('\n\n').slice(1)).toEqual(first.split('\n\n').slice(1)); // the same files
+    expect(r.inbox('alpha')).toEqual([]);
+    expect(delivered(r)).toHaveLength(2);
+  });
+
+  it.each([
+    ['its mark in the transcript: the files end delivered, the next start types nothing', true],
+    ['its mark not in the transcript: the files stay, the next start types them once', false],
+  ])('the last look: a session goes while its inbox delivery is unconfirmed (%s)', async (_case, lands) => {
+    const r = rig({ typed: 'unconfirmed' });
+    const transcript = path.join(r.home, 't.jsonl');
+    fs.writeFileSync(transcript, `${PROMPT}\n${TURN_END}\n`);
+    await inboxOf(r, 'handover');
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript }); // a paste offset
+    r.m.deliverInbox('alpha');
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy', transcript });
+    await r.m.tick(); // no mark yet, the turn goes on: no verdict
+    // Claude writes the prompt and the session goes before the next look.
+    if (lands) fs.appendFileSync(transcript, `${userTurn(r.typed[0].text)}\n`);
+    r.sessions.delete('alpha');
+    await r.m.tick();
+    r.advance(6_000); // past quietMs: the paste's session is gone for good
+    await r.m.tick();
+    expect(r.queueFiles()).toEqual([]);
+    expect(r.inbox('alpha')).toHaveLength(lands ? 0 : 2);
+    expect(delivered(r)).toHaveLength(lands ? 2 : 0);
+    r.setResult('typed');
+    r.advance(60_000);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript }); // the next start
+    r.m.deliverInbox('alpha');
+    await r.m.tick();
+    expect(r.typed).toHaveLength(lands ? 1 : 2);
+    await vi.waitFor(() => expect(delivered(r)).toHaveLength(2));
+  });
+
+  it('an inbox queue file from before T-293 (its fresh id in no text) is typed once, never guarded', async () => {
+    const r = rig();
+    expect(await r.m.send(boss('alpha', 'old words'))).toMatchObject({ delivered: 'inbox' });
+    r.m.dispose();
+    const [file] = r.inbox('alpha');
+    const dir = path.join(r.home, '.config/agent-tycoon/inbox/alpha');
+    const text = fs.readFileSync(path.join(dir, file), 'utf-8').trimEnd();
+    // The shape the version before T-293 queued: the files as they are, a fresh id typed nowhere.
+    const old = { v: 1, to: 'alpha', text, from: null, source: 'engine', ifIdle: false, created: T0, inbox: [file], messageId: 'oldqueue' };
+    fs.writeFileSync(path.join(r.m.queueDir, '0-old.json'), JSON.stringify(old));
+    // Its id's mark in the transcript must not count: that id was never in what it typed.
+    const transcript = path.join(r.home, 't.jsonl');
+    fs.writeFileSync(transcript, `${userTurn('[agty · 보냄 · 10-21 23:05] ⟨m:oldqueue⟩\nsomething else')}\n${TURN_END}\n`);
+    const typed: string[] = [];
+    const awaiting: unknown[] = [];
+    const m: Messenger = new Messenger({
+      home: r.home,
+      engine: r.engine,
+      typist: {
+        type: (_id, t, o) => {
+          // No restart guard on disk before its paste.
+          awaiting.push(...fs.readdirSync(m.queueDir).map((f) => parseQueued(fs.readFileSync(path.join(m.queueDir, f), 'utf-8'))?.awaiting));
+          typed.push(t);
+          o?.onTyped?.();
+          return Promise.resolve('typed');
+        },
+      },
+      events: new EngineEvents(eventsPath(r.home)),
+      timing: FAST,
+      now: () => T0 + 60_000,
+      log: () => undefined,
+    });
+    m.start();
+    cleanup.push(() => m.dispose());
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript });
+    await m.tick();
+    await vi.waitFor(() => expect(fs.readdirSync(m.queueDir).filter((f) => f.endsWith('.json'))).toEqual([]));
+    expect(typed).toEqual([text]);
+    expect(awaiting).toEqual([undefined]);
+    expect(delivered(r)).toHaveLength(1);
+  });
+
+  it.each(LASTS)('an agent that takes the delivery itself gets its id (%s last), so a vanished paste is not judged typed', async (last) => {
+    const r = rig();
+    const calls: Array<{ text: string; messageId?: string }> = [];
+    r.engine.deliver = (_name, text, o) => (calls.push({ text, messageId: o.messageId }), Promise.resolve('typed'));
+    const lastId = await inboxOf(r, last);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    r.m.deliverInbox('alpha');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].messageId).toEqual(ID);
+    expect(calls[0].messageId).toBe(markOf(calls[0].text));
+    if (lastId) expect(calls[0].messageId).not.toBe(lastId); // never the waiting message's own
+  });
+
+  // The review's three losses (review-t293.md A, F1-F3): a file whose own mark is already in the transcript
+  // (from an earlier paste) waits in the inbox again. Every waiting file must be typed; the typed one may
+  // be typed a second time (a duplicate, as before T-293), never a file moved to delivered/ untyped.
+  /** The delivery the next start types (the second paste), once the queue is empty. */
+  async function nextStart(r: ReturnType<typeof rig>, transcript: string) {
+    r.setResult('typed');
+    r.advance(60_000);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript });
+    r.m.deliverInbox('alpha');
+    await r.m.tick();
+    await vi.waitFor(() => expect(r.queueFiles()).toEqual([]));
+    return r.typed.slice(1).map((t) => t.text);
+  }
+
+  it('F1: an older inbox file behind a typed message moved there later is typed (the typed one a second time)', async () => {
+    const r = rig({ typed: 'unconfirmed' });
+    const transcript = path.join(r.home, 't.jsonl');
+    fs.writeFileSync(transcript, `${PROMPT}\n${TURN_END}\n`);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy', transcript });
+    // Y: beta's message pasted while alpha works; Claude holds it in its queue (unconfirmed).
+    expect((await r.m.send(send('alpha', 'Y from beta'))).ok).toBe(true);
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    r.sessions.set('alpha', 'terminal'); // the owner opens the conversation in a terminal
+    await r.m.tick();
+    r.advance(1_000);
+    expect(await r.m.send(boss('alpha', 'X from the owner'))).toMatchObject({ delivered: 'inbox', reason: 'terminal' });
+    r.advance(5_000);
+    await r.m.tick(); // past quietMs: Y not in the transcript yet, so Y goes to the inbox, named after X
+    expect(r.inbox('alpha')).toHaveLength(2);
+    fs.appendFileSync(transcript, `${userTurn(r.typed[0].text)}\n${TURN_END}\n`); // then the session takes Y
+    const again = await nextStart(r, transcript);
+    expect(again).toHaveLength(1);
+    expect(again[0]).toContain('\nX from the owner');
+    expect(again[0]).toContain('\nY from beta'); // typed a second time
+    expect(r.inbox('alpha')).toEqual([]);
+    expect(delivered(r)).toHaveLength(2);
+  });
+
+  it("F2: a Lead swap while the old Lead's start delivery is unconfirmed: the new Lead gets the swap prompt", async () => {
+    const r = rig({ names: ['alpha', 'alpha-a'], typed: 'unconfirmed' });
+    expect(await r.m.send(boss('alpha', 'Y for the lead'))).toMatchObject({ delivered: 'inbox' });
+    const old = path.join(r.home, 't.jsonl');
+    fs.writeFileSync(old, `${PROMPT}\n${TURN_END}\n`);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle', transcript: old });
+    r.advance(1_000);
+    r.m.deliverInbox('alpha');
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    fs.appendFileSync(old, `${userTurn(r.typed[0].text)}\n`); // the old Lead took it
+    // The swap (applySwap's order): readdress, the swap prompt, then resync.
+    const at = r.advance(1_000);
+    readdressFiles(r.home, 'alpha-a', 'alpha', at);
+    fs.writeFileSync(path.join(r.home, '.config/agent-tycoon/inbox/alpha', `0-lead-${at}.md`), '[agty Lead 교체 · 10-21 23:07] 이제 alpha 의 Lead 다.\n열린 Task: 없음');
+    r.m.resync(['alpha', 'alpha-a']);
+    const fresh = path.join(r.home, 't2.jsonl'); // the new Lead: its own conversation
+    fs.writeFileSync(fresh, `${PROMPT}\n${TURN_END}\n`);
+    const again = await nextStart(r, fresh);
+    expect(again).toHaveLength(1);
+    expect(again[0]).toContain('[agty Lead 교체 · 10-21 23:07]');
+    expect(again[0]).toContain('\nY for the lead'); // typed a second time (into the new Lead's conversation)
+    expect(r.inbox('alpha')).toEqual([]);
+    expect(delivered(r)).toHaveLength(2);
+  });
+
+  it('F3: a message moved to the inbox after its paste went in, then edited there: the edit is typed', async () => {
+    const r = rig({ typed: 'unconfirmed' });
+    const transcript = path.join(r.home, 't.jsonl');
+    fs.writeFileSync(transcript, `${PROMPT}\n${TURN_END}\n`);
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'busy', transcript });
+    expect((await r.m.send(boss('alpha', 'Y original'))).ok).toBe(true);
+    await vi.waitFor(() => expect(r.typed).toHaveLength(1));
+    r.sessions.set('alpha', 'terminal');
+    await r.m.tick();
+    r.advance(6_000);
+    await r.m.tick();
+    expect(r.inbox('alpha')).toHaveLength(1);
+    fs.appendFileSync(transcript, `${userTurn(r.typed[0].text)}\n${TURN_END}\n`); // the session took it
+    expect(r.m.edit('alpha', `inbox:${r.inbox('alpha')[0]}`, 'Y edited').ok).toBe(true);
+    const again = await nextStart(r, transcript);
+    expect(again).toHaveLength(1);
+    expect(again[0]).toContain('\nY edited');
+    expect(r.inbox('alpha')).toEqual([]);
+    expect(delivered(r)).toHaveLength(1);
   });
 });

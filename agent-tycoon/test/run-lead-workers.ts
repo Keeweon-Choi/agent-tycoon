@@ -596,7 +596,9 @@ async function main() {
     check(watched.leads === 1 && watched.sessions <= 1 && watched.samples > 10, `EX-7a (worker): at most one Lead of alpha on disk and one live "alpha" session in ${watched.samples} samples`);
     check(assignmentId('alpha-a') === ids0.lead && liveNamed('alpha') === 1 && liveNamed('alpha-a') === 1, 'EX-7a (worker): alpha is alpha-a’s assignment, the old Lead goes on as Worker alpha-a');
     const firstToNew = typed().slice(typedBefore).find((x) => x.id === session('alpha')!.jobId)!;
-    check(firstToNew.text.startsWith('[agty Lead 교체') && firstToNew.text.includes('열린 Task'), 'EX-7a: the new Lead’s first message is the swap prompt (open Tasks listed)');
+    // T-293: behind the engine's marked line (the delivery's own id); when a message that waited comes
+    // after it, that line opens a part of its own with the sentence saying how many files follow.
+    check(/^\[agty · 보냄 · [^\r\n]*\] ⟨m:[a-z2-7]{8}⟩[\r\n]+(?:받은 편지함에서 기다리던 글 \d+건이에요\.[\r\n]+)?\[agty Lead 교체/.test(firstToNew.text) && firstToNew.text.includes('열린 Task'), 'EX-7a: the new Lead’s first message is the swap prompt (open Tasks listed)');
     console.log(`--- first prompt (EX-7a) ---\n${firstToNew.text.replaceAll('\r', '\n')}\n---`);
     const toNew = typedTo('alpha').length;
     check(json(cli('send', 'alpha', 'EX-7a 뒤 CLI 에서 프로젝트에게')).ok === true, 'agty send alpha after the swap');
