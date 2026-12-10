@@ -46,6 +46,14 @@ export const subagentsDir = (lead: string): string =>
   path.join(lead.replace(/\.jsonl$/, ''), 'subagents');
 
 const line = (r: Record<string, unknown>) => `${JSON.stringify(r)}\n`;
+/** A tool announced in a request (an `api-request-blob` block with no `text`). The strings are made up. */
+export const toolAddition = (name: string) => ({
+  type: 'tool_addition',
+  tool: {
+    type: 'tool_definition',
+    definition: { name, description: `Runs ${name}.`, input_schema: { type: 'object', properties: {} }, eager_input_streaming: false },
+  },
+});
 const COORDINATOR = (text: string) =>
   `The coordinator sent a message while you were working:\n${text}\n\nAddress this before completing your current task.`;
 
@@ -81,10 +89,20 @@ export function subagentLines(
       if ('hook' in s) {
         const event = s.hook.split(':')[0];
         const out = JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: s.context } });
+        const ctx = `${s.hook} hook additional context: ${s.context}`;
+        const toolUseID = `toolu_${spec.agentId}${n}`;
+        const blob = (message: Record<string, unknown>) =>
+          line({ type: 'api-request-blob', agentId: spec.agentId, hash: `h${n}`, sessionId: 'sess', message });
         return (
-          line({ ...base(), type: 'attachment', attachment: { type: 'hook_success', hookName: s.hook, hookEvent: event, content: '', stdout: out, stderr: '', exitCode: 0 } }) +
-          line({ ...base(), type: 'attachment', attachment: { type: 'hook_additional_context', content: [s.context], hookName: s.hook, hookEvent: event } }) +
-          line({ type: 'api-request-blob', agentId: spec.agentId, message: { role: 'system', content: [{ type: 'text', text: `${s.hook} hook additional context: ${s.context}` }] } })
+          line({ ...base(), type: 'attachment', attachment: { type: 'hook_success', hookName: s.hook, hookEvent: event, toolUseID, command: 'agty subagent-hook', content: '', stdout: out, stderr: '', exitCode: 0, durationMs: 40 } }) +
+          line({ ...base(), type: 'attachment', attachment: { type: 'hook_additional_context', content: [s.context], hookName: s.hook, hookEvent: event, toolUseID }, rendered: [{ content: ctx }], renderedRole: 'system' }) +
+          // The copy in the next request, as 2.1.339-340 write it (T-280): the start's beside the tools the
+          // sub-agent is given, a tool call's alone, SubagentStop's as a user message's system reminder.
+          (event === 'SubagentStart'
+            ? blob({ role: 'system', content: [{ type: 'text', text: ctx }, ...['Bash', 'Read', 'Edit', 'Grep'].map(toolAddition)], output_config: { effort: 'high' } })
+            : event === 'SubagentStop'
+              ? blob({ role: 'user', content: [{ type: 'text', text: `<system-reminder>\n${ctx}\n</system-reminder>` }] })
+              : blob({ role: 'system', content: [{ type: 'text', text: ctx }] }))
         );
       }
       if ('lead' in s)

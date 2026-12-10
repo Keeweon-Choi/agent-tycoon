@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type {
+  ProjectImport,
   ProjectImportCandidate,
   ProjectImportResult,
   ProjectImportRow,
@@ -10,6 +11,8 @@ import { Button } from '../components/ui/Button.js';
 import { Modal } from '../components/ui/Modal.js';
 import { t, useLanguage } from '../i18n/index.js';
 import { transport } from '../transport/index.js';
+import { stepUpFailedText } from './auth/authApi.js';
+import { requestStepUp } from './auth/stepUp.js';
 import { FolderPicker } from './FolderPicker.js';
 import { useAgtyStore } from './officeStore.js';
 import { serverText } from './serverText.js';
@@ -32,6 +35,8 @@ export function ImportProjects() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const request = useRef('');
+  // S1: the import last sent, so a step-up can send it once more.
+  const sent = useRef<{ msg: ProjectImport; retried: boolean } | null>(null);
   const canAct = officeSnapshot?.readOnly === false && !officeReadOnly;
 
   const scan = (selected: string) => {
@@ -74,6 +79,16 @@ export function ImportProjects() {
         setStage('choose');
       }
       if (message.type === 'projectImportResult' && message.requestId === request.current) {
+        // S1: a remote session's import wants a fresh step-up;
+        // prove, then the same import once more. Nothing was imported, so the choices stay.
+        const last = sent.current;
+        if (message.error === 'stepup') {
+          const failed = () => (setBusy(false), setError(stepUpFailedText()));
+          if (last && !last.retried)
+            void requestStepUp().then((ok) => (ok ? sendImport(last.msg.folder, last.msg.rows, true) : failed()), failed);
+          else failed();
+          return;
+        }
         setBusy(false);
         setResult(message);
         setStage('result');
@@ -102,13 +117,16 @@ export function ImportProjects() {
         resume: r.resume,
         start: r.start,
       }));
-    if (!selected.length) return;
-    const requestId = id();
-    request.current = requestId;
+    if (selected.length) sendImport(folder, selected);
+  };
+  function sendImport(from: string, selected: ProjectImportRow[], retried = false) {
+    const msg: ProjectImport = { type: 'projectImport', requestId: id(), folder: from, rows: selected };
+    request.current = msg.requestId;
+    sent.current = { msg, retried };
     setBusy(true);
     setError(null);
-    transport.send({ type: 'projectImport', requestId, folder, rows: selected });
-  };
+    transport.send(msg);
+  }
   const undo = () => {
     if (!result?.batchId) return;
     const requestId = id();

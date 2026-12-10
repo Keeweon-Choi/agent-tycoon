@@ -10,14 +10,18 @@
  * The CLI sends the owner token only when nothing this daemon started is in the caller's line:
  * no AGTY_AGENT_TOKEN the daemon issued (agent-tokens.json) and no AGTY_JOB_ID of one of its jobs,
  * in the caller's environment or, on Linux, in the starting environment of any ancestor
- * (/proc/<pid>/environ). So an agent that drops or fakes AGTY_AGENT_TOKEN, or runs `agty` through
- * `agty job`, is still not the owner (the ancestor's token even keeps it the same agent).
+ * (/proc/<pid>/environ). So on Linux an agent that drops or fakes AGTY_AGENT_TOKEN, or runs `agty`
+ * through `agty job`, is still not the owner (the ancestor's token even keeps it the same agent).
+ * S3-3: `retired` keeps the newest 8192 tokens this daemon replaced or dropped; an older one is unknown again.
+ * Any token once the file marks lost hashes (`lost`) or cannot be read right now is this daemon's too: never the owner.
  *
  * ponytail: a guardrail, not a boundary. Every process of this OS user can read owner-token and
  * write its own control-socket client; a process that leaves the agent's process tree on purpose
- * (setsid + double fork) is no longer seen as inside it; macOS and Windows have no /proc here, so
- * there only the caller's own environment counts. What it stops is an agent becoming the owner by
- * accident or by dropping an environment variable.
+ * (setsid + double fork) is no longer seen as inside it. macOS and Windows have no /proc here, so
+ * there only the caller's own environment counts: an agent that unsets or fakes AGTY_AGENT_TOKEN
+ * is taken for the owner (documented, not fixed). A failed save of agent-tokens.json followed by a
+ * daemon restart still forgets the tokens issued since. What it stops is an agent becoming the
+ * owner by accident, and on Linux by dropping an environment variable.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -86,13 +90,30 @@ function ownerTokenMatches(home, given) {
   return crypto.timingSafeEqual(sha256(mine), sha256(given));
 }
 
-/** sha256 hex of every agent token the daemon of `home` issued (agentTokens.ts' file). */
+/**
+ * What agentTokens.ts' file says of the daemon of `home`: `known`, the sha256 hex of each live
+ * agent token; `retired`, those it replaced or dropped (S3-3); `closed`, every token it does not
+ * know may be its own (the file marks lost hashes, or is there but cannot be read right now).
+ */
 function agentTokenHashes(home) {
+  let raw;
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(configDirectory(home), 'agent-tokens.json'), 'utf8'));
-    return new Set(Object.values(j?.tokens ?? {}).filter((h) => typeof h === 'string'));
+    raw = fs.readFileSync(path.join(configDirectory(home), 'agent-tokens.json'), 'utf8');
+  } catch (err) {
+    // None yet: nothing issued. Any other failure: fail closed.
+    return { known: new Set(), retired: new Set(), closed: err?.code !== 'ENOENT' };
+  }
+  try {
+    const j = JSON.parse(raw);
+    if (j?.v !== 1 || !j.tokens || typeof j.tokens !== 'object') throw new Error('shape');
+    const hexes = (xs) => new Set(xs.filter((h) => typeof h === 'string'));
+    return {
+      known: hexes(Object.values(j.tokens)),
+      retired: hexes(Array.isArray(j.retired) ? j.retired : []),
+      closed: j.lost === true,
+    };
   } catch {
-    return new Set();
+    return { known: new Set(), retired: new Set(), closed: true };
   }
 }
 
@@ -142,14 +163,20 @@ function lineEnvironments(o) {
 function callerIdentity(home, env = process.env, o = {}) {
   const platform = o.platform ?? process.platform;
   const own = { token: env.AGTY_AGENT_TOKEN || undefined, job: env.AGTY_JOB_ID || undefined };
-  const known = agentTokenHashes(home);
+  const ids = agentTokenHashes(home);
   const jobs = jobsFolder(home, platform, env);
-  const isAgent = (m) => !!m.token && known.has(sha256(m.token).toString('hex'));
+  const hex = (t) => sha256(t).toString('hex');
+  const isAgent = (m) => !!m.token && ids.known.has(hex(m.token));
   const isJob = (m) => !!m.job && JOB_ID_RE.test(m.job) && fs.existsSync(path.join(jobs, `${m.job}.json`));
-  for (const m of [own, ...lineEnvironments({ ...o, platform })]) {
+  const line = [own, ...lineEnvironments({ ...o, platform })];
+  for (const m of line) {
     if (isAgent(m)) return { token: m.token };
     if (isJob(m)) return own.token ? { token: own.token } : {};
   }
+  // S3-3: an earlier session's token of this daemon (or any token, once its hashes were lost or
+  // its file cannot be read): this daemon's agent, unknown now; never the owner.
+  if (line.some((m) => !!m.token && (ids.closed || ids.retired.has(hex(m.token)))))
+    return own.token ? { token: own.token } : {};
   // Nothing of this daemon's: the owner (a token in env here is another daemon's, a test's).
   const owner = readOwnerToken(home);
   return { ...(own.token && { token: own.token }), ...(owner && { owner }) };

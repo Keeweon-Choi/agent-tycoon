@@ -19,7 +19,7 @@ import { resetCompactions } from '../contextUsage.js';
 import { startFileWatching } from '../fileWatcher.js';
 import { assignPaletteIfNeeded } from '../paletteAssigner.js';
 import { restoreQuestion } from '../question.js';
-import { cancelWaitingTimer, clearAgentActivity } from '../timerManager.js';
+import { cancelWaitingTimer, clearAgentActivity, forgetSpawns } from '../timerManager.js';
 import type { AgentState } from '../types.js';
 
 export interface CharacterSpec {
@@ -33,6 +33,8 @@ export interface CharacterSpec {
 export class CharacterBinder {
   private readonly ids = new Map<string, number>();
   private readonly removals = new Map<string, ReturnType<typeof setTimeout>>();
+  /** key -> the transcript it was last bound to, so an off and on again of the same one keeps its spawns. */
+  private readonly lastTranscript = new Map<string, string>();
 
   constructor(
     private readonly runtime: AgentRuntime,
@@ -68,6 +70,13 @@ export class CharacterBinder {
       }
       agent.directoryName = spec.label;
       if (agent.jsonlFile !== (spec.transcript ?? '')) {
+        const last = agent.jsonlFile || this.lastTranscript.get(spec.key);
+        if (spec.transcript && last !== undefined && last !== spec.transcript) {
+          // S8-2: another conversation; the rows re-sent when it went off go too.
+          const shown = !agent.jsonlFile && agent.backgroundAgentToolIds.size > 0;
+          forgetSpawns(agent, id, this.store);
+          if (shown) this.store.broadcast({ type: 'agentToolsClear', id });
+        }
         this.unbind(id, agent, spec.key);
         if (spec.transcript) this.bind(id, agent, spec.transcript);
       }
@@ -149,6 +158,7 @@ export class CharacterBinder {
     r.fileWatchers.delete(id);
     cancelWaitingTimer(id, r.waitingTimers);
     if (agent.jsonlFile) {
+      this.lastTranscript.set(key, agent.jsonlFile);
       r.unregisterAgent(agent.sessionId);
       clearAgentActivity(agent, id, this.store, r.permissionTimers);
       // The old conversation's Teammates and Sub-agents end with it.
@@ -164,6 +174,7 @@ export class CharacterBinder {
   private remove(key: string): void {
     const id = this.ids.get(key);
     this.ids.delete(key);
+    this.lastTranscript.delete(key);
     if (id === undefined) return;
     const agent = this.store.get(id);
     if (agent?.jsonlFile) this.runtime.unregisterAgent(agent.sessionId);

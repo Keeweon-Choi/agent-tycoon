@@ -10,11 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DIRECT_LEAD_LINE } from '../../../core/src/agent-tycoon/serverText.js';
 import type { ChatItem, ChatSendResult, WorkRun } from '../../../core/src/messages.js';
-import { DIRECT_LEAD_GRACE_MS, DIRECT_RELAY_TRIES, DIRECT_WAIT_MAX_MS } from '../constants.js';
+import { DIRECT_LEAD_GRACE_MS, DIRECT_RELAY_TRIES, DIRECT_SCAN_BYTES, DIRECT_WAIT_MAX_MS } from '../constants.js';
 import { EngineEvents, eventsPath } from './engine/events.js';
 import { Messenger } from './engine/messenger.js';
 import { OfficeChat } from './office/chat.js';
-import { DirectWords, hookRecord, leadLine, ownerNote, ownerWords } from './office/directWords.js';
+import { DirectWords, leadLine, ownerNote, ownerWords } from './office/directWords.js';
 import type { Binding } from './roster.js';
 import { removeTestHome } from './testHome.js';
 import { appendSubagent, leadTranscript, writeSubagent } from './testSubagentFiles.js';
@@ -155,6 +155,9 @@ describe('the direct way', () => {
     expect(mark).toMatch(/^[0-9a-f]{8}$/);
     expect(o.direct.hook('alpha', 'SubagentStart', { agent: AGENT })).toBe(note); // started again: the same mark
     expect(o.direct.hook('alpha', 'PostToolUse', { agent: AGENT })).toBeNull(); // nothing waits
+    // T-280: its first request is written at once, the note beside the tools it is given (the real shape):
+    // the hook's own, so the way stays open (it closed here for every real sub-agent before).
+    const next = appendSubagent(o.sub.file, { agentId: AGENT, at: T0 }, [{ hook: 'SubagentStart', context: note }], o.sub.next);
     expect((await o.view()).run).toMatchObject({ tell: true, direct: true });
 
     const r = await o.ask('목록은 그대로 ⟨둬⟩');
@@ -177,21 +180,27 @@ describe('the direct way', () => {
     expect((await o.view()).run?.words).toEqual([{ messageId: r.messageId, state: 'delivered' }]);
 
     // Claude Code records it in the sub-agent's transcript: the owner's bubble, no mark, no note.
-    appendSubagent(
-      o.sub.file,
-      { agentId: AGENT, at: T0 },
-      [
-        { hook: 'SubagentStart', context: note },
-        { hook: 'PostToolUse:Bash', context: context! },
-      ],
-      o.sub.next,
-    );
+    appendSubagent(o.sub.file, { agentId: AGENT, at: T0 }, [{ hook: 'PostToolUse:Bash', context: context! }], next);
     const items = (await o.view()).items;
     const said = items.filter((i) => i.kind === 'user' && !i.from);
     expect(said.map((i) => i.text)).toEqual(['목록은 그대로 〈둬⟩']);
     expect(JSON.stringify(items)).not.toContain(mark);
     // Hook records are where the mark belongs: no leak, the way stays open.
     expect((await o.view()).run).toMatchObject({ direct: true });
+    expect(o.logs).toEqual([]);
+  });
+
+  it('the real first request in the transcript before the owner writes: his words go direct and end delivered (T-280)', async () => {
+    const o = office();
+    const { note } = o.start();
+    appendSubagent(o.sub.file, { agentId: AGENT, at: T0 }, [{ hook: 'SubagentStart', context: note }], o.sub.next);
+    const r = await o.ask('바로');
+    expect(r).toMatchObject({ ok: true, delivered: 'direct' });
+    expect(o.direct.hook('alpha', 'PostToolUse', { agent: AGENT })).toMatch(/^⟨owner [0-9a-f]{8}⟩ 바로$/);
+    await o.direct.sweep();
+    expect((await o.view()).run?.words).toEqual([{ messageId: r.messageId, state: 'delivered' }]);
+    expect(o.typed).toEqual([]);
+    expect(o.logs).toEqual([]);
   });
 
   it('two waiting messages go in one hook, each with the mark, and read back as two bubbles', async () => {
@@ -210,6 +219,8 @@ describe('the direct way', () => {
     expect(
       (await o.view()).items.filter((i) => i.kind === 'user' && !i.from).map((i) => i.text),
     ).toEqual(['하나', '둘\n\n셋']);
+    // SubagentStop's copy is a user message's system reminder: the hook's own too.
+    expect((await o.view()).run).toMatchObject({ direct: true });
   });
 });
 
@@ -471,10 +482,20 @@ describe('the leak guard', () => {
     expect(o.typed).toHaveLength(1);
     expect(o.typed[0].endsWith('\n새지 않게')).toBe(true);
     expect(o.logs).toHaveLength(1);
-    expect(o.logs[0]).toContain('owner mark showed up');
+    expect(o.logs[0]).toContain('owner mark showed up in its transcripts (type assistant, role assistant, blocks tool_use);');
     expect(o.logs.join('\n')).not.toContain(mark);
     expect(o.direct.hook('alpha', 'SubagentStart', { agent: AGENT })).toBeNull(); // no note again either
     expect(await o.ask('다음 글')).toMatchObject({ delivered: 'pane' });
+  });
+
+  it('records the scan has not looked at yet keep the words waiting for a later hook (T-280)', async () => {
+    const o = office();
+    o.start();
+    await o.ask('기다려');
+    const pad = `${JSON.stringify({ type: 'progress', pad: 'p'.repeat(1000) })}\n`;
+    fs.appendFileSync(o.sub.file.replace(/\/sess-1\/subagents\/.*$/, '/sess-1.jsonl'), pad.repeat(Math.ceil(DIRECT_SCAN_BYTES / pad.length) + 1));
+    expect(o.direct.hook('alpha', 'PostToolUse', { agent: AGENT })).toBeNull(); // one look: the bound
+    expect(o.direct.hook('alpha', 'PostToolUse', { agent: AGENT })).toMatch(/기다려$/); // the next: the rest, then the words
   });
 
   it('the mark in the Lead’s own transcript counts too', async () => {
@@ -485,58 +506,5 @@ describe('the leak guard', () => {
       `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `the mark is ${mark}` }] } })}\n`,
     );
     expect((await o.view()).run).not.toHaveProperty('direct');
-  });
-
-  it('hook records are a hook’s own; anything else is not', () => {
-    const m = 'abcd1234';
-    expect(
-      hookRecord(
-        JSON.stringify({
-          type: 'attachment',
-          attachment: { type: 'hook_additional_context', content: [m] },
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      hookRecord(
-        JSON.stringify({ type: 'attachment', attachment: { type: 'hook_success', stdout: m } }),
-      ),
-    ).toBe(true);
-    expect(
-      hookRecord(
-        JSON.stringify({
-          type: 'api-request-blob',
-          message: {
-            role: 'system',
-            content: [{ type: 'text', text: `PostToolUse:Bash hook additional context: ${m}` }],
-          },
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      hookRecord(
-        JSON.stringify({
-          type: 'api-request-blob',
-          message: { role: 'system', content: [{ type: 'text', text: `you said ${m}` }] },
-        }),
-      ),
-    ).toBe(false);
-    expect(
-      hookRecord(
-        JSON.stringify({
-          type: 'api-request-blob',
-          message: {
-            role: 'user',
-            content: [{ type: 'text', text: `PostToolUse hook additional context: ${m}` }],
-          },
-        }),
-      ),
-    ).toBe(false);
-    expect(
-      hookRecord(
-        JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: m } }),
-      ),
-    ).toBe(false);
-    expect(hookRecord('not json')).toBe(false);
   });
 });

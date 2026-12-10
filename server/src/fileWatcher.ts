@@ -63,6 +63,7 @@ import {
   cancelWaitingTimer,
   clearAgentActivity,
   clearPermission,
+  forgetSpawns,
 } from './timerManager.js';
 import { getHookProvider, processTranscriptLine } from './transcriptParser.js';
 import type { AgentState } from './types.js';
@@ -1429,6 +1430,7 @@ export function reassignAgentToFile(
   // Clear activity
   cancelWaitingTimer(agentId, waitingTimers);
   cancelPermissionTimer(agentId, permissionTimers);
+  if (newFilePath !== agent.jsonlFile) forgetSpawns(agent, agentId, agents);
   clearAgentActivity(agent, agentId, agents, permissionTimers);
 
   // Permanently dismiss old file so scanners never re-adopt it as external

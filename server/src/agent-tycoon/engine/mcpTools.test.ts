@@ -19,7 +19,8 @@ import { roomMentions } from './groupMessages.js';
 import type { GroupRoom } from './groups.js';
 import type { McpDeps, RosterAgent } from './mcpTools.js';
 import { LEAD_TASK_RATE, McpTools, RATE } from './mcpTools.js';
-import { tasksArchivePath, tasksPath, TaskStore } from './tasks.js';
+import type { TaskAgents } from './tasks.js';
+import { answerTask, tasksArchivePath, tasksPath, TaskStore } from './tasks.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 const MCP = path.join(REPO_ROOT, 'agent-tycoon/bin/agty-mcp.js');
@@ -65,7 +66,10 @@ const ROOMS: GroupRoom[] = [
 ];
 
 /** The tools over fake engine parts and a real Task store; what the messenger and rooms got. */
-function world(h: string, o: { now?: () => number; sendMs?: number; delegation?: McpDeps['delegation'] } = {}) {
+function world(
+  h: string,
+  o: { now?: () => number; sendMs?: number; delegation?: McpDeps['delegation']; roster?: RosterAgent[] } = {},
+) {
   const tasks = new TaskStore(
     tasksPath(h),
     () => undefined,
@@ -74,7 +78,7 @@ function world(h: string, o: { now?: () => number; sendMs?: number; delegation?:
   const sent: Array<{ to: string; text: string; from: string | null; source: string; task?: string }> = [];
   const posts: GroupPost[] = [];
   const deps: McpDeps = {
-    roster: () => ROSTER,
+    roster: () => o.roster ?? ROSTER,
     tasks,
     queueLength: (name) => (name === 'alpha-a' ? 2 : 0),
     limited: () => false,
@@ -805,5 +809,133 @@ describe('C5a: the agent tools', () => {
     expect(
       (await tools.call('alpha-a', 'get_group_context', { room: '전체' })).error,
     ).toMatchObject({ code: 'out_of_scope' });
+  });
+});
+
+/** answerTask's view of a roster, as office.ts wires the engine's (a Lead's project is its own name). */
+const agentsOf = (roster: RosterAgent[]): TaskAgents => ({
+  assignmentOf: (n) => roster.find((a) => a.name === n)?.assignmentId ?? null,
+  names: () => roster.map((a) => a.name),
+  projectOf: (n) => roster.find((a) => a.name === n)?.project ?? null,
+});
+/** `agty task` with agent `name`'s token. */
+const tokenOf = (name: string) => ({ by: name, project: 'alpha', agent: name });
+const OWNER = { by: 'cli', project: null };
+
+describe('S4-2: one rule for who may change a Task, over MCP and over `agty task`', () => {
+  const to = (n: string) => ({ assignmentId: ROSTER.find((a) => a.name === n)!.assignmentId!, name: n });
+  /** T-1 alpha-a's, T-2 its peer alpha-b's, T-3 nobody's, T-4 alpha-a's proposal (to the Lead), T-5 a proposal given to alpha-a. */
+  function board(o: { roster?: RosterAgent[] } = {}) {
+    const w = world(home(), o);
+    w.tasks.add({ project: 'alpha', title: 'A', assignee: to('alpha-a') }, 'alpha');
+    w.tasks.add({ project: 'alpha', title: 'B', assignee: to('alpha-b') }, 'alpha');
+    w.tasks.add({ project: 'alpha', title: 'C' }, 'alpha');
+    w.tasks.add({ project: 'alpha', title: 'D', status: 'proposed', assignee: to('alpha') }, 'alpha-a', undefined, { createdBy: 'agent:alpha-a' });
+    w.tasks.add({ project: 'alpha', title: 'E', status: 'proposed', assignee: to('alpha-a') }, 'alpha');
+    const cli = (a: Record<string, unknown>, who: { by: string; project: string | null; agent?: string } = tokenOf('alpha-a')) =>
+      answerTask(w.tasks, a, who, agentsOf(o.roster ?? ROSTER));
+    return { ...w, cli };
+  }
+
+  // One row: what Worker alpha-a tries, the same over `agty task` and over MCP, and each way's refusal code.
+  const REFUSED: Array<{ what: string; cli: Record<string, unknown>; mcp: [string, Record<string, unknown>]; codes: [string, string] }> = [
+    { what: "a peer's Task", cli: { op: 'done', id: 'T-2' }, mcp: ['update_task', { taskId: 'T-2', status: 'done' }], codes: ['forbidden', 'forbidden'] },
+    { what: "nobody's Task", cli: { op: 'update', id: 'T-3', fields: { note: 'x' } }, mcp: ['update_task', { taskId: 'T-3', note: 'x' }], codes: ['forbidden', 'forbidden'] },
+    { what: "the Lead's proposal it made", cli: { op: 'update', id: 'T-4', fields: { status: 'todo' } }, mcp: ['update_task', { taskId: 'T-4', status: 'todo' }], codes: ['forbidden', 'forbidden'] },
+    { what: 'its own Task out of proposed', cli: { op: 'update', id: 'T-5', fields: { status: 'todo' } }, mcp: ['update_task', { taskId: 'T-5', status: 'todo' }], codes: ['forbidden', 'forbidden'] },
+    // MCP has no field but status, note and check: anything else is not a change it can ask for.
+    { what: 'a field other than status, note, check', cli: { op: 'update', id: 'T-1', fields: { title: 'x', assignee: 'alpha-b' } }, mcp: ['update_task', { taskId: 'T-1', title: 'x' }], codes: ['forbidden', 'bad_input'] },
+    // MCP's create_task has no status or assignee: a Worker's Task is a proposal to its Lead, whatever it asks.
+    { what: 'a new todo for a peer', cli: { op: 'add', fields: { title: 'x', assignee: 'alpha-b' } }, mcp: ['create_task', { title: 'x', status: 'todo', assignee: 'alpha-b' }], codes: ['forbidden', 'proposed'] },
+    { what: 'a new todo for nobody', cli: { op: 'add', fields: { title: 'x', status: 'todo' } }, mcp: ['create_task', { title: 'x', status: 'todo' }], codes: ['forbidden', 'proposed'] },
+    { what: 'an import', cli: { op: 'import', tasks: [{ id: 'T-2', status: 'done' }, { id: 'N1', title: 'n' }] }, mcp: ['import_tasks', {}], codes: ['forbidden', 'unknown_tool'] },
+  ];
+
+  it.each(REFUSED)("a Worker's token: $what is refused both ways and nothing changes", async ({ cli: req, mcp, codes }) => {
+    const b = board();
+    const before = b.tasks.list({});
+    const viaCli = b.cli(req);
+    expect(viaCli).toMatchObject({ ok: false, code: codes[0] });
+    expect(String(viaCli.error)).toMatch(/[가-힣]/);
+    expect(b.tasks.list({})).toEqual(before);
+    const viaMcp = await b.tools.call('alpha-a', ...mcp);
+    if (codes[1] === 'proposed') {
+      expect(viaMcp).toMatchObject({ status: 'proposed', task: { status: 'proposed', assignee: to('alpha') } });
+    } else {
+      expect(viaMcp.error).toMatchObject({ code: codes[1] });
+      expect(b.tasks.list({})).toEqual(before);
+    }
+  });
+
+  it('with no Lead in the project, a Worker proposes nothing either way (no_lead)', async () => {
+    const lone = [agent('alpha-a', 'alpha', 'worker', 'a_bbbbbbbbbb')];
+    const b = board({ roster: lone });
+    const before = b.tasks.list({});
+    expect(b.cli({ op: 'add', fields: { title: 'x' } })).toMatchObject({ ok: false, code: 'no_lead' });
+    expect((await b.tools.call('alpha-a', 'create_task', { title: 'x' })).error).toMatchObject({ code: 'no_lead' });
+    expect(b.tasks.list({})).toEqual(before);
+  });
+
+  it("still allowed: a Worker on its own Task and its proposals; the Lead and the owner as before", async () => {
+    const b = board();
+    // The Worker: status, note and check of its own Task, both ways.
+    expect(b.cli({ op: 'update', id: 'T-1', fields: { status: 'doing', note: 'cli' } })).toMatchObject({ ok: true, task: { status: 'doing', note: 'cli' } });
+    expect(await b.tools.call('alpha-a', 'update_task', { taskId: 'T-1', status: 'blocked', note: 'mcp' })).toMatchObject({ status: 'updated', task: { status: 'blocked' } });
+    // A new Task from the Worker is a proposal addressed to its Lead, both ways.
+    expect(b.cli({ op: 'add', fields: { title: 'cli 제안', detail: 'd', parentId: 'T-1' } })).toMatchObject({
+      ok: true,
+      task: { status: 'proposed', assignee: to('alpha'), createdBy: 'agent:alpha-a', parentId: 'T-1' },
+    });
+    expect(await b.tools.call('alpha-a', 'create_task', { title: 'mcp 제안' })).toMatchObject({ status: 'proposed', task: { assignee: to('alpha') } });
+    // The Lead: any Task of its project, any field, a todo for a peer, an import.
+    const lead = tokenOf('alpha');
+    expect(b.cli({ op: 'update', id: 'T-2', fields: { title: 'B2', assignee: 'alpha-a' } }, lead)).toMatchObject({ ok: true, task: { title: 'B2' } });
+    expect(b.cli({ op: 'update', id: 'T-4', fields: { status: 'todo' } }, lead)).toMatchObject({ ok: true, task: { status: 'todo' } });
+    expect(b.cli({ op: 'add', fields: { title: 'L', assignee: 'alpha-b' } }, lead)).toMatchObject({ ok: true, task: { status: 'todo', assignee: to('alpha-b') } });
+    expect(b.cli({ op: 'import', tasks: [{ id: 'N1', title: 'n' }] }, lead)).toMatchObject({ ok: true, added: 1 });
+    expect(await b.tools.call('alpha', 'update_task', { taskId: 'T-3', status: 'doing' })).toMatchObject({ status: 'updated' });
+    expect(await b.tools.call('alpha', 'create_task', { title: 'L2' })).toMatchObject({ status: 'created', task: { status: 'todo' } });
+    // The owner: everything, as before.
+    expect(b.cli({ op: 'update', id: 'T-5', fields: { status: 'todo', title: 'E2' } }, OWNER)).toMatchObject({ ok: true, task: { status: 'todo' } });
+    expect(b.cli({ op: 'import', tasks: [{ id: 'N2', title: 'n', project: 'alpha' }] }, OWNER)).toMatchObject({ ok: true, added: 1 });
+  });
+
+  it("S4-3: a Worker's done is stored as review both ways, the reply says so, the room hears review; again: unchanged", async () => {
+    const events: Array<[string, Record<string, unknown>]> = [];
+    const h = home();
+    fs.mkdirSync(path.dirname(approvalsPath(h)), { recursive: true });
+    const delegation = {
+      approvals: new ApprovalStore(approvalsPath(h)),
+      providerReady: () => true,
+      addWorker: () => Promise.resolve({ ok: true }),
+      startAgent: () => Promise.resolve({ ok: true }),
+      event: (type: string, fields: Record<string, unknown>) => void events.push([type, fields]),
+    };
+    const { tools, tasks } = world(h, { delegation });
+    tasks.add({ project: 'alpha', title: 'A', status: 'doing', assignee: to('alpha-a') }, 'alpha');
+    tasks.add({ project: 'alpha', title: 'B', status: 'doing', assignee: to('alpha-a') }, 'alpha');
+    const viaMcp = await tools.call('alpha-a', 'update_task', { taskId: 'T-1', status: 'done', note: '끝' });
+    expect(viaMcp).toMatchObject({ status: 'updated', task: { status: 'review', note: '끝' } });
+    expect(String(viaMcp.notice)).toMatch(/review/);
+    expect(events).toEqual([['task_report', { name: 'alpha', from: 'alpha-a', task: 'T-1', status: 'review' }]]);
+    expect(tasks.get('T-1')!.history!.at(-1)).toMatchObject({ by: 'alpha-a' });
+    expect(tasks.get('T-1')!.reportedDone).toBeUndefined();
+    // Said again: it stays in review, nothing new, no second report.
+    expect(await tools.call('alpha-a', 'update_task', { taskId: 'T-1', status: 'done' })).toMatchObject({ status: 'unchanged', task: { status: 'review' } });
+    expect(events).toHaveLength(1);
+    // `agty task done` with the Worker's token: the same.
+    const cli = (a: Record<string, unknown>, who: { by: string; project: string | null; agent?: string }) =>
+      answerTask(tasks, a, who, agentsOf(ROSTER));
+    const viaCli = cli({ op: 'done', id: 'T-2', fields: { note: 'cli 끝' } }, tokenOf('alpha-a'));
+    expect(viaCli).toMatchObject({ ok: true, task: { status: 'review', note: 'cli 끝' } });
+    expect(String(viaCli.notice)).toMatch(/review/);
+    expect(cli({ op: 'update', id: 'T-2', fields: { status: 'done' } }, tokenOf('alpha-a'))).toMatchObject({ ok: true, unchanged: true, task: { status: 'review' } });
+    // The Lead's and the owner's done is done, with no such line.
+    const lead = await tools.call('alpha', 'update_task', { taskId: 'T-1', status: 'done' });
+    expect(lead).toMatchObject({ status: 'updated', task: { status: 'done' } });
+    expect(lead.notice).toBeUndefined();
+    const owner = cli({ op: 'done', id: 'T-2' }, OWNER);
+    expect(owner).toMatchObject({ ok: true, task: { status: 'done' } });
+    expect(owner.notice).toBeUndefined();
   });
 });

@@ -245,6 +245,44 @@ describe.skipIf(!GIT_AVAILABLE)('W2: agty worktree new|list', () => {
     expect(await answerWorktree(d, { op: 'nope' }, owner)).toMatchObject({ ok: false, code: 'usage' });
   });
 
+  it('T-294: an agent that is not the Lead makes a worktree only for its own Task, and only for itself', async () => {
+    const s = rig();
+    const d = { ...s.d, projects: () => ['alpha', 'beta'] };
+    const w1 = { by: 'alpha-w1', agent: 'alpha-w1', project: 'alpha' };
+    const nobody = s.add('nobody');
+    const leadTask = s.add('lead');
+    const peer = s.add('peer');
+    const own = s.add('own');
+    const ownAssigned = s.add('own assigned');
+    const other = s.add('other', 'beta');
+    s.tasks.update(leadTask.id, { assignee: { assignmentId: 'a_aaaaaaaaaa', name: 'alpha' } }, 'cli');
+    s.tasks.update(peer.id, { assignee: { assignmentId: 'a_cccccccccc', name: 'alpha-c1' } }, 'cli');
+    s.tasks.update(own.id, { assignee: { assignmentId: 'a_bbbbbbbbbb', name: 'alpha-w1' } }, 'cli');
+    s.tasks.update(ownAssigned.id, { assignee: { assignmentId: 'a_bbbbbbbbbb', name: 'alpha-w1' } }, 'cli');
+
+    expect(await answerWorktree(d, { op: 'new', task: nobody.id }, w1)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(s.tasks.get(nobody.id)).not.toHaveProperty('branch');
+    // An agent the roster does not know has no Task of its own: an unassigned one is not its own either.
+    expect(await answerWorktree(d, { op: 'new', task: nobody.id }, { by: 'ghost', agent: 'ghost', project: 'alpha' })).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(s.tasks.get(nobody.id)).not.toHaveProperty('branch');
+    expect(await answerWorktree(d, { op: 'new', task: leadTask.id, assign: 'alpha-w1' }, w1)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(s.tasks.get(leadTask.id)).not.toHaveProperty('branch');
+    expect(await answerWorktree(d, { op: 'new', task: peer.id }, w1)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(s.tasks.get(peer.id)).not.toHaveProperty('branch');
+    expect(await answerWorktree(d, { op: 'new', task: own.id, assign: 'alpha-c1' }, w1)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(s.tasks.get(own.id)).not.toHaveProperty('branch');
+    expect(await answerWorktree(d, { op: 'new', task: own.id }, w1)).toMatchObject({ ok: true });
+    expect(await answerWorktree(d, { op: 'new', task: ownAssigned.id, assign: 'alpha-w1' }, w1)).toMatchObject({ ok: true });
+    expect(await answerWorktree(d, { op: 'new', task: other.id }, w1)).toMatchObject({ ok: false, code: 'out_of_scope' });
+    expect(await answerWorktree(d, { op: 'new', task: 'T-99' }, w1)).toMatchObject({ ok: false, code: 'unknown_task' });
+    const lead = { by: 'alpha', agent: 'alpha', project: 'alpha' };
+    expect(await answerWorktree(d, { op: 'new', task: nobody.id, assign: 'alpha-w1' }, lead)).toMatchObject({ ok: true });
+    expect(await answerWorktree(d, { op: 'new', task: peer.id }, { by: 'ghost', agent: 'ghost', project: 'alpha' })).toMatchObject({ ok: false, code: 'forbidden' });
+    const noProject = { by: 'alpha-w1', agent: 'alpha-w1', project: null };
+    expect(await answerWorktree(d, { op: 'new', task: peer.id }, noProject)).toMatchObject({ ok: false, code: 'no_project' });
+    expect(await answerWorktree(d, { op: 'list' }, noProject)).toMatchObject({ ok: false, code: 'no_project' });
+  });
+
   it('list: every project’s worktrees with Task and assignee (an agent sees its project’s), or one Task’s', async () => {
     const s = rig();
     const d = { ...s.d, projects: () => ['alpha', 'beta'] };

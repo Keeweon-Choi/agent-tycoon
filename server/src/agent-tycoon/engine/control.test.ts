@@ -16,7 +16,7 @@ import { ensureOwnerToken, ownerTokenMatches } from '../controlIdentity.js';
 import { DirectWords } from '../office/directWords.js';
 import { REPO_ROOT } from '../testHome.js';
 import type { ControlDeps, ControlRequest, Reply } from './control.js';
-import { answerControl, controlPath, listenControl, parseControl, UNIDENTIFIED_FROM } from './control.js';
+import { answerControl, controlPath, listenControl, OTHER_PROJECT_WORK, parseControl, STALE_TOKEN, UNIDENTIFIED_FROM } from './control.js';
 import { jobsDir, procStart } from './jobs.js';
 import { header, parseQueued } from './messenger.js';
 
@@ -161,6 +161,80 @@ describe('local control channel', () => {
       });
     },
   );
+
+  it.runIf(process.platform !== 'win32')('tells a handler when its answer line was written', async () => {
+    const h = home();
+    let written: Promise<boolean> | null = null;
+    const server = await listenControl(
+      controlPath(h),
+      (_req, _gone, ack) => {
+        written = ack;
+        return Promise.resolve({ ok: true, context: 'received' });
+      },
+      () => undefined,
+    );
+    if (!server) throw new Error('no socket');
+    cleanup.push(() => server.close());
+    const client = net.connect(controlPath(h));
+    cleanup.push(() => client.destroy());
+    await new Promise<void>((resolve) => client.once('connect', resolve));
+    const answer = new Promise<string>((resolve, reject) => {
+      client.once('data', (chunk: Buffer) => resolve(chunk.toString()));
+      client.once('error', reject);
+    });
+    client.write(`${JSON.stringify({ v: 1, cmd: 'status', cwd: h, args: {} })}\n`);
+    expect(JSON.parse(await answer)).toMatchObject({ ok: true, context: 'received' });
+    expect(written).not.toBeNull();
+    await expect(written!).resolves.toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32')('reports an unwritten answer when a client closes before it', async () => {
+    const h = home();
+    let written: Promise<boolean> | null = null;
+    let answer!: () => void;
+    const wait = new Promise<void>((resolve) => (answer = resolve));
+    const server = await listenControl(
+      controlPath(h),
+      async (_req, _gone, ack) => {
+        written = ack;
+        await wait;
+        return { ok: true, context: 'too late' };
+      },
+      () => undefined,
+    );
+    if (!server) throw new Error('no socket');
+    cleanup.push(() => server.close());
+    const client = net.connect(controlPath(h));
+    await new Promise<void>((resolve) => client.once('connect', resolve));
+    client.write(`${JSON.stringify({ v: 1, cmd: 'status', cwd: h, args: {} })}\n`);
+    await vi.waitFor(() => expect(written).not.toBeNull());
+    // Answered in the tick of the hang-up, before the daemon has seen the close (a busy daemon meets exactly
+    // this): only the write's own result can say the line did not arrive.
+    client.destroy();
+    answer();
+    await expect(written!).resolves.toBe(false);
+  });
+
+  it.runIf(process.platform !== 'win32')('tells a handler still at work that its caller hung up', async () => {
+    const h = home();
+    let written: Promise<boolean> | null = null;
+    const server = await listenControl(
+      controlPath(h),
+      (_req, _gone, ack) => {
+        written = ack;
+        return new Promise(() => undefined); // never answers: only the close can settle it
+      },
+      () => undefined,
+    );
+    if (!server) throw new Error('no socket');
+    cleanup.push(() => server.close());
+    const client = net.connect(controlPath(h));
+    await new Promise<void>((resolve) => client.once('connect', resolve));
+    client.write(`${JSON.stringify({ v: 1, cmd: 'status', cwd: h, args: {} })}\n`);
+    await vi.waitFor(() => expect(written).not.toBeNull());
+    client.destroy();
+    await expect(written!).resolves.toBe(false);
+  }, 5_000);
 
   it('lives in the config folder (Unix socket) or a per-user pipe (Windows)', () => {
     expect(controlPath('/home/u', 'linux')).toBe('/home/u/.config/agent-tycoon/engine.sock');
@@ -564,6 +638,80 @@ describe('local control channel', () => {
     // D5: `--provider codex` reaches the engine's add.
     expect(await ask({ op: 'add', project: 'alpha', name: 'alpha-c', provider: 'codex', effort: 'high' })).toMatchObject({ ok: true });
     expect(actions[2]).toMatchObject({ action: 'add', name: 'alpha-c', role: 'worker', provider: 'codex', effort: 'high' });
+  });
+
+  it("S3-3: a token this daemon retired, or any unknown one once hashes were lost, is never the owner; another daemon's token still is", async () => {
+    const called: string[] = [];
+    const sent: Array<Record<string, unknown>> = [];
+    let lost = false;
+    const deps = {
+      names: () => ['alpha', 'alpha-a'],
+      projectAt: () => null,
+      agentOf: (t: string) => (t === 'live-token' ? 'alpha' : null),
+      wasOurs: (t: string) => lost || t === 'old-token',
+      isOwner,
+      workers: () => [{ name: 'alpha-a', project: 'alpha', role: 'worker' }],
+      engineAction: (r: { action: string }) => (called.push(r.action), Promise.resolve({ ok: true })),
+      stopAgents: () => (called.push('stop-agents'), { ok: true }),
+      send: (r: Record<string, unknown>) => (sent.push(r), Promise.resolve({ ok: true } as Reply)),
+    } as unknown as ControlDeps;
+    // Every request carries the valid owner token, as the CLI sent it before the fix.
+    const ask = (cmd: string, args: Record<string, unknown>, token?: string) =>
+      answerControl({ cmd, cwd: '/tmp', source: 'cli', ...(token && { token }), owner: OWNER, args }, deps);
+    const remove = { op: 'remove', name: 'alpha-a', purge: true };
+    const asAgent = await ask('worker', remove, 'live-token');
+    expect(asAgent).toMatchObject({ ok: false, code: 'forbidden' }); // a known agent: as today
+    // A retired token is not a live agent: it gets the one stale-token refusal, not the agent's reason.
+    expect(asAgent.error).not.toBe(STALE_TOKEN);
+    expect(await ask('worker', remove, 'old-token')).toEqual({ ok: false, code: 'forbidden', error: STALE_TOKEN });
+    expect(await ask('stop-agents', {}, 'old-token')).toEqual({ ok: false, code: 'forbidden', error: STALE_TOKEN });
+    expect(await ask('project', { op: 'remove', name: 'alpha' }, 'old-token')).toMatchObject({ code: 'forbidden' });
+    expect(called).toEqual([]);
+    // Otherwise what it is today: an unidentified caller.
+    await ask('send', { to: 'alpha', text: 'hi' }, 'old-token');
+    expect(sent.at(-1)?.from).toBe(UNIDENTIFIED_FROM);
+    // Another daemon's token (a runner's temp HOME started from an agent): the owner, as today.
+    expect(await ask('worker', remove, 'foreign-token')).toMatchObject({ ok: true });
+    expect(called).toEqual(['remove']);
+    // Hashes lost: any token this daemon does not know is refused; no token is still the owner.
+    lost = true;
+    expect(await ask('worker', remove, 'foreign-token')).toMatchObject({ code: 'forbidden' });
+    expect(await ask('stop-agents', {}, 'foreign-token')).toMatchObject({ code: 'forbidden' });
+    expect(called).toEqual(['remove']);
+    expect(await ask('worker', remove)).toMatchObject({ ok: true });
+    expect(await ask('worker', remove, 'live-token')).toEqual(asAgent);
+    expect(called).toEqual(['remove', 'remove']);
+  });
+
+  it("S3-11: job and codex --project: an agent's token names only its own project; the owner any", async () => {
+    const started: Array<[string, unknown]> = [];
+    const deps = {
+      names: () => ['alpha', 'alpha-a', 'beta'],
+      projectAt: () => null,
+      agentOf: (t: string) => ({ 'lead-token': 'alpha', 'worker-token': 'alpha-a' })[t] ?? null,
+      projectOf: (n: string) => (n === 'alpha-a' ? 'alpha' : n),
+      isOwner,
+      job: (r: { project: unknown }) => (started.push(['job', r.project]), { ok: true }),
+      codex: (r: { project: unknown }) => (started.push(['codex', r.project]), Promise.resolve({ ok: true } as Reply)),
+    } as unknown as ControlDeps;
+    const ask = (cmd: string, project: string, who: { token: string } | { owner: string }) =>
+      answerControl({ cmd, cwd: '/tmp', source: 'cli', ...who, args: { cmd: 'make', spec: '/s.md', project } }, deps);
+    for (const cmd of ['job', 'codex']) {
+      for (const token of ['lead-token', 'worker-token']) {
+        const r = await ask(cmd, 'beta', { token });
+        expect(r).toMatchObject({ ok: false, code: 'forbidden' });
+        expect(r.error).toBe(OTHER_PROJECT_WORK);
+        expect(await ask(cmd, 'alpha', { token })).toMatchObject({ ok: true }); // a Worker names its Lead's
+      }
+      expect(await ask(cmd, 'alpha-a', { token: 'lead-token' })).toMatchObject({ ok: true }); // its own Worker: alpha's
+      expect(await ask(cmd, 'beta', { owner: OWNER })).toMatchObject({ ok: true });
+      expect(await ask(cmd, 'gamma', { owner: OWNER })).toMatchObject({ code: 'unknown_project' });
+      expect(await ask(cmd, 'beta', { owner: 'not-the-owner' })).toMatchObject({ ok: true }); // unidentified: as today
+    }
+    expect(started).toEqual([
+      ['job', 'alpha'], ['job', 'alpha'], ['job', 'alpha'], ['job', 'beta'], ['job', 'beta'],
+      ['codex', 'alpha'], ['codex', 'alpha'], ['codex', 'alpha'], ['codex', 'beta'], ['codex', 'beta'],
+    ]);
   });
 });
 

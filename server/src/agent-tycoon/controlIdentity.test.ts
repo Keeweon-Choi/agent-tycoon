@@ -107,6 +107,41 @@ describe('SEC-CONTROL callerIdentity', () => {
     expect(callerIdentity(home, {}, { proc: other, pid: 10, platform: 'linux' }).owner).toBe(readOwnerToken(home));
   });
 
+  it('S3-3: a retired token of this daemon in the line is its own, never the owner token', () => {
+    const home = homeWithAgent(T1);
+    const file = path.join(configDirectory(home), 'agent-tokens.json');
+    const hash = (t: string) => createHash('sha256').update(t).digest('hex');
+    const T3 = 'c'.repeat(43);
+    fs.writeFileSync(file, JSON.stringify({ v: 1, tokens: { alpha: hash(T1) }, retired: [hash(T3)] }));
+    ensureOwnerToken(home);
+    // Its own environment (Linux and off it).
+    for (const platform of ['linux', 'darwin', 'win32'] as const)
+      expect(callerIdentity(home, { AGTY_AGENT_TOKEN: T3 }, { proc: fakeProc({}), pid: 10, platform })).toEqual({ token: T3 });
+    // An ancestor's: its own token if it has one, else nothing.
+    const proc = fakeProc({ 10: [7, {}], 7: [5, { AGTY_AGENT_TOKEN: T3 }], 5: [1, {}] });
+    const o = { proc, pid: 10, platform: 'linux' as const };
+    expect(callerIdentity(home, {}, o)).toEqual({});
+    expect(callerIdentity(home, { AGTY_AGENT_TOKEN: T2 }, o)).toEqual({ token: T2 });
+    // A live agent further up still names that agent, as today.
+    const both = fakeProc({ 10: [7, {}], 7: [5, { AGTY_AGENT_TOKEN: T3 }], 5: [1, { AGTY_AGENT_TOKEN: T1 }] });
+    expect(callerIdentity(home, {}, { proc: both, pid: 10, platform: 'linux' })).toEqual({ token: T1 });
+  });
+
+  it('S3-3: hashes lost (the mark) or a file there but unreadable: any token in the line keeps the owner token back', () => {
+    for (const content of [JSON.stringify({ v: 1, tokens: {}, lost: true }), '{"v":1,"tok', '[]']) {
+      const home = homeWithAgent(T1);
+      fs.writeFileSync(path.join(configDirectory(home), 'agent-tokens.json'), content);
+      const owner = ensureOwnerToken(home);
+      const proc = fakeProc({ 10: [5, {}], 5: [1, { AGTY_AGENT_TOKEN: T2 }] });
+      const o = { proc, pid: 10, platform: 'linux' as const };
+      expect(callerIdentity(home, { AGTY_AGENT_TOKEN: T2 }, { platform: 'darwin' })).toEqual({ token: T2 });
+      expect(callerIdentity(home, {}, o)).toEqual({});
+      expect(callerIdentity(home, { AGTY_AGENT_TOKEN: T2 }, o)).toEqual({ token: T2 });
+      // No token anywhere in the line: the owner, as today.
+      expect(callerIdentity(home, {}, { proc: fakeProc({ 10: [1, {}] }), pid: 10, platform: 'linux' })).toEqual({ owner });
+    }
+  });
+
   it('off Linux only the own environment counts; no owner-token file means no owner', () => {
     const home = homeWithAgent(T1);
     expect(callerIdentity(home, {}, { platform: 'win32' })).toEqual({});

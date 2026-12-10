@@ -319,6 +319,25 @@ describe('PushService', () => {
     expect(payload.url).toBe('/?agent=7');
   });
 
+  it('T-290: messages held long behind a dialog on the terminal are one ask push that opens the agent', async () => {
+    const t = setup();
+    const b = browser();
+    t.service.opened(t.send, 'dev-1');
+    t.service.onClientMessage(b.msg, t.send, true);
+    t.agents.broadcast({
+      type: 'officeEvent',
+      ts: new Date().toISOString(),
+      kind: 'send_held',
+      name: 'lead',
+      summary: 'lead waits on a dialog',
+    });
+    await flush();
+    expect(t.posts).toHaveLength(1);
+    const payload = JSON.parse(decrypt(t.posts[0].body, b.ua, b.auth).toString()) as PushPayload;
+    expect(payload.body).toContain('lead waits on a dialog');
+    expect(payload.url).toBe('/?agent=7');
+  });
+
   it('U2.1: a delegation waiting for approval, or a Worker that did not start, is an ask push that opens the project 작업실', async () => {
     const t = setup();
     const b = browser();

@@ -1800,13 +1800,14 @@ export class Office {
     this.mcp = mcp;
     this.publishApprovals();
     try {
-      this.control = await listenControl(file, (req, gone) =>
+      this.control = await listenControl(file, (req, gone, written) =>
         answerControl(req, {
           mcp: (agent, tool, input) => mcp.call(agent, tool, input),
           names: () => engine.names(),
           agentOf: (token) => engine.tokens.agentOf(token),
+          wasOurs: (token) => engine.tokens.wasOurs(token),
           permission: (agent, ask) => this.askPermission(agent, { ...ask, gone }),
-          subagentHook: (agent, event, on) => this.direct?.hook(agent, event, on) ?? null,
+          subagentHook: (agent, event, on) => this.direct?.hook(agent, event, on, written) ?? null,
           isOwner: (credential) => ownerTokenMatches(home, credential),
           projectOf: (name) => engine.projectOf(name),
           engineAction: (req) => engine.run(req, true, 'cli'),

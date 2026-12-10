@@ -7389,6 +7389,11 @@ components:
         type: { const: projectImportResult }
         requestId: { type: string }
         batchId: { type: string }
+        error:
+          type: string
+          description: |
+            S1 'stepup': a remote session without a fresh step-up asked for an
+            import; nothing was imported (rows empty).
         rows:
           type: array
           items: { $ref: '#/components/schemas/ProjectImportItemResult' }

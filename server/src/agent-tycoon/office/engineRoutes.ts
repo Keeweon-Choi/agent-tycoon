@@ -98,6 +98,7 @@ export function engineRoutes(
           msg.folder,
           msg.rows as ProjectImportRow[],
           privileged,
+          stepUp,
         )
         .then((result) => send({ ...result }));
     return true;

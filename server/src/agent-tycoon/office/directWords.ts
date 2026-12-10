@@ -5,10 +5,17 @@
  * SubagentStart gives the sub-agent a mark of its own (8 fresh hex digits, made here, kept only in
  * memory) and the note that only hook context beginning with `⟨owner <mark>⟩` is the owner's. Words the
  * owner writes to that run while it runs wait here for its next hook (any tool call's PostToolUse, or
- * SubagentStop) and go out as that hook's additionalContext, once: taken out of the list before they
- * are handed over. Words that cannot go that way (no mark: a Lead started without these hooks, or a
- * daemon restarted since; the run ended; the mark leaked) go to the spawner as today's relay
- * (Messenger.send with `run`), also taken out of the list first: one way or the other, never both.
+ * SubagentStop) and go out as that hook's additionalContext. They stay waiting until the answer that
+ * carries them was written to the hook's socket, then are taken out of the list and delivered. A failed
+ * hand-over leaves them waiting for the next hook. Words that cannot go that way (no mark: a Lead
+ * started without these hooks, or a daemon restarted since; the run ended; the mark leaked) go to the
+ * spawner as today's relay (Messenger.send with `run`), also taken out of the list first.
+ * ponytail: a written answer does not prove that the CLI printed it or Claude Code used it (the CLI gives
+ * up after 5 s: a write that lands just then counts as delivered and the words are lost); a hook receipt
+ * (or its record in the transcript) is the upgrade path. If the daemon dies between that write and the
+ * save, the words remain in the file and a restart relays them too, so the sub-agent may get them twice.
+ * A caller that stops without reading a large answer keeps its words handed over until the socket's own
+ * timeout ends it (minutes); they wait again after that.
  *
  * The mark is never logged, never sent to a page and never written to disk. Should it show up in a
  * record of that session's transcripts other than a hook's own (its stdout, its context and the system
@@ -24,6 +31,8 @@ import {
   DIRECT_LEAD_GRACE_MS,
   DIRECT_MARKS_MAX,
   DIRECT_RELAY_TRIES,
+  DIRECT_SCAN_BYTES,
+  DIRECT_SHAPE_MAX,
   DIRECT_STATES_MAX,
   DIRECT_SWEEP_MS,
   DIRECT_WAIT_MAX_MS,
@@ -93,34 +102,75 @@ export const ownerNote = (mark: string): string =>
 export const ownerWords = (mark: string, text: string): string =>
   `⟨owner ${mark}⟩ ${text.replaceAll('⟨', '〈')}`;
 
-/** A system line Claude Code makes of a hook's additionalContext (`PostToolUse:Bash hook additional context: …`). */
-const HOOK_CONTEXT_LINE = /^[A-Za-z]+(?::\S+)? hook additional context: /;
+/** The line Claude Code makes of a hook's additionalContext (`PostToolUse:Bash hook additional context: …`):
+ *  a system message's text, or (SubagentStop's, which the sub-agent answers in a new turn) a user message's
+ *  text inside a system reminder (Claude Code 2.1.339 transcripts). */
+const HOOK_CONTEXT_LINE = /^(?:<system-reminder>\n)?[A-Za-z]+(?::\S+)? hook additional context: /;
+const HOOK_ATTACHMENTS = new Set(['hook_additional_context', 'hook_success']);
 
-/** Whether a transcript record is a hook's own: its output, its context, or the system line made of it. */
-export function hookRecord(line: string): boolean {
-  let r: {
-    type?: unknown;
-    attachment?: { type?: unknown };
-    message?: { role?: unknown; content?: unknown };
-  };
+type Rec = {
+  type?: unknown;
+  attachment?: { type?: unknown };
+  message?: { role?: unknown; content?: unknown };
+} & Record<string, unknown>;
+
+/**
+ * What of a transcript record is not a hook's own, as JSON: where the leak scan looks for a mark. A hook's own:
+ * a hook attachment's `attachment` and `rendered` (its output, its context), and in an `api-request-blob` of
+ * role system or user each block whose `text` is a string that begins with a hook context line (Claude Code's
+ * copy of that context in a request; the first one of a sub-agent holds it beside `tool_addition` blocks).
+ * Everything else stays: another block of any type (a `tool_addition`'s description too), another field of
+ * the record, any other record. A line that is not JSON comes back as it is.
+ */
+export function outsideHooks(line: string): string {
+  let r: Rec;
   try {
-    r = JSON.parse(line) as typeof r;
+    r = JSON.parse(line) as Rec;
   } catch {
-    return false;
+    return line;
   }
-  if (r?.type === 'attachment')
-    return (
-      r.attachment?.type === 'hook_additional_context' || r.attachment?.type === 'hook_success'
-    );
+  if (!r || typeof r !== 'object') return line;
+  if (r.type === 'attachment' && HOOK_ATTACHMENTS.has(r.attachment?.type as string)) {
+    const { attachment: _a, rendered: _r, ...rest } = r;
+    return JSON.stringify(rest);
+  }
+  const m = r.message;
   if (
-    r?.type !== 'api-request-blob' ||
-    r.message?.role !== 'system' ||
-    !Array.isArray(r.message.content)
+    r.type !== 'api-request-blob' ||
+    (m?.role !== 'system' && m?.role !== 'user') ||
+    !Array.isArray(m.content)
   )
-    return false;
-  return (r.message.content as { text?: unknown }[]).every(
-    (b) => typeof b?.text === 'string' && HOOK_CONTEXT_LINE.test(b.text),
+    return line;
+  const content = (m.content as { text?: unknown }[]).filter(
+    (b) => !(typeof b?.text === 'string' && HOOK_CONTEXT_LINE.test(b.text)),
   );
+  return JSON.stringify({ ...r, message: { ...m, content } });
+}
+
+/** A record field that names a kind (`api-request-blob`, `tool_addition`): anything else is logged as `?`. */
+const KIND_NAME = /^[A-Za-z_-]{1,40}$/;
+
+/** What kind of record a line is, for the log, never its text: its type, message role, block types, attachment type. */
+export function recordShape(line: string): string {
+  let r: Rec;
+  try {
+    r = JSON.parse(line) as Rec;
+  } catch {
+    return 'not JSON';
+  }
+  const name = (v: unknown) => (typeof v === 'string' && KIND_NAME.test(v) ? v : '?');
+  const c = r?.message?.content;
+  return [
+    `type ${name(r?.type)}`,
+    r?.message && `role ${name(r.message.role)}`,
+    Array.isArray(c)
+      ? `blocks ${c.map((b: { type?: unknown } | null) => name(b?.type)).join('+')}`
+      : c !== undefined && `content ${typeof c}`,
+    r?.attachment && `attachment ${name(r.attachment.type)}`,
+  ]
+    .filter(Boolean)
+    .join(', ')
+    .slice(0, DIRECT_SHAPE_MAX);
 }
 
 /**
@@ -130,7 +180,13 @@ export function hookRecord(line: string): boolean {
  */
 export class LeakScan {
   private readonly at = new Map<string, number>();
-  constructor(private readonly transcript: string) {
+  /** Whether the last look left whole lines unread in some file (it reads at most `maxBytes` of each, and
+   *  stops opening changed files once it has read that much altogether). */
+  behind = false;
+  constructor(
+    private readonly transcript: string,
+    private readonly maxBytes = DIRECT_SCAN_BYTES,
+  ) {
     for (const f of this.files()) this.at.set(f, size(f));
   }
 
@@ -148,32 +204,67 @@ export class LeakScan {
     return [this.transcript, ...subs];
   }
 
-  /** The `marks` found since the last look in a record that is not a hook's own. */
-  scan(marks: string[]): Set<string> {
-    const found = new Set<string>();
+  /** The `marks` found since the last look in a record that is not a hook's own, each with that record's shape. */
+  scan(marks: string[]): Map<string, string> {
+    const found = new Map<string, string>();
+    this.behind = false;
+    let read = 0;
     for (const f of this.files()) {
       const end = size(f);
       let from = this.at.get(f) ?? 0;
       if (end < from) from = 0; // rewritten
       if (end === from) continue;
-      let buf: Buffer;
+      // ponytail: files further down wait for the next look; a session whose transcripts grow by more than the bound between two looks keeps its words waiting until the run ends (then the relay takes them).
+      if (read >= this.maxBytes) {
+        this.behind = true;
+        continue;
+      }
+      let got: { lines: Buffer; read: number };
       try {
-        const fd = fs.openSync(f, 'r');
-        try {
-          buf = Buffer.alloc(end - from);
-          fs.readSync(fd, buf, 0, buf.length, from);
-        } finally {
-          fs.closeSync(fd);
-        }
+        got = wholeLines(f, from, end, this.maxBytes);
       } catch {
         continue;
       }
-      const whole = buf.lastIndexOf(0x0a) + 1; // a line still being written waits for the next look
-      this.at.set(f, from + whole);
-      for (const line of buf.subarray(0, whole).toString('utf8').split('\n'))
-        for (const m of marks) if (line.includes(m) && !hookRecord(line)) found.add(m);
+      read += got.read;
+      this.at.set(f, from + got.lines.length);
+      if (from + got.read < end) this.behind = true;
+      for (const line of got.lines.toString('utf8').split('\n'))
+        for (const m of marks)
+          if (!found.has(m) && line.includes(m) && outsideHooks(line).includes(m))
+            found.set(m, recordShape(line));
     }
     return found;
+  }
+}
+
+/**
+ * The whole lines of `f` from `from` (before `end`): those within `max` bytes, or, when the first line alone
+ * is longer, that line and any whole lines in the chunk that ends it, read on to that chunk. `read`: how far it
+ * read. A line without its newline yet (still being written, or cut at `max`) is left for the next look, which
+ * starts at its beginning.
+ */
+function wholeLines(f: string, from: number, end: number, max: number): { lines: Buffer; read: number } {
+  const fd = fs.openSync(f, 'r');
+  try {
+    const chunk = (at: number) => {
+      const b = Buffer.alloc(Math.min(end - at, max));
+      return b.subarray(0, fs.readSync(fd, b, 0, b.length, at));
+    };
+    const chunks = [chunk(from)];
+    let read = chunks[0].length;
+    let whole = chunks[0].lastIndexOf(0x0a) + 1;
+    // ponytail: one line longer than `max` is read whole in one look (a 1.3 MB request blob is the longest seen).
+    while (whole === 0 && from + read < end) {
+      const more = chunk(from + read);
+      if (!more.length) break;
+      const nl = more.lastIndexOf(0x0a);
+      if (nl >= 0) whole = read + nl + 1;
+      chunks.push(more);
+      read += more.length;
+    }
+    return { lines: Buffer.concat(chunks).subarray(0, whole), read };
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -202,6 +293,8 @@ export class DirectWords {
   /** Words a sub-agent took, not yet told to the agent that started it (leadLine). ponytail: in memory
    *  only, so a daemon restart between the two leaves that agent untold. */
   private told: (DirectWord & { endSeen?: number })[] = [];
+  /** Words in a hook answer whose write has not settled yet: neither another hook nor the relay takes them. */
+  private readonly handing = new Set<DirectWord>();
   private timer: NodeJS.Timeout | null = null;
   private sweeping: Promise<void> | null = null;
 
@@ -213,10 +306,10 @@ export class DirectWords {
 
   /** A hook of `to`'s session: inside its sub-agent (what that sub-agent reads), or its own at a run's end
    *  (what `to` should know the owner wrote to that run directly); null when there is nothing. */
-  hook(to: string, event: string, on: HookTarget): string | null {
+  hook(to: string, event: string, on: HookTarget, written?: Promise<boolean>): string | null {
     if ('agent' in on) {
       if (event === 'SubagentStart') return this.start(to, on.agent);
-      if (event === 'PostToolUse' || event === 'SubagentStop') return this.take(to, on.agent);
+      if (event === 'PostToolUse' || event === 'SubagentStop') return this.take(to, on.agent, written);
       return null;
     }
     if ('spawn' in on ? event !== 'PostToolUse' : event !== 'UserPromptSubmit') return null;
@@ -243,31 +336,54 @@ export class DirectWords {
     return m.leaked ? null : ownerNote(m.mark);
   }
 
-  /** The words waiting for `agent`, taken: nothing to read (no file opened) when none wait. */
-  private take(to: string, agent: string): string | null {
-    const mine = this.words.filter((w) => w.to === to && w.agent === agent);
+  /** The words waiting for `agent`: without `written`, taken at once; with it, only once the hook answer was written. */
+  private take(to: string, agent: string, written?: Promise<boolean>): string | null {
+    const mine = this.words.filter((w) => w.to === to && w.agent === agent && !this.handing.has(w));
     if (!mine.length) return null;
     const m = this.marks.get(key(to, agent));
     if (!m || this.leaked(to, agent)) {
       void this.sweep();
       return null;
     }
+    if (m.scan.behind) return null; // records not looked at yet: the words wait for a later hook (or the relay)
+    const context = mine.map((w) => ownerWords(m.mark, w.text)).join('\n\n');
+    if (!written) {
+      this.deliver(mine);
+      return context;
+    }
+    for (const w of mine) this.handing.add(w);
+    const settled = (ok: boolean) => {
+      for (const w of mine) this.handing.delete(w);
+      if (ok) this.deliver(mine);
+      else {
+        this.d.log(
+          `[agty engine] ${JSON.stringify(to).slice(0, 66)}: a hand-over to its sub-agent's hook did not arrive; its messages wait for the next hook`,
+        );
+      }
+    };
+    void written.then(settled, () => settled(false));
+    return context;
+  }
+
+  /** Finish a hand-over that reached its hook, taking the words as the old direct path did. */
+  private deliver(mine: DirectWord[]): void {
     this.words = this.words.filter((w) => !mine.includes(w));
     this.save();
     for (const w of mine) this.note(w, 'delivered');
     this.told.push(...mine);
     this.arm();
-    return mine.map((w) => ownerWords(m.mark, w.text)).join('\n\n');
   }
 
   /** Whether `to`'s mark for `agent` showed up outside a hook's records (looked for now). */
   private leaked(to: string, agent: string): boolean {
     const m = this.marks.get(key(to, agent));
     if (!m) return false;
-    if (!m.leaked && m.scan.scan([m.mark]).size) {
+    const shape = m.leaked ? undefined : m.scan.scan([m.mark]).get(m.mark);
+    if (shape !== undefined) {
       m.leaked = true;
+      // The kind of record that closed it, never its text: how a new Claude Code shape shows itself.
       this.d.log(
-        `[agty engine] ${JSON.stringify(to).slice(0, 66)}: a sub-agent's owner mark showed up in its transcripts; its messages go through the agent from now on`,
+        `[agty engine] ${JSON.stringify(to).slice(0, 66)}: a sub-agent's owner mark showed up in its transcripts (${shape.replaceAll(m.mark, '?')}); its messages go through the agent from now on`,
       );
     }
     return !!m.leaked;
@@ -326,6 +442,7 @@ export class DirectWords {
         );
     }
     for (const w of [...this.words]) {
+      if (this.handing.has(w)) continue;
       if (now - w.created >= DIRECT_WAIT_MAX_MS && this.words.includes(w)) {
         this.words = this.words.filter((x) => x !== w);
         this.save();

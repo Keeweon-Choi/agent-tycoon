@@ -137,11 +137,18 @@ describe('T-95: the failed-renew notice', () => {
     expect(subagentsLeft(1, [])).toBe('서브에이전트 1개가 끝나지 않아 새 대화로 넘기지 않았어요');
   });
 
-  it('terminal: not said (the messenger cannot type into a terminal; a queued notice would arrive stale)', async () => {
+  it('terminal: refused at once to the agent that asked (S1b-7), with no record, event or notice', async () => {
     const t = rig({ kind: 'interactive' });
-    await t.run();
-    expect(t.events[0]).toMatchObject({ ok: false, code: 'terminal' });
+    expect(t.r.request('alpha', 'HANDOFF', 'cli', '/w/handoff.md')).toEqual({
+      ok: false,
+      code: 'terminal',
+      error: '터미널에서 열린 대화는 여기서 넘길 수 없어요',
+    });
+    expect(t.r.has('alpha')).toBe(false);
+    await new Promise((res) => setTimeout(res, 60)); // a run would have ended by now
+    expect(t.events).toEqual([]);
     expect(t.told).toEqual([]);
+    expect(fs.existsSync(kept(t.home))).toBe(false);
   });
 
   it('queue_failed: said once, the kept copy named', async () => {
@@ -446,6 +453,41 @@ describe('T-95: the failed-renew notice', () => {
     expect(d.logs.filter((l) => l.includes('taken back'))).toEqual([]);
     d.r.cancel('alpha');
     await vi.waitFor(() => expect(d.events).toHaveLength(2));
+  });
+
+  // S1b-1: the handoff waits in the inbox, which only a start hook delivers.
+  it('a renew settled as started after the fact (restart, or a start that gave up) delivers its inbox', () => {
+    const now = { name: 'alpha', sessionId: 'new2' } as unknown as ProjectRecord;
+    const started: string[] = [];
+    const restart = rig({ find: () => now, started: (n) => started.push(n) });
+    queued(restart.home, { phase: 'starting' }); // the registry took the new id before the restart
+    restart.r.resume();
+    expect(restart.events[0]).toMatchObject({ ok: true, session_id: 'new2' });
+    expect(started).toEqual(['alpha']);
+
+    started.length = 0;
+    const late = rig({ started: (n) => started.push(n) });
+    queued(late.home, { phase: 'starting', failed: { code: 'start_failed', error: 'x', at: 1 } });
+    late.r.recovered(now, 'new2');
+    expect(started).toEqual(['alpha']);
+    late.r.recovered(now, 'new2'); // no record left: no second delivery from here
+    expect(started).toEqual(['alpha']);
+  });
+
+  // S1b-9: a dependency that throws in steps 1-2 ended the run silently, its record left waiting.
+  it.each([
+    ['the sub-agent count', { subagents: () => { throw new Error('boom'); } }],
+    ['the first message', { compose: () => Promise.reject(new Error('boom')) }],
+  ] as Array<[string, Partial<RenewalsDeps>]>)('a throw from %s ends the renew as engine_error, kept and told', async (_what, over) => {
+    const t = rig(over);
+    expect(t.r.request('alpha', 'HANDOFF', 'cli', '/w/handoff.md')).toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.events).toHaveLength(1), { timeout: 1000 });
+    expect(t.events[0]).toMatchObject({ ok: false, code: 'engine_error' });
+    expect(t.r.has('alpha')).toBe(false);
+    expect(fs.readdirSync(kept(t.home))).toEqual(['alpha.json.failed']);
+    expect(t.told).toHaveLength(1);
+    expect(t.told[0][1]).toContain('(engine_error)');
+    expect(t.logs.some((l) => l.includes('Error: boom'))).toBe(true);
   });
 
   it('success and a cancel before queuing tell nobody', async () => {

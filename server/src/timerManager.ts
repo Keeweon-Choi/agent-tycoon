@@ -64,6 +64,26 @@ export function clearAgentActivity(
   agents.broadcast({ type: 'agentStatus', id: agentId, status: 'active' });
 }
 
+/** The agent goes on in another conversation (renew, /clear, /resume): the old one's background
+ *  spawns are not its own (their sidecars live under the old session, so the renew's count took
+ *  them as running for ever, S8-2). Drop them and their Subtasks; call before clearAgentActivity,
+ *  which would otherwise re-send them. */
+export function forgetSpawns(agent: AgentState, agentId: number, agents: AgentStateStore): void {
+  for (const toolId of agent.backgroundAgentToolIds) {
+    agent.activeToolIds.delete(toolId);
+    agent.activeToolStatuses.delete(toolId);
+    agent.activeToolNames.delete(toolId);
+    agent.activeToolDescs.delete(toolId);
+    agent.activeSubagentToolIds.delete(toolId);
+    agent.activeSubagentToolNames.delete(toolId);
+    agents.broadcast({ type: 'subagentClear', id: agentId, parentToolId: toolId });
+  }
+  agent.backgroundAgentToolIds.clear();
+  agent.backgroundTaskIds = undefined;
+  agent.teammateSpawnToolIds = undefined;
+  agent.spawnSidecars = undefined;
+}
+
 export function cancelWaitingTimer(
   agentId: number,
   waitingTimers: Map<number, ReturnType<typeof setTimeout>>,

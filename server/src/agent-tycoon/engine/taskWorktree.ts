@@ -275,10 +275,23 @@ export async function answerWorktree(
   who: { by: string; agent: string | null; project: string | null },
 ): Promise<Reply> {
   const str = (x: unknown) => (typeof x === 'string' && x ? x : undefined);
+  // T-294: a token's agent with no project is not the owner (a null scope is the owner's reach).
+  if (who.agent && !who.project) return refuse('no_project', '어느 프로젝트의 에이전트인지 모릅니다');
   const scope = who.agent ? who.project : null;
   if (a.op === 'new') {
     const taskId = str(a.task);
     if (!taskId) return refuse('usage', `사용법: ${CLI_NAME} worktree new --task <작업 id> [--assign <에이전트>] [--base <브랜치>] [--branch <종류/영역-하는일>]`);
+    // T-294 (T-282's review, F1): an agent that is not its project's Lead makes a worktree only for a Task assigned
+    // to it and gives it to nobody but itself (mayWriteTask's own-Task rule, tasks.ts). An unknown Task and another
+    // project's keep worktreeForTask's own refusals.
+    if (who.agent) {
+      const me = d.roster().find((x) => x.name === who.agent);
+      const t = d.tasks.get(taskId);
+      const own = !!me?.assignmentId && t?.assignee?.assignmentId === me.assignmentId;
+      const to = str(a.assign);
+      if (me?.role !== 'lead' && t && t.project === scope && (!own || (to !== undefined && to !== who.agent)))
+        return refuse('forbidden', koText('worktree_not_own_task'));
+    }
     const r = await worktreeForTask(
       d,
       {

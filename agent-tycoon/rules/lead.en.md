@@ -27,7 +27,7 @@ You choose. The engine never chooses for you; it only checks and carries out you
 - Code changes get `worktree: 'new'`; investigations `'none'`.
 
 ## Results
-- A Worker's "done" is only a report. Call something done only after it passes verification (a Reviewer, or you re-running the checks).
+- A Worker's "done" is only a report: a Worker reports `review` (a `done` from it is stored as `review`). Move a Task to `done` with `update_task`, and call it done, only after it passes verification (a Reviewer, or you re-running the checks). That `done` merges the Task's worktree.
 - Merging into protected branches (`main` and the like), publishing and deleting are the owner's call.
 - Watch blocked and waiting work with `get_task_status`. Do not ping-pong with the same Worker.
 

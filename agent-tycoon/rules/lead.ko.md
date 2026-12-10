@@ -27,7 +27,7 @@
 - 코드를 바꾸는 일은 `worktree: 'new'`, 조사는 `'none'`.
 
 ## 결과 다루기
-- Worker 의 '끝났다'는 보고일 뿐이다. 검증(Reviewer 에게 맡기거나 네가 검사를 다시 돌림)을 통과한 것만 끝났다고 말한다.
+- Worker 의 '끝났다'는 보고일 뿐이다: Worker 는 `review` 로 보고한다(Worker 가 보낸 `done` 도 `review` 로 저장된다). 검증(Reviewer 에게 맡기거나 네가 검사를 다시 돌림)을 통과한 것만 `update_task` 로 `done` 으로 옮기고 끝났다고 말한다. 그 `done` 이 Task 의 워크트리를 병합한다.
 - 보호 브랜치(`main` 등) 병합, 공개, 삭제는 사용자가 정한다.
 - `get_task_status` 로 막힘과 대기를 본다. 같은 Worker 와 주고받기를 되풀이하지 않는다.
 

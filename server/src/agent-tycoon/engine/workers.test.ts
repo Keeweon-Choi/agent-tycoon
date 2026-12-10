@@ -713,6 +713,20 @@ describe('D3b: promoting a Worker to its project’s Lead', () => {
     expect(fs.existsSync(cfgFile(r.home, 'lead-history.json'))).toBe(false);
   });
 
+  // S1b-2: a failed-start renew record is kept under the name; a swap would leave it on the other agent.
+  it.each(['alpha-a', 'alpha'])('refused while a renew of %s could not start its new conversation', async (stuck) => {
+    const r = seated();
+    const e = r.boot();
+    await r.act(e, 'start', 'alpha');
+    fs.mkdirSync(cfgFile(r.home, 'renewals'), { recursive: true });
+    const failed = { code: 'start_failed', error: 'x', at: Date.now() };
+    const rec = { v: 1, name: stuck, message: 'H', source: 'cli', requestedAt: Date.now(), phase: 'starting', oldSessionId: 'old', failed };
+    fs.writeFileSync(cfgFile(r.home, 'renewals', `${stuck}.json`), JSON.stringify(rec));
+    const was = ids(r.home);
+    expect(await r.act(e, 'promote', 'alpha-a')).toMatchObject({ ok: false, error: koText('renew_failed_start', { name: stuck }) });
+    expect(ids(r.home)).toEqual(was);
+  });
+
   // T-216: the Lead swap's `swapping` is never set without `running` (engine.run adds both before
   // its first await; rename and the queue's own holders too), so a wake meets the busy refusal.
   it('T-216: a wake while a promote holds a resting Lead is refused as busy', async () => {

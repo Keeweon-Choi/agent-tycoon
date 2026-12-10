@@ -771,6 +771,41 @@ export const SERVER_TEXT = {
     ko: "'{task}' 는 다른 프로젝트의 작업이에요",
     en: "'{task}' is a task of another project.",
   },
+  // S4-2 (tasks.ts mayWriteTask): what an agent other than its project's Lead may not write, over MCP and `agty task`.
+  task_write_not_assignee: {
+    ko: '리드가 아닌 에이전트는 자기에게 맡겨진 작업만 바꿀 수 있어요. 다른 작업은 리드에게 알려 주세요',
+    en: "Only the task's assignee and the project's Lead may change it. Tell your Lead about other tasks.",
+  },
+  task_write_fields: {
+    ko: '맡은 작업에서는 상태·메모·확인 방법(--status, --note, --check-…)만 바꿀 수 있어요. 나머지는 리드에게 부탁하세요',
+    en: 'On a task assigned to you, only its status, note and check can change. Ask your Lead for the rest.',
+  },
+  task_write_add: {
+    ko: '새 작업은 리드에게 가는 제안(proposed)으로만 추가돼요. 제목과 설명만 적어 다시 추가하세요(상태·담당·메모 같은 나머지는 리드가 정해요)',
+    en: 'A new task is added only as a proposal to your Lead. Add it again with its title and detail only; your Lead sets the rest.',
+  },
+  task_write_proposed: {
+    ko: '제안(proposed)을 다른 상태로 옮기는 건 리드가 정해요',
+    en: 'Your Lead decides whether a proposal moves on from proposed.',
+  },
+  task_write_import: {
+    ko: '작업 목록 가져오기는 리드와 주인만 해요. 새 작업은 하나씩 제안하세요(task add)',
+    en: 'Only the Lead and the owner import tasks. Propose new tasks one at a time.',
+  },
+  // S4-3: a non-Lead agent's `done` is kept as `review` (no merge until its Lead or the owner closes it).
+  task_done_as_review: {
+    ko: '리드가 아닌 에이전트의 done 은 review 로 저장했어요. 리드나 주인이 확인하고 done 으로 닫아요(그때 머지돼요)',
+    en: 'Stored as review: a done from an agent other than the Lead waits for the Lead or the owner to check it and close it (which merges it).',
+  },
+  // T-294 (taskWorktree.ts answerWorktree): `agty worktree new` with the token of an agent that is not the Lead.
+  worktree_not_own_task: {
+    ko: '리드가 아닌 에이전트는 자기에게 맡겨진 작업의 worktree 만 만들 수 있고, 자기에게만 배정할 수 있어요. 다른 작업은 리드에게 부탁하세요',
+    en: 'An agent other than the Lead makes a worktree only for a task assigned to it, and only for itself. Ask your Lead for other tasks.',
+  },
+  task_write_no_lead: {
+    ko: '프로젝트에 제안을 받을 리드가 없어요',
+    en: 'Your project has no Lead to propose to.',
+  },
   agent_other_project: {
     ko: "'{name}' 는 {project} 의 에이전트가 아니에요",
     en: "'{name}' is not an agent of {project}.",
@@ -981,6 +1016,10 @@ export const SERVER_TEXT = {
     ko: "'{name}': 이미 새 대화로 넘기는 중이에요",
     en: "'{name}': already moving to a new conversation.",
   },
+  renew_terminal: {
+    ko: '터미널에서 열린 대화는 여기서 넘길 수 없어요',
+    en: 'A conversation open in a terminal cannot be moved from here.',
+  },
   project_busy_quoted: {
     ko: "'{name}': 이미 다른 조작이 진행 중이에요",
     en: "'{name}': another action is already running.",
@@ -1032,6 +1071,10 @@ export const SERVER_TEXT = {
   project_renewing: {
     ko: '{name}: 새 대화로 넘기는 중이에요',
     en: '{name}: moving to a new conversation.',
+  },
+  renew_failed_start: {
+    ko: '{name}: 새 대화로 넘기기가 끝나지 않았어요. {name} 을(를) 먼저 다시 켜 주세요',
+    en: '{name}: its move to a new conversation did not finish. Start {name} again first.',
   },
   already_lead: {
     ko: "'{name}'은(는) 이미 Lead 예요: Lead 로 바꿀 수 있는 것은 Worker 예요",
@@ -1513,6 +1556,10 @@ export const SERVER_TEXT = {
   ev_send_input_wait: {
     ko: '{to} 입력칸에 글이 남아 있어 메시지 {n}개가 기다려요 · 터미널에서 Enter 를 누르거나 글을 지워 주세요',
     en: '{n} message(s) to {to} wait: its input box still holds text · press Enter in its terminal or clear it',
+  },
+  ev_send_held: {
+    ko: '{to}에게 확인이 필요해서 메시지 {n}개가 기다려요 · 터미널 아이콘으로 열어 창에 답해 주세요',
+    en: '{n} message(s) to {to} wait: it needs attention · open the terminal icon and answer the window there',
   },
   ev_send_lost: {
     ko: '{to}에게 보낸 메시지 대신 다른 입력이 들어가서 한 번 더 보내요',

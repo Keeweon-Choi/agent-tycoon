@@ -17,6 +17,7 @@
  * Results are JSON objects; a refusal is `{ error: { code, message } }` with a
  * stable English code. Long lists take a `cursor`.
  */
+import { SERVER_TEXT } from '../../../../core/src/agent-tycoon/serverText.js';
 import type { BoardTask } from '../../../../core/src/messages.js';
 import { SEND_TEXT_MAX } from '../chatSend.js';
 import { type AgentQueries, QUERY_TOOLS } from './agentQueries.js';
@@ -25,8 +26,8 @@ import { Delegator, LIMITS, MCP_SOURCE } from './delegation.js';
 import type { GroupPost } from './groupMessages.js';
 import { roomMentions } from './groupMessages.js';
 import type { GroupRoom } from './groups.js';
-import type { TaskStore } from './tasks.js';
-import { STATUSES } from './tasks.js';
+import type { TaskStore, TaskWrite } from './tasks.js';
+import { doneAsReview, mayWriteTask, STATUSES, taskWriteCode } from './tasks.js';
 
 /** One agent as the engine knows it (Engine.roster). */
 export interface RosterAgent {
@@ -348,22 +349,23 @@ export class McpTools {
       const parent = this.task(me, input.parentTaskId);
       if ('error' in parent) return parent;
     }
-    // A Worker's task is a proposal addressed to its Lead (the Lead decides).
-    const lead = me.role === 'lead' ? null : mine.find((a) => a.role === 'lead');
-    if (me.role !== 'lead' && !lead?.assignmentId)
-      return fail('no_lead', 'your project has no Lead to propose to');
+    // A Worker's task is a proposal addressed to its Lead (the Lead decides): mayWriteTask makes it one.
+    const lead = me.role === 'lead' ? null : (mine.find((a) => a.role === 'lead') ?? null);
+    const fields = this.mayWrite(me, {
+      op: 'add',
+      fields: {
+        title,
+        ...(typeof input.detail === 'string' && input.detail && { detail: input.detail }),
+        ...(typeof input.parentTaskId === 'string' && { parentId: input.parentTaskId }),
+      },
+      lead,
+    });
+    if ('error' in fields) return fields;
     // E1.6: a Lead's own Task has no pair, so it counts against itself (LEAD_TASK_RATE, per caller).
     const slot = this.reserve(me.name, [lead?.name ?? me.name], lead ? RATE : LEAD_TASK_RATE);
     if (typeof slot !== 'function') return slot;
     const r = this.d.tasks.add(
-      {
-        project: me.project,
-        title,
-        ...(typeof input.detail === 'string' && input.detail && { detail: input.detail }),
-        ...(typeof input.parentTaskId === 'string' && { parentId: input.parentTaskId }),
-        status: lead ? 'proposed' : 'todo',
-        ...(lead && { assignee: { assignmentId: lead.assignmentId, name: lead.name } }),
-      },
+      { project: me.project, status: 'todo', ...fields },
       me.name,
       this.now(),
       { createdBy: `agent:${me.name}` },
@@ -380,8 +382,6 @@ export class McpTools {
     const t = this.task(me, input.taskId);
     if ('error' in t) return t;
     const assignee = !!me.assignmentId && t.assignee?.assignmentId === me.assignmentId;
-    if (!assignee && me.role !== 'lead')
-      return fail('forbidden', "only the task's assignee and the project's Lead may update it");
     const fields: Record<string, unknown> = {};
     if (input.status !== undefined) {
       if (!(STATUSES as readonly unknown[]).includes(input.status))
@@ -395,15 +395,25 @@ export class McpTools {
     // T-182: 확인 방법; the store checks its shape (a bad one comes back as a refusal).
     if (input.check !== undefined) fields.check = input.check;
     if (!Object.keys(fields).length) return fail('bad_input', 'give status, note or check');
-    const r = this.d.tasks.update(t.id, fields, me.name, this.now());
+    const write = this.mayWrite(me, { op: 'update', fields, task: t });
+    if ('error' in write) return write;
+    const r = this.d.tasks.update(t.id, write, me.name, this.now());
     if (!r.ok) return fail(String(r.code ?? 'refused'), String(r.error ?? ''));
-    // C4: the assignee handing its work back (review, done) is a report, a room's one line.
-    if (assignee && !r.unchanged && (fields.status === 'review' || fields.status === 'done') && t.status !== fields.status)
-      this.d.delegation?.event('task_report', { name: me.project, from: me.name, task: t.id, status: fields.status });
+    // C4: the assignee handing its work back (review, done) is a report, a room's one line: what was stored.
+    const status = write.status;
+    if (assignee && !r.unchanged && (status === 'review' || status === 'done') && t.status !== status)
+      this.d.delegation?.event('task_report', { name: me.project, from: me.name, task: t.id, status });
     return {
       status: r.unchanged ? 'unchanged' : 'updated',
       task: brief(r.task as BoardTask, this.d.roster()),
+      ...(doneAsReview(fields, write) && { notice: SERVER_TEXT.task_done_as_review.en }),
     };
+  }
+
+  /** S4-2: mayWriteTask, the rule `agty task` applies too; a refusal as this tool's failure. */
+  private mayWrite(me: RosterAgent, w: TaskWrite): Record<string, unknown> | Failure {
+    const r = mayWriteTask({ lead: me.role === 'lead', assignmentId: me.assignmentId }, w);
+    return typeof r === 'string' ? fail(taskWriteCode(r), SERVER_TEXT[r].en) : r;
   }
 
   private taskStatus(me: RosterAgent, input: Record<string, unknown>): Result {

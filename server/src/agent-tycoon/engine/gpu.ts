@@ -40,6 +40,8 @@ const STALE_ADMIT_MS = 60_000;
 /** B3.2: how long a pid backend trusts an owner's start time once read (PowerShell takes ~1 s on Windows). */
 const PSTART_RECHECK_MS = 30_000;
 export const GPU_POLL_MS = 2_000;
+/** A lone head that does not fit beside desktop use starts after this bounded live-VRAM wait. */
+export const GPU_LIVE_WAIT_MAX_MS = 5 * 60_000;
 /** hw.json readings older than this do not count for the live VRAM rule (HIF §9). */
 const HW_FRESH_MS = 5_000;
 
@@ -434,7 +436,23 @@ export function gpuId(project: string | null, t = Date.now()): string {
 
 export type GpuEvent = (type: string, fields: Record<string, unknown>) => void;
 
-export type Admission = { ok: true } | { ok: false; position: number | null; gone?: boolean };
+export type Admission =
+  | { ok: true; overLive?: boolean }
+  | {
+      ok: false;
+      position: number | null;
+      gone?: boolean;
+      why?: 'live';
+      usedGib?: number;
+      requestedGib?: number;
+      limitGib?: number;
+      holder?: boolean;
+    };
+
+export interface AdmissionOptions {
+  /** The lone head has waited out GPU_LIVE_WAIT_MAX_MS for desktop use to fall. */
+  overLive?: boolean;
+}
 
 export interface GpuQueueOptions {
   dir: string;
@@ -552,16 +570,23 @@ export class GpuQueue {
   }
 
   /** (Under admission) may `id` enter now: strict FIFO, then the policy in force. */
-  admits(id: string, policy: GpuPolicy): Admission {
+  admits(id: string, policy: GpuPolicy, o: AdmissionOptions = {}): Admission {
     const { holders, queue } = this.state();
     const me = queue.find((t) => t.id === id);
     if (!me) return { ok: false, position: null, gone: true };
     if (me.position !== 1) return { ok: false, position: me.position };
     if (!holders.length) {
-      const used = policy.liveLimitGib === null ? null : this.liveVramMib();
-      return used !== null && used / 1024 + (me.vramGib ?? 0) > policy.liveLimitGib!
-        ? { ok: false, position: 1 }
-        : { ok: true };
+      const live = policy.liveLimitGib === null ? null : this.liveVram();
+      const totalGib = live?.totalMib !== null && live?.totalMib !== undefined
+        ? live.totalMib / 1024
+        : policy.totalGib;
+      const overCard =
+        live !== null &&
+        totalGib !== null &&
+        live.usedMib / 1024 + (me.vramGib ?? 0) > totalGib;
+      if (overCard && !o.overLive)
+        return this.liveRefusal(live.usedMib, me.vramGib, totalGib, false);
+      return { ok: true, ...(overCard && o.overLive && { overLive: true }) };
     }
     // Holders count by today's policy, not by the flag they were granted with (T-0094).
     if (countsExclusive(me, policy))
@@ -569,10 +594,27 @@ export class GpuQueue {
     const shared = holders.reduce((s, h) => s + (h.vramGib ?? 0), 0) + (me.vramGib ?? 0);
     if (holders.some((h) => countsExclusive(h, policy)) || shared > policy.sharedBudgetGib)
       return { ok: false, position: 1 };
-    const used = policy.liveLimitGib === null ? null : this.liveVramMib();
-    if (used !== null && used / 1024 + (me.vramGib ?? 0) > policy.liveLimitGib!)
-      return { ok: false, position: 1 };
+    const live = policy.liveLimitGib === null ? null : this.liveVram();
+    if (live !== null && live.usedMib / 1024 + (me.vramGib ?? 0) > policy.liveLimitGib!)
+      return this.liveRefusal(live.usedMib, me.vramGib, policy.liveLimitGib!, true);
     return { ok: true };
+  }
+
+  private liveRefusal(
+    usedMib: number,
+    requestedGib: number | null,
+    limitGib: number,
+    holder: boolean,
+  ): Admission {
+    return {
+      ok: false,
+      position: 1,
+      why: 'live',
+      usedGib: usedMib / 1024,
+      requestedGib: requestedGib ?? 0,
+      limitGib,
+      holder,
+    };
   }
 
   /** (Under admission) ticket -> lease: the lease made and held, then the ticket removed. */
@@ -631,18 +673,19 @@ export class GpuQueue {
 
   // The live rule reads a hw.json beside the queue: the daemon's own sample
   // (writeCollectorGpuHw) while a reservation waits or runs.
-  private liveVramMib(): number | null {
+  private liveVram(): { usedMib: number; totalMib: number | null } | null {
     const file = this.o.hwFile === undefined ? path.join(this.dir, '..', 'hw.json') : this.o.hwFile;
     if (!file) return null;
     try {
       const hw = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
         ts?: string;
-        gpu?: { vram_used_mib?: unknown };
+        gpu?: { vram_used_mib?: unknown; vram_total_mib?: unknown };
       };
       const ts = Date.parse(hw.ts ?? '');
       const used = hw.gpu?.vram_used_mib;
+      const total = hw.gpu?.vram_total_mib;
       return ts <= this.now() && this.now() - ts < HW_FRESH_MS && typeof used === 'number'
-        ? used
+        ? { usedMib: used, totalMib: typeof total === 'number' && total > 0 ? total : null }
         : null;
     } catch {
       return null;
@@ -794,6 +837,7 @@ export function boardJson(
   policy: GpuPolicy,
   s: { holders: Ticket[]; queue: Ticket[] },
   unleased: Array<Record<string, unknown>> = [],
+  headAdmission: Admission | null = null,
 ) {
   const late = noThresholdHolders(s.holders, policy);
   const row = (t: Ticket) => ({
@@ -808,6 +852,15 @@ export function boardJson(
     job_log: t.jobLog,
     ...(t.position !== null && { position: t.position }),
     ...(late.has(t.id) && { no_threshold: true }),
+    ...(t.position === 1 && headAdmission && !headAdmission.ok && headAdmission.why === 'live' && {
+      admission: {
+        why: headAdmission.why,
+        used_gib: headAdmission.usedGib,
+        requested_gib: headAdmission.requestedGib,
+        limit_gib: headAdmission.limitGib,
+        holder: headAdmission.holder,
+      },
+    }),
   });
   const known = policy.rule !== 'unknown';
   return {
@@ -874,15 +927,34 @@ export function shellSpawn(cmd: string): ChildProcess {
 }
 
 const SIGNUM: Partial<Record<NodeJS.Signals, number>> = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
+const liveGib = (n: number) => String(Math.round(n * 10) / 10);
+const LIVE_WAIT_MIN = GPU_LIVE_WAIT_MAX_MS / 60_000;
+
+export const admissionReason = (a: Admission): string | null => {
+  if (a.ok || a.why !== 'live') return null;
+  const used = liveGib(a.usedGib!);
+  const requested = liveGib(a.requestedGib!);
+  const limit = liveGib(a.limitGib!);
+  return a.holder
+    ? `GPU 사용 ${used}GiB + 요청 ${requested}GiB가 실제 한도 ${limit}GiB를 넘는다 · 도는 작업이 끝나면 시작한다`
+    : `GPU 사용 ${used}GiB + 요청 ${requested}GiB가 카드 전체 ${limit}GiB를 넘는다 · ${LIVE_WAIT_MIN}분 안에 줄지 않으면 그대로 시작한다`;
+};
 
 /**
  * Wait for the turn, lease, run, release . Returns the
- * command's exit code; 3 = --wait passed, 4 = cancelled, 1 = no admission lock.
+ * command's exit code; 2 = request exceeds the card, 3 = --wait passed, 4 = cancelled,
+ * 1 = no admission lock.
  */
 export async function gpuRun(o: GpuRunOptions): Promise<number> {
   const print = o.print ?? ((l: string) => console.log(l));
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  if (o.vramGib !== null && o.policy.totalGib !== null && o.vramGib > o.policy.totalGib) {
+    print(
+      `[${CLI_NAME} gpu] 요청 ${liveGib(o.vramGib)}GiB가 GPU 전체 ${liveGib(o.policy.totalGib)}GiB보다 크다 · --vram을 줄이거나 빼고 다시 요청하세요`,
+    );
+    return 2;
+  }
   const exclusive = o.exclusive || o.vramGib === null || o.vramGib >= o.policy.exclusiveGib;
   const base = {
     project: o.project,
@@ -935,16 +1007,24 @@ export async function gpuRun(o: GpuRunOptions): Promise<number> {
     },
   );
   const t0 = now();
-  let last: number | null = null;
+  let lastWait = '';
+  let liveWaitStarted: number | null = null;
+  let startsOverLive: Exclude<Admission, { ok: true }> | null = null;
   for (;;) {
+    const overLive =
+      liveWaitStarted !== null && now() - liveWaitStarted >= GPU_LIVE_WAIT_MAX_MS;
     const r = o.queue.withAdmit(() => {
       o.queue.sweep();
-      const a = o.queue.admits(id, o.policy);
+      const a = o.queue.admits(id, o.policy, { overLive });
       if (a.ok) lease = o.queue.lease(id, ticketFd!);
       return a;
     });
     if (ticketFd === null && !lease) return 143; // stopped while we slept
     if (r?.ok) {
+      if (r.overLive && startsOverLive !== null)
+        print(
+          `[${CLI_NAME} gpu] GPU 사용이 ${LIVE_WAIT_MIN}분 동안 줄지 않아 그대로 시작한다 · 사용 ${liveGib(startsOverLive.usedGib!)}GiB + 요청 ${liveGib(startsOverLive.requestedGib!)}GiB > 카드 전체 ${liveGib(startsOverLive.limitGib!)}GiB`,
+        );
       ticketFd = null;
       break;
     }
@@ -955,12 +1035,23 @@ export async function gpuRun(o: GpuRunOptions): Promise<number> {
       print(`[${CLI_NAME} gpu] ${id} 대기가 취소됐다`);
       return 4;
     }
-    const pos = r && !r.ok ? r.position : null;
-    if (pos !== null && pos !== last) {
-      print(`[${CLI_NAME} gpu] GPU 차례 기다리는 중(${pos}번째) · 예약판: ${CLI_NAME} gpu`);
-      last = pos;
+    const refusal = r && !r.ok ? r : null;
+    const loneLive = refusal?.why === 'live' && refusal.holder === false;
+    if (loneLive && liveWaitStarted === null) liveWaitStarted = now();
+    if (loneLive) startsOverLive = refusal;
+    if (refusal && !loneLive) liveWaitStarted = null;
+    const pos = refusal?.position ?? null;
+    const waitKind = refusal?.why === 'live' ? `:${refusal.holder ? 'holder' : 'alone'}` : '';
+    const waitKey = pos === null ? '' : `${pos}${waitKind}`;
+    if (pos !== null && waitKey !== lastWait) {
+      const waitReason = refusal ? admissionReason(refusal) : null;
+      const reason = waitReason ? ` · ${waitReason}` : '';
+      print(
+        `[${CLI_NAME} gpu] GPU 차례 기다리는 중(${pos}번째)${reason} · 예약판: ${CLI_NAME} gpu`,
+      );
+      lastWait = waitKey;
     }
-    if (o.waitMin !== null && now() - t0 > o.waitMin * 60_000) {
+    if (o.waitMin !== null && liveWaitStarted === null && now() - t0 > o.waitMin * 60_000) {
       dropTicket();
       o.event('gpu_cancel', { id, project: o.project, reason: 'wait' });
       print(`[${CLI_NAME} gpu] ${o.waitMin}분 안에 차례가 오지 않았다`);

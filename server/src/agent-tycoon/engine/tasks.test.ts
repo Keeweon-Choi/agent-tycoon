@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import type { TaskBoard } from '../../../../core/src/messages.js';
 import { ensureOwnerToken, ownerTokenMatches } from '../controlIdentity.js';
 import { ROSTER, startEngineOffice } from '../officeTestKit.js';
@@ -320,6 +321,11 @@ describe('task store (DEV-BOARD)', () => {
     const owner = { by: 'cli', project: null };
     answerTask(store, { op: 'add', fields: { title: 'a', project: 'alpha' } }, owner); // T-1
     const beta = { by: 'beta-w1', project: 'beta', agent: 'beta-w1' };
+    const agents = {
+      assignmentOf: (n: string) => ({ beta: 'a_cccccccccc', 'beta-w1': 'a_eeeeeeeeee' })[n] ?? null,
+      names: () => ['beta', 'beta-w1'],
+      projectOf: () => 'beta',
+    };
     const before = store.get('T-1');
     for (const a of [
       { op: 'done', id: 'T-1' },
@@ -328,14 +334,39 @@ describe('task store (DEV-BOARD)', () => {
       { op: 'import', tasks: [{ id: 'T-1', title: 'stolen' }] },
       { op: 'import', tasks: [{ id: 'N1', title: 'n', project: 'alpha' }] },
     ])
-      expect(answerTask(store, a, beta)).toMatchObject({ ok: false, code: 'out_of_scope' });
+      expect(answerTask(store, a, beta, agents)).toMatchObject({ ok: false, code: 'out_of_scope' });
     expect(store.get('T-1')).toEqual(before);
     expect(store.get('N1')).toBeUndefined();
-    // Its own project's: still fine, and a Task of its own cannot be moved to another project.
-    expect(answerTask(store, { op: 'add', fields: { title: 'c' } }, beta)).toMatchObject({ ok: true, task: { id: 'T-2', project: 'beta' } });
-    expect(answerTask(store, { op: 'update', id: 'T-2', fields: { project: 'alpha' } }, beta)).toMatchObject({ ok: false, code: 'out_of_scope' });
-    expect(answerTask(store, { op: 'done', id: 'T-2' }, beta)).toMatchObject({ ok: true, task: { status: 'done' } });
+    // Its own project's: a proposal to its Lead (S4-2), and a Task of its own cannot be moved to another project.
+    expect(answerTask(store, { op: 'add', fields: { title: 'c' } }, beta, agents)).toMatchObject({ ok: true, task: { id: 'T-2', project: 'beta', status: 'proposed' } });
+    expect(answerTask(store, { op: 'update', id: 'T-2', fields: { project: 'alpha' } }, beta, agents)).toMatchObject({ ok: false, code: 'out_of_scope' });
+    const lead = { by: 'beta', project: 'beta', agent: 'beta' };
+    expect(answerTask(store, { op: 'done', id: 'T-2' }, lead, agents)).toMatchObject({ ok: true, task: { status: 'done' } });
     expect(answerTask(store, { op: 'done', id: 'T-1' }, owner)).toMatchObject({ ok: true, task: { status: 'done' } });
+  });
+
+  it("T-294: with an agent's token a parent is a Task of the caller's project", () => {
+    const store = new TaskStore(tasksPath(home()));
+    const owner = { by: 'cli', project: null };
+    const lead = { by: 'alpha', project: 'alpha', agent: 'alpha' };
+    const worker = { by: 'alpha-w1', project: 'alpha', agent: 'alpha-w1' };
+    const agents = {
+      assignmentOf: (n: string) => ({ alpha: 'a_aaaaaaaaaa', 'alpha-w1': 'a_bbbbbbbbbb', beta: 'a_cccccccccc' })[n] ?? null,
+      names: () => ['alpha', 'alpha-w1', 'beta'],
+      projectOf: (n: string) => (n === 'alpha-w1' ? 'alpha' : n),
+    };
+    store.add({ id: 'A', project: 'alpha', title: 'alpha parent' }, 'cli');
+    store.add({ id: 'B', project: 'beta', title: 'beta parent' }, 'cli');
+    store.add({ id: 'C', project: 'alpha', title: 'alpha child' }, 'cli');
+    const before = store.list().length;
+    expect(answerTask(store, { op: 'add', fields: { title: 'worker child', parentId: 'B' } }, worker, agents)).toMatchObject({ ok: false, code: 'out_of_scope' });
+    expect(store.list()).toHaveLength(before);
+    expect(answerTask(store, { op: 'add', fields: { title: 'lead child', parentId: 'B' } }, lead, agents)).toMatchObject({ ok: false, code: 'out_of_scope' });
+    expect(answerTask(store, { op: 'update', id: 'C', fields: { parentId: 'B' } }, lead, agents)).toMatchObject({ ok: false, code: 'out_of_scope' });
+    expect(answerTask(store, { op: 'import', tasks: [{ id: 'D', project: 'alpha', title: 'imported', parentId: 'B' }] }, lead, agents)).toMatchObject({ ok: false, code: 'out_of_scope' });
+    expect(answerTask(store, { op: 'add', fields: { title: 'same project', parentId: 'A' } }, lead, agents)).toMatchObject({ ok: true, task: { parentId: 'A' } });
+    expect(answerTask(store, { op: 'add', fields: { title: 'unknown parent', parentId: 'T-99' } }, lead, agents)).toMatchObject({ ok: false, code: 'usage' });
+    expect(answerTask(store, { op: 'add', fields: { project: 'alpha', title: 'owner child', parentId: 'B' } }, owner)).toMatchObject({ ok: true, task: { parentId: 'B' } });
   });
 
   it('S4.2: an agent assigns its Tasks only to its own project’s agents; the owner to anyone', () => {
@@ -883,6 +914,25 @@ describe('D6 tasks: parent, assignee, provenance, Executions', () => {
         project: 'alpha',
       });
       expect(store.get('T-2')!.delegatedBy).toBeUndefined();
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    "S4-2, S4-3: a Worker's token: its own done prints the review line; a peer's Task is refused in one line",
+    async () => {
+      const h = home();
+      const store = new TaskStore(tasksPath(h));
+      await socket(h, store, 'alpha-w');
+      store.add({ project: 'alpha', title: '내 일', status: 'doing', assignee: { assignmentId: A_WORKER, name: 'alpha-w' } }, 'alpha');
+      store.add({ project: 'alpha', title: '리드 일', assignee: { assignmentId: A_LEAD, name: 'alpha' } }, 'alpha');
+      const token = { AGTY_AGENT_TOKEN: 'tok' };
+      const mine = await cli(h, ['task', 'done', 'T-1'], token);
+      expect(mine.code).toBe(0);
+      expect(mine.out).toBe(`T-1 [review] 내 일\n${koText('task_done_as_review')}\n`);
+      const other = await cli(h, ['task', 'done', 'T-2'], token);
+      expect(other.code).not.toBe(0);
+      expect(other.err).toBe(`${koText('task_write_not_assignee')}\n`);
+      expect(store.get('T-2')!.status).toBe('todo');
     },
   );
 

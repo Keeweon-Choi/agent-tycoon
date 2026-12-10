@@ -9,6 +9,7 @@ import type {
   EngineActionKind,
   EngineActionResult,
 } from '../../../../core/src/messages.js';
+import { configDirectory } from '../configPath.js';
 import { transcriptPath } from '../providers/claudeProvider.js';
 import type { AgentEntry, World } from '../providers/types.js';
 import { ENTRY_DEFAULTS } from '../providers/types.js';
@@ -1398,8 +1399,11 @@ describe('engine E2 (T-0019): events, start hook, revive notice, renew, compacti
       { mode: 0o600 },
     );
     expect(e.renewFailed('alpha')).toBe(true);
+    const starts = r.started.length;
     e.refresh();
     expect(e.renewFailed('alpha')).toBe(false);
+    // S1b-1: settled as started after the fact, its inbox (the handoff waits there) is delivered like any start's.
+    expect(r.started.slice(starts)).toEqual(['alpha']);
     expect(fs.readdirSync(renewals(r.home))).toEqual([]);
     expect(r.project(e, 'alpha')).toMatchObject({ sessionId: now.sessionId, live: true });
     // A failed start whose session never came up stays failed (its session is the old one).
@@ -2654,6 +2658,25 @@ describe('S1: a remote session needs a fresh step-up for the risky engine action
       .toMatchObject({ ok: true });
   });
 
+  it("a Worker's empty folder is a move to its project's folder: asks on a cookie alone, not when it changes nothing", async () => {
+    const r = setup();
+    const e = r.boot();
+    await r.act(e, 'add', 'alpha', { folder: r.folder('alpha') });
+    await r.act(e, 'add', 'alpha-w', { project: 'alpha', role: 'worker', folder: r.folder('alpha/sub') });
+    const own = r.project(e, 'alpha-w')?.folder;
+    const projects = r.project(e, 'alpha')?.folder;
+    expect(own).toBeTruthy();
+    expect(own).not.toBe(projects);
+    let n = 0;
+    for (const folder of ['', '   '])
+      expect(await viaWs(e, ++n, 'edit', 'alpha-w', { folder }, remote(false)), JSON.stringify(folder)).toMatchObject({ ok: false, error: 'stepup' });
+    expect(r.project(e, 'alpha-w')?.folder).toBe(own);
+    // fresh: moved; once it is in the project's folder the same edit changes nothing and does not ask
+    expect(await viaWs(e, ++n, 'edit', 'alpha-w', { folder: '' }, remote(true))).toMatchObject({ ok: true });
+    expect(r.project(e, 'alpha-w')?.folder).toBe(projects);
+    expect(await viaWs(e, ++n, 'edit', 'alpha-w', { folder: '' }, remote(false))).toMatchObject({ ok: true });
+  });
+
   it('starting an agent fresh asks; one that resumes a conversation does not', async () => {
     const r = setup();
     const e = r.boot();
@@ -2667,6 +2690,70 @@ describe('S1: a remote session needs a fresh step-up for the risky engine action
     expect(await viaWs(e, 3, 'stop', 'alpha', {}, remote(false))).toMatchObject({ ok: true });
     expect(r.project(e, 'alpha')?.sessionId).toBeTruthy();
     expect(await viaWs(e, 4, 'start', 'alpha', {}, remote(false))).toMatchObject({ ok: true });
+  });
+
+  it("an office add starts its Lead fresh: asks on a cookie alone even with no permission field (the owner's bypass default); a Worker's add asks too, though it starts nothing", async () => {
+    const r = setup();
+    // O4: the owner took the recommended answer, so a new agent is seeded with bypass.
+    const seed = path.join(configDirectory(r.home), 'new-agent-permission.json');
+    fs.mkdirSync(path.dirname(seed), { recursive: true });
+    fs.writeFileSync(seed, JSON.stringify({ mode: 'bypass' }));
+    const e = r.boot();
+    expect(await viaWs(e, 1, 'add', 'alpha', { folder: r.folder('alpha') }, remote(false)))
+      .toMatchObject({ ok: false, error: 'stepup' });
+    expect(r.project(e, 'alpha')).toBeUndefined();
+    expect(r.bgCalls()).toHaveLength(0);
+    // fresh: added and started, as today
+    expect(await viaWs(e, 2, 'add', 'alpha', { folder: r.folder('alpha') }, remote(true))).toMatchObject({ ok: true });
+    expect(r.project(e, 'alpha')?.permissionMode).toBe('bypassPermissions');
+    expect(r.bgCalls()).toHaveLength(1);
+    // this PC's own browser: as today
+    expect(await viaWs(e, 3, 'add', 'beta', { folder: r.folder('beta') }, { remote: false, fresh: () => false }))
+      .toMatchObject({ ok: true });
+    expect(r.bgCalls()).toHaveLength(2);
+    // a Worker's add registers it stopped, but the first message starts it: it asks on a cookie alone too (T-295)
+    expect(await viaWs(e, 4, 'add', 'alpha-a', { project: 'alpha', role: 'worker' }, remote(false)))
+      .toMatchObject({ ok: false, error: 'stepup' });
+    expect(r.project(e, 'alpha-a')).toBeUndefined();
+    expect(r.bgCalls()).toHaveLength(2);
+    expect(await viaWs(e, 5, 'add', 'alpha-a', { project: 'alpha', role: 'worker' }, remote(true)))
+      .toMatchObject({ ok: true });
+    expect(r.project(e, 'alpha-a')).toBeTruthy();
+    expect(r.bgCalls()).toHaveLength(2); // a Worker's add starts nothing
+    expect(await viaWs(e, 6, 'add', 'alpha-b', { project: 'alpha', role: 'worker' }, { remote: false, fresh: () => false }))
+      .toMatchObject({ ok: true });
+  });
+
+  it('an import asks on a cookie alone whatever its rows do (register, resume or start) and writes nothing', async () => {
+    const r = setup();
+    const e = r.boot();
+    const work = path.join(r.home, 'work');
+    const row = (name: string, resume: boolean, start: boolean) => {
+      const folder = r.folder(name);
+      fs.writeFileSync(path.join(folder, 'CLAUDE.md'), 'rules');
+      return { folder, name, room: 'projects', resume, start };
+    };
+    const [plain, fresh, local, resumed] = [row('alpha', false, false), row('beta', false, true), row('gamma', false, true), row('delta', true, true)];
+    r.transcript(resumed.folder, crypto.randomUUID());
+    const names = () => loadRegistry(registryPath(r.home)).projects.map((p) => p.name);
+
+    for (const [i, rows] of [[plain], [resumed], [plain, fresh]].entries()) {
+      const refused = await e.importProjects(`i${i}`, work, rows, true, remote(false));
+      expect(refused, `case ${i}`).toMatchObject({ type: 'projectImportResult', requestId: `i${i}`, rows: [], error: 'stepup' });
+      expect(refused.batchId).toBeUndefined();
+      expect(names()).toEqual([]);
+      expect(r.bgCalls()).toHaveLength(0);
+    }
+    // a fresh step-up, and this PC's own browser: imported
+    const kept = await e.importProjects('i3', work, [plain, resumed], true, remote(true));
+    expect(kept.error).toBeUndefined();
+    expect(kept.rows.map((x) => [x.name, x.status, x.reason])).toEqual([['alpha', 'added', undefined], ['delta', 'added', undefined]]);
+    expect(r.bgCalls()).toHaveLength(1);
+    expect((await e.importProjects('i4', work, [fresh], true, remote(true))).rows).toEqual([{ folder: fresh.folder, name: 'beta', status: 'added' }]);
+    expect((await e.importProjects('i5', work, [local], true, { remote: false, fresh: () => false })).rows)
+      .toEqual([{ folder: local.folder, name: 'gamma', status: 'added' }]);
+    expect(r.bgCalls()).toHaveLength(3);
+    expect(names().sort()).toEqual(['alpha', 'beta', 'delta', 'gamma']);
   });
 });
 

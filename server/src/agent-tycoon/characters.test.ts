@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentRuntime } from '../agentRuntime.js';
 import { createAgentState } from '../agentState.js';
 import { AgentStateStore } from '../agentStateStore.js';
+import { reassignAgentToFile } from '../fileWatcher.js';
 import { claudeProvider } from '../providers/hook/claude/claude.js';
+import type { AgentState } from '../types.js';
 import { CharacterBinder } from './characters.js';
 
 let store: AgentStateStore;
@@ -135,6 +137,73 @@ describe('character binder', () => {
     contractors.reconcile([{ key: 'codex:1', label: 'codex·a', transcript: null }]);
     vi.advanceTimersByTime(10_000);
     expect(contractors.idOf('codex:1')).toBe(c);
+  });
+
+  // S8-2: a background spawn of the old conversation, as the parser leaves it on the Lead.
+  const seedSpawn = (a: AgentState) => {
+    a.backgroundAgentToolIds.add('toolu_S');
+    a.activeToolIds.add('toolu_S');
+    a.activeToolStatuses.set('toolu_S', 'Subtask: S');
+    a.activeToolNames.set('toolu_S', 'Agent');
+    (a.backgroundTaskIds ??= new Map()).set('aS', 'toolu_S');
+    (a.spawnSidecars ??= new Map()).set('toolu_S', path.join(dir, 'agent-aS.jsonl'));
+    (a.teammateSpawnToolIds ??= new Set()).add('toolu_S');
+  };
+  const reSent = (id: number) => messages.filter((m) => m.type === 'agentToolStart' && m.id === id && m.toolId === 'toolu_S');
+  const spawnsOf = (a: AgentState) => [
+    [...a.backgroundAgentToolIds],
+    [...a.activeToolIds],
+    a.backgroundTaskIds?.size ?? 0,
+    a.spawnSidecars?.size ?? 0,
+    a.teammateSpawnToolIds?.size ?? 0,
+  ];
+
+  it.each([
+    ['re-bound straight to', false],
+    ['off, then bound to', true],
+  ])('a character %s another conversation starts with no spawns (S8-2)', (_how, viaOff) => {
+    const b = new CharacterBinder(runtime, store);
+    b.reconcile([{ key: 'k', label: 'alpha', transcript: transcript('c1') }]);
+    const id = b.idOf('k')!;
+    const a = store.get(id)!;
+    seedSpawn(a);
+    if (viaOff) b.reconcile([{ key: 'k', label: 'alpha', transcript: null }]);
+    messages.length = 0;
+    b.reconcile([{ key: 'k', label: 'alpha', transcript: transcript('c2') }]);
+    expect(spawnsOf(a)).toEqual([[], [], 0, 0, 0]);
+    expect(reSent(id)).toEqual([]); // no ghost Subtask
+    expect(messages).toContainEqual({ type: 'subagentClear', id, parentToolId: 'toolu_S' });
+  });
+
+  it('an off and on again of the same conversation keeps its spawns (S8-2)', () => {
+    const b = new CharacterBinder(runtime, store);
+    const c1 = transcript('c1');
+    b.reconcile([{ key: 'k', label: 'alpha', transcript: c1 }]);
+    const a = store.get(b.idOf('k')!)!;
+    seedSpawn(a);
+    b.reconcile([{ key: 'k', label: 'alpha', transcript: null }]);
+    b.reconcile([{ key: 'k', label: 'alpha', transcript: c1 }]);
+    expect(spawnsOf(a)).toEqual([['toolu_S'], ['toolu_S'], 1, 1, 1]);
+    expect(messages.some((m) => m.type === 'subagentClear')).toBe(false);
+  });
+
+  it('a /clear or /resume into another conversation drops the old spawns (S8-2)', () => {
+    const id = store.nextAgentId.current++;
+    const c1 = transcript('c1');
+    const a = createAgentState({ id, sessionId: 'c1', isExternal: true, projectDir: dir, jsonlFile: c1 });
+    store.set(id, a);
+    seedSpawn(a);
+    messages.length = 0;
+    const r = runtime;
+    const reassign = (to: string) =>
+      reassignAgentToFile(id, to, store, r.fileWatchers, r.pollingTimers, r.waitingTimers, r.permissionTimers, () => {});
+    reassign(c1); // the same conversation: kept
+    expect(spawnsOf(a)).toEqual([['toolu_S'], ['toolu_S'], 1, 1, 1]);
+    messages.length = 0;
+    reassign(transcript('c2'));
+    expect(spawnsOf(a)).toEqual([[], [], 0, 0, 0]);
+    expect(reSent(id)).toEqual([]);
+    expect(messages).toContainEqual({ type: 'subagentClear', id, parentToolId: 'toolu_S' });
   });
 
   // B4.3: a removed or re-bound engine Lead takes its Teammates and watched Sub-agents with it.

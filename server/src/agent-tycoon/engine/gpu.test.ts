@@ -8,6 +8,7 @@
 import type { ChildProcess } from 'child_process';
 import { spawn, spawnSync } from 'child_process';
 import { buildSync } from 'esbuild';
+import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -22,9 +23,12 @@ import {
   boardJson,
   daemonLocks,
   flockLocks,
+  GPU_LIVE_WAIT_MAX_MS,
+  GPU_POLL_MS,
   gpuDir,
   gpuProcessesFromFile,
   GpuQueue,
+  gpuRun,
   noThresholdHolders,
   ownerStart,
   ownGpuDir,
@@ -296,10 +300,7 @@ describe('admission: strict FIFO under the user’s numbers (pid backend, fake p
     expect(gpuProcessesFromFile(dir, now)).toEqual([{ pid: 456, usedMib: 1000 }]);
     expect(
       q.admits('g-a', fromFile({ exclusiveGib: 4, sharedBudgetGib: 4, liveLimitGib: 6 })),
-    ).toEqual({
-      ok: false,
-      position: 1,
-    });
+    ).toEqual({ ok: true });
   });
   it('matches NVIDIA users to a reservation wrapper by process ancestry', () => {
     const proc = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-gpuproc-'));
@@ -371,7 +372,15 @@ describe('admission: strict FIFO under the user’s numbers (pid backend, fake p
       path.join(dir, 'hw.json'),
       JSON.stringify({ ts: new Date().toISOString(), gpu: { vram_used_mib: 5000 } }),
     );
-    expect(q.admits('g-b', policy)).toEqual({ ok: false, position: 1 }); // 4.9 + 1.5 > 6
+    expect(q.admits('g-b', policy)).toMatchObject({
+      ok: false,
+      position: 1,
+      why: 'live',
+      usedGib: 5000 / 1024,
+      requestedGib: 1.5,
+      limitGib: 6,
+      holder: true,
+    }); // 4.9 + 1.5 > 6
     fs.writeFileSync(
       path.join(dir, 'hw.json'),
       JSON.stringify({
@@ -382,6 +391,101 @@ describe('admission: strict FIFO under the user’s numbers (pid backend, fake p
     expect(q.admits('g-b', policy)).toEqual({ ok: true }); // stale reading: ignored
     ticket('q-00000001-g-b', 'g-b', FAKE(2), { vram: 2, exclusive: false });
     expect(q.admits('g-b', policy)).toEqual({ ok: false, position: 1 }); // 3 + 2 > 4.5
+  });
+
+  it('a lone head uses fresh card capacity, not the live limit, and can wait it out', () => {
+    const { q, dir, live, ticket } = pidRig(6);
+    live.add(FAKE(1));
+    const policy = policyOf({}, 8192);
+    const hw = () =>
+      fs.writeFileSync(
+        path.join(dir, 'hw.json'),
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          gpu: { vram_used_mib: 2300, vram_total_mib: 8192 },
+        }),
+      );
+    hw();
+    ticket('q-00000001-g-a', 'g-a', FAKE(1), { vram: 4, exclusive: false });
+    expect(q.admits('g-a', policy)).toEqual({ ok: true });
+    fs.rmSync(path.join(dir, 'q-00000001-g-a'));
+    ticket('q-00000002-g-b', 'g-b', FAKE(1), { vram: 5.5, exclusive: false });
+    expect(q.admits('g-b', policy)).toEqual({ ok: true });
+    fs.rmSync(path.join(dir, 'q-00000002-g-b'));
+    ticket('q-00000003-g-c', 'g-c', FAKE(1), { vram: 6, exclusive: false });
+    expect(q.admits('g-c', policy)).toMatchObject({
+      ok: false,
+      position: 1,
+      why: 'live',
+      usedGib: 2300 / 1024,
+      requestedGib: 6,
+      limitGib: 8,
+      holder: false,
+    });
+    expect(q.admits('g-c', policy, { overLive: true })).toEqual({ ok: true, overLive: true });
+  });
+
+  it('does not apply the lone-head live bypass to a ticket behind a holder', () => {
+    const { q, dir, live, ticket, policy } = pidRig(6);
+    live.add(FAKE(1)).add(FAKE(2));
+    ticket('l-g-a', 'g-a', FAKE(1), { vram: 3, exclusive: false });
+    ticket('q-00000001-g-b', 'g-b', FAKE(2), { vram: 1.5, exclusive: false });
+    fs.writeFileSync(
+      path.join(dir, 'hw.json'),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        gpu: { vram_used_mib: 5000, vram_total_mib: 8192 },
+      }),
+    );
+    expect(q.admits('g-b', policy, { overLive: true })).toMatchObject({
+      ok: false,
+      position: 1,
+      why: 'live',
+      holder: true,
+      limitGib: 6,
+    });
+  });
+
+  it('admits a lone head at once when its live hardware sample is stale', () => {
+    const { q, dir, live, ticket } = pidRig(6);
+    live.add(FAKE(1));
+    ticket('q-00000001-g-a', 'g-a', FAKE(1), { vram: 6, exclusive: false });
+    fs.writeFileSync(
+      path.join(dir, 'hw.json'),
+      JSON.stringify({
+        ts: new Date(Date.now() - 60_000).toISOString(),
+        gpu: { vram_used_mib: 2300, vram_total_mib: 8192 },
+      }),
+    );
+    expect(q.admits('g-a', policyOf({}, 8192))).toEqual({ ok: true });
+  });
+
+  it('puts a live-VRAM refusal for the head ticket on the board', () => {
+    const { q, dir, live, ticket } = pidRig(6);
+    live.add(FAKE(1));
+    ticket('q-00000001-g-a', 'g-a', FAKE(1), { vram: 6, exclusive: false });
+    fs.writeFileSync(
+      path.join(dir, 'hw.json'),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        gpu: { vram_used_mib: 2300, vram_total_mib: 8192 },
+      }),
+    );
+    const policy = policyOf({}, 8192);
+    expect(boardJson(dir, policy, q.state(), [], q.admits('g-a', policy))).toMatchObject({
+      queue: [
+        {
+          id: 'g-a',
+          admission: {
+            why: 'live',
+            used_gib: 2300 / 1024,
+            requested_gib: 6,
+            limit_gib: 8,
+            holder: false,
+          },
+        },
+      ],
+    });
   });
 
   it('a holder granted before any threshold existed keeps running but counts under today’s policy', () => {
@@ -423,6 +527,326 @@ describe('admission: strict FIFO under the user’s numbers (pid backend, fake p
     ticket('q-00000001-g-b', 'g-b', FAKE(2), { vram: 0.5, exclusive: false });
     expect(q.admits('g-b', policyOf({}, null))).toEqual({ ok: false, position: 1 });
     expect(q.admits('g-b', policyOf({}, 8192))).toEqual({ ok: true }); // 1 <= the shared budget
+  });
+});
+
+describe('gpu run live-VRAM waits', () => {
+  const fakeChild = (): ChildProcess => {
+    const child = new EventEmitter() as ChildProcess;
+    queueMicrotask(() => child.emit('exit', 0, null));
+    return child;
+  };
+
+  it('prints a queue wait without an empty reason field', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-gpureasonless-'));
+    cleanup.push(() => fs.rmSync(base, { recursive: true, force: true }));
+    const dir = path.join(base, 'gpu');
+    let clock = 1_000_000;
+    const q = new GpuQueue({
+      dir,
+      locks: pidLocks(() => true, () => clock, () => null),
+      event: () => {},
+      now: () => clock,
+    });
+    const front = q.withAdmit(() =>
+      q.enqueue({
+        project: 'front', label: null, vramGib: 1, exclusive: false, jobLog: null,
+      }),
+    )!;
+    fs.closeSync(front.fd);
+    const lines: string[] = [];
+    await expect(
+      gpuRun({
+        queue: q,
+        policy: policyOf({}, 8192),
+        cmd: 'fake',
+        vramGib: 1,
+        exclusive: false,
+        label: null,
+        project: 'test',
+        waitMin: 0,
+        jobLog: null,
+        gpuFile: null,
+        event: () => {},
+        print: (line) => lines.push(line),
+        now: () => clock,
+        sleep: async (ms) => { clock += ms; },
+      }),
+    ).resolves.toBe(3);
+    expect(lines.filter((line) => line.includes('GPU 차례 기다리는 중'))).toEqual([
+      '[agty gpu] GPU 차례 기다리는 중(2번째) · 예약판: agty gpu',
+    ]);
+    expect(lines.some((line) => line.includes('·  ·'))).toBe(false);
+  });
+
+  it('waits a lone head for five minutes, then starts it once with the reason', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-gpurun-'));
+    cleanup.push(() => fs.rmSync(base, { recursive: true, force: true }));
+    const dir = path.join(base, 'gpu');
+    let clock = 1_000_000;
+    const q = new GpuQueue({
+      dir,
+      locks: pidLocks(() => true, () => clock, () => null),
+      event: () => {},
+      now: () => clock,
+    });
+    const sample = () =>
+      fs.writeFileSync(
+        path.join(base, 'hw.json'),
+        JSON.stringify({
+          ts: new Date(clock).toISOString(),
+          gpu: { vram_used_mib: 2300, vram_total_mib: 8192 },
+        }),
+      );
+    sample();
+    const lines: string[] = [];
+    const started: number[] = [];
+    await expect(
+      gpuRun({
+        queue: q,
+        policy: policyOf({}, 8192),
+        cmd: 'fake',
+        vramGib: 6,
+        exclusive: false,
+        label: null,
+        project: 'test',
+        waitMin: null,
+        jobLog: null,
+        gpuFile: null,
+        event: () => {},
+        print: (line) => lines.push(line),
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          sample();
+          if (clock > 1_000_000 + GPU_LIVE_WAIT_MAX_MS)
+            throw new Error('lone live-VRAM wait did not start');
+        },
+        spawnCmd: () => {
+          started.push(clock);
+          return fakeChild();
+        },
+      }),
+    ).resolves.toBe(0);
+    expect(started).toEqual([1_000_000 + GPU_LIVE_WAIT_MAX_MS]);
+    expect(lines.filter((line) => line.includes('GPU 차례 기다리는 중'))).toHaveLength(1);
+    expect(lines.filter((line) => line.includes('5분 안에 줄지 않으면 그대로 시작한다'))).toHaveLength(1);
+    expect(lines.filter((line) => line.includes('5분 동안 줄지 않아 그대로 시작한다'))).toHaveLength(1);
+  });
+
+  it.each([5, 0])('does not let --wait %i cancel a lone live-VRAM head', async (waitMin) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-gpuwaitlimit-'));
+    cleanup.push(() => fs.rmSync(base, { recursive: true, force: true }));
+    const dir = path.join(base, 'gpu');
+    const start = 1_000_000;
+    let clock = start;
+    const q = new GpuQueue({
+      dir,
+      locks: pidLocks(() => true, () => clock, () => null),
+      event: () => {},
+      now: () => clock,
+    });
+    const admits = q.admits.bind(q);
+    let firstAdmission = true;
+    q.admits = ((...args) => {
+      const admission = admits(...args);
+      // Put the first refusal just after the wrapper's --wait clock starts, so the
+      // five-minute case reaches its deadline on the preceding polling turn.
+      if (firstAdmission) {
+        firstAdmission = false;
+        if (waitMin === 5) clock += GPU_POLL_MS + 1;
+      }
+      return admission;
+    }) as typeof q.admits;
+    const sample = () =>
+      fs.writeFileSync(
+        path.join(base, 'hw.json'),
+        JSON.stringify({
+          ts: new Date(clock).toISOString(),
+          gpu: { vram_used_mib: 2300, vram_total_mib: 8192 },
+        }),
+      );
+    sample();
+    const events: string[] = [];
+    const started: number[] = [];
+    await expect(
+      gpuRun({
+        queue: q,
+        policy: policyOf({}, 8192),
+        cmd: 'fake',
+        vramGib: 6,
+        exclusive: false,
+        label: null,
+        project: 'test',
+        waitMin,
+        jobLog: null,
+        gpuFile: null,
+        event: (type) => events.push(type),
+        print: () => {},
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          sample();
+          if (clock > start + GPU_LIVE_WAIT_MAX_MS + GPU_POLL_MS + 1)
+            throw new Error('lone live-VRAM wait did not start');
+        },
+        spawnCmd: () => {
+          started.push(clock);
+          return fakeChild();
+        },
+      }),
+    ).resolves.toBe(0);
+    expect(events).not.toContain('gpu_cancel');
+    expect(started).toEqual([
+      start + GPU_LIVE_WAIT_MAX_MS + (waitMin === 5 ? GPU_POLL_MS + 1 : 0),
+    ]);
+  });
+
+  it('keeps a lone live-VRAM deadline through missed admission locks', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-gpulockmiss-'));
+    cleanup.push(() => fs.rmSync(base, { recursive: true, force: true }));
+    const dir = path.join(base, 'gpu');
+    const start = 1_000_000;
+    let clock = start;
+    const q = new GpuQueue({
+      dir,
+      locks: pidLocks(() => true, () => clock, () => null),
+      event: () => {},
+      now: () => clock,
+    });
+    const withAdmit = q.withAdmit.bind(q);
+    let admissionCalls = 0;
+    q.withAdmit = ((fn: () => unknown, waitS?: number) => {
+      admissionCalls += 1;
+      if (admissionCalls === 3 || admissionCalls === 4) return null;
+      return withAdmit(fn, waitS);
+    }) as typeof q.withAdmit;
+    const sample = () =>
+      fs.writeFileSync(
+        path.join(base, 'hw.json'),
+        JSON.stringify({
+          ts: new Date(clock).toISOString(),
+          gpu: { vram_used_mib: 2300, vram_total_mib: 8192 },
+        }),
+      );
+    sample();
+    const lines: string[] = [];
+    const started: number[] = [];
+    await expect(
+      gpuRun({
+        queue: q,
+        policy: policyOf({}, 8192),
+        cmd: 'fake',
+        vramGib: 6,
+        exclusive: false,
+        label: null,
+        project: 'test',
+        waitMin: null,
+        jobLog: null,
+        gpuFile: null,
+        event: () => {},
+        print: (line) => lines.push(line),
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          sample();
+          if (clock > start + GPU_LIVE_WAIT_MAX_MS)
+            throw new Error('missed admission lock restarted the live-VRAM wait');
+        },
+        spawnCmd: () => {
+          started.push(clock);
+          return fakeChild();
+        },
+      }),
+    ).resolves.toBe(0);
+    expect(started).toEqual([start + GPU_LIVE_WAIT_MAX_MS]);
+    expect(lines.filter((line) => line.includes('GPU 차례 기다리는 중'))).toHaveLength(1);
+  });
+
+  it('does not let a holder-bound live-VRAM wait use the five-minute bypass', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-gpuholder-'));
+    cleanup.push(() => fs.rmSync(base, { recursive: true, force: true }));
+    const dir = path.join(base, 'gpu');
+    let clock = 1_000_000;
+    const q = new GpuQueue({
+      dir,
+      locks: pidLocks(() => true, () => clock, () => null),
+      event: () => {},
+      now: () => clock,
+    });
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'l-g-holder'),
+      ticketText({
+        id: 'g-holder', project: 'holder', pid: FAKE(1), label: null, vramGib: 3,
+        exclusive: false, requested: 'r', jobLog: null,
+      }),
+    );
+    const sample = () =>
+      fs.writeFileSync(
+        path.join(base, 'hw.json'),
+        JSON.stringify({
+          ts: new Date(clock).toISOString(),
+          gpu: { vram_used_mib: 5000, vram_total_mib: 8192 },
+        }),
+      );
+    sample();
+    let spawned = false;
+    let sleeps = 0;
+    await expect(
+      gpuRun({
+        queue: q,
+        policy: policyOf({}, 8192),
+        cmd: 'fake',
+        vramGib: 1.5,
+        exclusive: false,
+        label: null,
+        project: 'test',
+        waitMin: null,
+        jobLog: null,
+        gpuFile: null,
+        event: () => {},
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += sleeps++ === 0 ? GPU_LIVE_WAIT_MAX_MS + ms : ms;
+          sample();
+          if (sleeps === 2) throw new Error('stop fake clock');
+        },
+        spawnCmd: () => {
+          spawned = true;
+          return fakeChild();
+        },
+      }),
+    ).rejects.toThrow('stop fake clock');
+    expect(clock).toBeGreaterThan(1_000_000 + GPU_LIVE_WAIT_MAX_MS);
+    expect(spawned).toBe(false);
+    expect(q.state().queue).toHaveLength(1);
+  });
+
+  it('refuses a request larger than a known card before making a ticket or event', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-gpuoversize-'));
+    cleanup.push(() => fs.rmSync(base, { recursive: true, force: true }));
+    const dir = path.join(base, 'gpu');
+    const seen: string[] = [];
+    const lines: string[] = [];
+    const rc = await gpuRun({
+      queue: new GpuQueue({ dir, locks: pidLocks(() => true), event: () => {} }),
+      policy: policyOf({}, 8192),
+      cmd: 'fake',
+      vramGib: 12,
+      exclusive: false,
+      label: null,
+      project: 'test',
+      waitMin: null,
+      jobLog: null,
+      gpuFile: null,
+      event: (type) => seen.push(type),
+      print: (line) => lines.push(line),
+    });
+    expect(rc).toBe(2);
+    expect(lines.join('\n')).toContain('--vram을 줄이거나 빼고 다시 요청하세요');
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(seen).not.toContain('gpu_queue');
   });
 });
 

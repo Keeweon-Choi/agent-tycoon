@@ -91,7 +91,8 @@ export const MESSENGER_TIMING = {
   noticeBatchMs: 30_000,
   /** MSG-RECALL: a message waiting this long for the input box says why and that 지금 보내기 goes. */
   inputWaitNoteMs: 2 * 60_000,
-  /** T-165: messages waiting this long for the input box are reported once (event send_input_wait). */
+  /** T-165: messages waiting this long for the input box are reported once (event send_input_wait).
+   *  T-290: the same for a dialog or picker on the terminal (held: event send_held). */
   inputWaitAlertMs: 10 * 60_000,
   /** MSG-RECALL: an unconfirmed paste of a session that says nothing (no status, no transcript) is
    *  taken as delivered after this long. One whose turn goes on is never (T-226). */
@@ -528,7 +529,8 @@ const blocks = (r: TranscriptRecord): Array<{ type?: string }> =>
 /**
  * The main conversation's turn is over (`text`: the transcript's end, oldest
  * first): newest first, a `system` `turn_duration` record comes before any
- * prompt (a user record that is not only tool results, not meta), or the
+ * prompt (a user record that is not only tool results, not meta, not a
+ * compaction's summary), or the
  * newest message is an assistant reply without a tool call, at least
  * `quietMs` old (text-only turns write no turn_duration). Sub-agents'
  * sidechain records do not count. ponytail: Claude Code's record shapes
@@ -547,7 +549,8 @@ export function turnOver(text: string, now: number, quietMs: number): boolean {
     if (!r || typeof r !== 'object' || r.isSidechain) continue;
     if (r.type === 'system' && r.subtype === 'turn_duration') return true;
     if (r.type === 'user') {
-      if (r.isMeta || (blocks(r).length && blocks(r).every((b) => b.type === 'tool_result')))
+      // T-290: a compaction's summary is nobody's prompt (as lastPrompt): the records before it decide.
+      if (r.isMeta || r.isCompactSummary || (blocks(r).length && blocks(r).every((b) => b.type === 'tool_result')))
         continue;
       return false;
     }
@@ -855,7 +858,10 @@ export class Messenger {
   private readonly startedAt = new Map<string, number>();
   /** T-230: per target, the refusal last logged (noteRefusal). */
   private readonly refusal = new Map<string, string>();
-  private readonly heldNow = new Set<string>();
+  /** Targets whose last look found them waiting on their terminal (held), since when (ms). */
+  private readonly heldNow = new Map<string, number>();
+  /** T-290: targets whose current hold was reported (send_held). */
+  private readonly heldAlerted = new Set<string>();
   /** T-81: projects where a command of ours opened a picker (chatSendResult screen: 'picker'): held
    *  until a look finds the session no longer waiting on its terminal, messages queued or not. */
   private readonly pickerOpen = new Set<string>();
@@ -1205,6 +1211,7 @@ export class Messenger {
     }
     if ('messageFile' in target) this.requeueInbox(to, path.basename(target.messageFile));
     else this.pending = this.pending.filter((p) => p !== target);
+    this.holdOver(to);
     this.cancelled.set(to, [
       ...(this.cancelled.get(to) ?? []).filter((p) => p.id !== id),
       { id, text: target.item.text, at: target.item.created, cancelled: true, ...(target.item.run && { toRun: runDesc(target.item.run) }) },
@@ -1406,6 +1413,7 @@ export class Messenger {
       this.retryAt.delete(name);
       this.misses.delete(name);
       this.heldNow.delete(name);
+      this.heldAlerted.delete(name);
       this.pickerOpen.delete(name);
       this.whyWaiting.delete(name);
     }
@@ -1603,14 +1611,26 @@ export class Messenger {
     const queued = items.filter((i) => this.pending.some((p) => p.item === i));
     const held = await (this.opts.engine.held?.(to) ?? Promise.resolve(false)).catch(() => false);
     if (held) {
-      if (!this.heldNow.has(to)) this.log(`"${to}" waits on its terminal; its messages wait too`);
-      this.heldNow.add(to);
+      if (!this.heldNow.has(to)) {
+        this.log(`"${to}" waits on its terminal; its messages wait too`);
+        this.heldNow.set(to, this.now());
+      } else if (!this.heldAlerted.has(to) && this.now() - this.heldNow.get(to)! >= this.t.inputWaitAlertMs) {
+        // T-290: only someone at that terminal can answer it, and no notice reaches the agent meanwhile
+        // (it waits in the same queue): told once per hold, as a long input wait (send_input_wait).
+        const waiting = this.pending.filter((p) => p.item.to === to && !fyi(p.item)).length;
+        if (waiting) {
+          this.heldAlerted.add(to);
+          this.log(`"${to}": ${waiting} message(s) waited ${this.t.inputWaitAlertMs} ms on a dialog at its terminal; reported`);
+          this.opts.events.append('send_held', 'engine', { to, waiting });
+        }
+      }
       this.noteRefusal(to, 'a dialog or picker waits on its terminal (held)');
       this.retryAt.set(to, this.now() + this.t.retryMs);
       for (const i of items) this.opts.onDelivery?.(i, 'held');
       return 'notReady';
     }
     this.heldNow.delete(to);
+    this.heldAlerted.delete(to);
     // TYPIST-STALE: the prompt the transcript ends with before this try (boxPrompt).
     const before = s.transcript ? (lastPrompt(tail(s.transcript))?.key ?? '') : undefined;
     // T-226: on disk before the paste: a daemon stopped while it waits for the verdict leaves it too.
@@ -2259,11 +2279,20 @@ export class Messenger {
   private done(p: Pending): void {
     if (p.item.messageId) this.pastedAt.delete(p.item.messageId);
     this.pending = this.pending.filter((x) => x !== p);
+    this.holdOver(p.item.to);
     try {
       fs.rmSync(p.file, { force: true });
     } catch {
       /* already gone */
     }
+  }
+
+  /** T-290 (review F1): a hold ends with the last message it kept waiting (cancelled, moved to the inbox). No
+   *  look comes to end it then, and the next hold on that agent would start already reported and already old. */
+  private holdOver(to: string): void {
+    if (!this.heldNow.has(to) || this.pending.some((p) => p.item.to === to && !fyi(p.item))) return;
+    this.heldNow.delete(to);
+    this.heldAlerted.delete(to);
   }
 
   private drop(p: Pending, why: string): void {

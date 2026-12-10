@@ -23,9 +23,12 @@ export const HANDOFF_OPTIONAL = [
 
 export type HandoffFormat = 'ok' | 'free';
 
-const HEADING = /^#{1,6}[ \t]+(.+?)[ \t]*$/gm;
+// S1b-6: no lazy capture before trailing blanks, no `\s*` before the suffix: both were quadratic on
+// a heading line of many blanks (agent text). headingName trims instead.
+const HEADING = /^#{1,6}[ \t]+(.+)$/gm;
 /** A heading line's title, without `(선택)`/`(optional)`, lower-cased for the English ones. */
-const headingName = (title: string): string => title.replace(/\s*\((선택|optional)\)$/i, '').trim().toLowerCase();
+const headingName = (title: string): string =>
+  title.trim().replace(/\((선택|optional)\)$/i, '').trim().toLowerCase();
 const headings = (text: string): Set<string> => new Set([...text.matchAll(HEADING)].map((m) => headingName(m[1])));
 
 /** `ok`: every required heading is there (Korean or English); anything else is `free`. */
@@ -44,7 +47,7 @@ export function handoffSections(text: string): Record<HandoffKey, string[]> {
   const out: Record<HandoffKey, string[]> = { goal: [], done: [], open: [], next: [] };
   let cur: string[] | null = null;
   for (const line of text.split(/\r?\n/)) {
-    const h = /^#{1,6}[ \t]+(.+?)[ \t]*$/.exec(line);
+    const h = /^#{1,6}[ \t]+(.+)$/.exec(line);
     if (h) {
       const name = headingName(h[1]);
       const i = HANDOFF_REQUIRED.findIndex(([ko, en]) => name === ko || name === en.toLowerCase());
@@ -150,11 +153,15 @@ export interface RenewPromptInput {
 
 /** The new conversation's first message: safety lines, the handoff as written, the work basis. */
 export function renewPrompt(i: RenewPromptInput): string {
-  const handoff = i.handoff.trim();
+  // S2-6: the agent's own text, typed as is: a mark in it must not open a header (the owner's turn). The
+  // file's name is the agent's too (any string over the control socket), and it stays on its one line.
+  const own = (s: string) => s.replaceAll('⟨', '〈');
+  const handoff = own(i.handoff.trim());
+  const file = own(i.file ?? '').replace(/[\r\n]+/g, ' ');
   return [
     ...safetyLines(i.when, i.format),
     '',
-    `--- 인수인계${i.file ? ` (${i.file})` : ''} ---`,
+    `--- 인수인계${file ? ` (${file})` : ''} ---`,
     handoff || '(비어 있음: 하던 일을 워크트리와 Task 에서 확인하고 이어서 해 달라)',
     '',
     i.basis,

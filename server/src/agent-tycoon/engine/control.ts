@@ -19,6 +19,9 @@
  * agent token wins over it. A caller with neither is unidentified and gets the least: never more
  * than an agent. Before
  * this, a missing token meant the owner's power, so an agent that dropped AGTY_AGENT_TOKEN had it.
+ * S3-3: a token this daemon issued and later replaced or dropped (a session an earlier conversation
+ * left running), or any token it does not know once a start lost its hashes, is never the owner,
+ * whatever owner token comes with it. Another daemon's token (a runner's temp HOME) still is.
  * ponytail: same-OS-user processes can read owner-token; a guardrail, not a boundary.
  */
 import * as fs from 'fs';
@@ -46,6 +49,12 @@ const WORKER_USAGE =
 
 /** SEC-CONTROL: what an unidentified caller hears when it asks for an owner command. */
 export const OWNER_NEEDED = `주인 확인이 안 돼요: 에이전트·작업 밖의 터미널에서 ${CLI_NAME} 를 실행하세요(owner-token)`;
+
+/** S3-3: an owner command from a token that is not a live agent's. */
+export const STALE_TOKEN = `이 프로세스의 AGTY_AGENT_TOKEN 은 지금 이 데몬이 아는 에이전트의 것이 아니에요(다시 시작되기 전 세션의 토큰이거나, 이 데몬이 준 적 없는 토큰). 이런 프로세스에서는 이 명령을 쓸 수 없어요. 주인이라면 에이전트·작업 밖의 터미널에서 ${CLI_NAME} 를 실행하세요`;
+
+/** S3-11: an agent's `job`/`codex --project` naming another project. */
+export const OTHER_PROJECT_WORK = `에이전트는 자기 프로젝트의 작업만 시작할 수 있어요. 다른 프로젝트의 일은 그 프로젝트의 리드에게 부탁하세요(${CLI_NAME} send <프로젝트> '<부탁>')`;
 
 /** S4.1: the sender an unidentified caller (an `agty job`, a Codex worker) is shown as. Not a
  *  project name (NAME_RE), so it is never the owner's unnamed words nor an agent it does not hold. */
@@ -127,6 +136,9 @@ export interface ControlDeps {
   names(): string[];
   /** S7: the agent a AGTY_AGENT_TOKEN was issued to (a Lead or a Worker), or null (forged, stale, none). */
   agentOf?(token: string): string | null;
+  /** S3-3: a token that is no agent now but was this daemon's (replaced, dropped, or any unknown
+   *  one once its hashes were lost: AgentTokens.wasOurs). Its caller is never the owner. */
+  wasOurs?(token: string): boolean;
   /** SEC-CONTROL: `credential` is the owner token (controlIdentity.cjs ownerTokenMatches). None: nobody is the owner. */
   isOwner?(credential: string): boolean;
   /** D3: the project an agent works for (a Lead's is its own name): jobs, Codex tasks and
@@ -235,15 +247,29 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
   // The token's project wins, then the project the caller stands in; a given
   // name only stands in for neither.
   const agent = req.token && d.agentOf ? d.agentOf(req.token) : null;
+  // S3-3: an earlier session's token (or any unknown one after a loss) is this daemon's, unidentified.
+  const stale = !agent && !!req.token && !!d.wasOurs?.(req.token);
   // SEC-CONTROL: an agent's token wins; without one, only the owner token makes the owner.
-  const owner = !agent && !!req.owner && !!d.isOwner?.(req.owner);
-  // The owner's commands: an agent hears why; anyone else (no token) is told to be the owner.
-  const ownerOnly = (agentWhy: string) => refuse('forbidden', agent ? agentWhy : OWNER_NEEDED);
+  const owner = !agent && !stale && !!req.owner && !!d.isOwner?.(req.owner);
+  // The owner's commands: only a live agent hears its command-specific reason.
+  const ownerOnly = (agentWhy: string) =>
+    refuse('forbidden', agent ? agentWhy : stale ? STALE_TOKEN : OWNER_NEEDED);
   const here = agent ?? d.projectAt(req.cwd);
   const has = (key: 'from' | 'project') => a[key] !== undefined && a[key] !== null;
   const given = (key: 'from' | 'project') => (has(key) ? projectName(a[key]) : null);
   // D3: a Worker's jobs, Codex tasks and 작업 현황 belong to its project.
   const projectOf = (name: string | null) => (name && d.projectOf ? d.projectOf(name) : name);
+  // job, codex: the project the work counts for (its log, its GPU lease, its notices). S3-11: an
+  // agent's token names only its own project (a Worker's is its Lead's); the owner and an
+  // unidentified caller any registered one.
+  const workProject = (): Reply | { project: string | null } => {
+    if (!has('project')) return { project: projectOf(here) };
+    const name = given('project');
+    if (!name || !d.names().includes(name)) return unknown(String(a.project));
+    const project = projectOf(name);
+    if (agent && project !== projectOf(agent)) return refuse('forbidden', OTHER_PROJECT_WORK);
+    return { project };
+  };
   // S4.2: an agent token reaches only the rooms it is in, as the MCP room tools (mcpTools.room);
   // an unidentified caller (every `agty job`, a forged token) is in none but the all-members
   // room, so it reaches nothing an agent cannot. Only the owner skips the check. An unknown room
@@ -315,12 +341,9 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
       // T-109: --notify tells the caller itself, so it needs an agent identity (a token this
       // daemon issued). The owner's terminal and a job's shell have none: nothing starts.
       if (a.notify === true && !agent) return refuse('no_agent', NOTIFY_NEEDS_AGENT);
-      let project = projectOf(here);
-      if (has('project')) {
-        project = given('project');
-        if (!project || !d.names().includes(project)) return unknown(String(a.project));
-        project = projectOf(project);
-      }
+      const work = workProject();
+      if ('ok' in work) return work;
+      const { project } = work;
       const gpu = a.gpu && typeof a.gpu === 'object' ? (a.gpu as Record<string, unknown>) : null;
       const vram = gpu?.vramGib ?? null;
       if (gpu && vram !== null && !(typeof vram === 'number' && Number.isFinite(vram) && vram >= 0))
@@ -360,12 +383,9 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
       } catch {
         return refuse('usage', '설명은 줄바꿈 없이 80자 이하여야 합니다');
       }
-      let project = projectOf(here);
-      if (has('project')) {
-        project = given('project');
-        if (!project || !d.names().includes(project)) return unknown(String(a.project));
-        project = projectOf(project);
-      }
+      const work = workProject();
+      if ('ok' in work) return work;
+      const { project } = work;
       return d.codex({
         spec,
         model: str(a.model),
@@ -583,8 +603,8 @@ export async function answerControl(req: ControlRequest, d: ControlDeps): Promis
  */
 export async function listenControl(
   file: string,
-  /** `gone`: aborted when the caller hangs up before its answer (a hook Claude ended). */
-  handle: (req: ControlRequest, gone: AbortSignal) => Promise<Reply>,
+  /** `gone`: aborted when the caller hangs up before its answer (a hook Claude ended); `written` says whether its answer line reached the socket. */
+  handle: (req: ControlRequest, gone: AbortSignal, written: Promise<boolean>) => Promise<Reply>,
   log: (line: string) => void = (l) => console.log(`[agty engine] ${l}`),
   platform: NodeJS.Platform = process.platform,
 ): Promise<net.Server | null> {
@@ -592,10 +612,14 @@ export async function listenControl(
     let buf = '';
     let done = false;
     const hungUp = new AbortController();
-    socket.on('close', () => hungUp.abort());
+    let settleWritten: ((ok: boolean) => void) | null = null;
+    socket.on('close', () => {
+      hungUp.abort();
+      settleWritten?.(false);
+    });
     socket.setEncoding('utf-8');
     socket.setTimeout(120_000, () => socket.destroy());
-    socket.on('error', () => undefined);
+    socket.on('error', () => settleWritten?.(false));
     socket.on('data', (chunk: string) => {
       if (done) return;
       buf += chunk;
@@ -611,15 +635,37 @@ export async function listenControl(
       // TERM-P3: a permission hook waits for the owner, a move for a stop and a resume.
       const long = 'ok' in req ? undefined : LONG_COMMANDS.get(req.cmd);
       if (long) socket.setTimeout(long);
+      let written: Promise<boolean> | undefined;
+      if (!('ok' in req)) {
+        let settled = false;
+        written = new Promise<boolean>((resolve) => {
+          settleWritten = (ok) => {
+            if (settled) return;
+            settled = true;
+            resolve(ok);
+          };
+        });
+      }
       const answer =
         'ok' in req
           ? Promise.resolve(req)
-          : handle(req, hungUp.signal).catch((err: unknown) => {
+          : handle(req, hungUp.signal, written!).catch((err: unknown) => {
               log(`control: ${err instanceof Error ? err.message : String(err)}`);
               return refuse('daemon_error', 'agty 데몬에서 오류가 났습니다');
             });
       void answer.then((r) => {
-        if (!socket.destroyed) socket.end(`${JSON.stringify({ v: 1, ...r })}\n`);
+        if (socket.destroyed) {
+          settleWritten?.(false);
+          return;
+        }
+        try {
+          socket.write(`${JSON.stringify({ v: 1, ...r })}\n`, (err?: Error | null) =>
+            settleWritten?.(!err),
+          );
+          socket.end();
+        } catch {
+          settleWritten?.(false);
+        }
       });
     });
   });

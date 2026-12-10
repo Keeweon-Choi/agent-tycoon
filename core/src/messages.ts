@@ -2198,19 +2198,20 @@ export interface ProjectImportResult {
   type: 'projectImportResult';
   requestId: string;
   batchId?: string;
+  error?: string;
   rows: ProjectImportItemResult[];
 }
 
 export interface ProjectImportItemResult {
   folder: string;
   name: string;
-  status: AnonymousSchema_1182;
+  status: AnonymousSchema_1183;
   reason?: string;
   errorCode?: string;
   errorParams?: Record<string, string | number>;
 }
 
-export type AnonymousSchema_1182 = 'added' | 'skipped' | 'failed' | 'removed';
+export type AnonymousSchema_1183 = 'added' | 'skipped' | 'failed' | 'removed';
 
 export interface ProjectImportSuggestion {
   type: 'projectImportSuggestion';
@@ -2269,10 +2270,10 @@ export interface JobDigest {
 
 export interface JobDigestStep {
   name: string;
-  state: AnonymousSchema_1210;
+  state: AnonymousSchema_1211;
 }
 
-export type AnonymousSchema_1210 = 'done' | 'running' | 'failed' | 'waiting';
+export type AnonymousSchema_1211 = 'done' | 'running' | 'failed' | 'waiting';
 
 export interface JobDigestLine {
   text: string;
@@ -2957,7 +2958,7 @@ export interface ReviewNoteWrite {
   requestId: string;
   project: string;
   task: string;
-  op: AnonymousSchema_1559;
+  op: AnonymousSchema_1560;
   id?: string;
   file?: string;
   side?: 'new';
@@ -2966,7 +2967,7 @@ export interface ReviewNoteWrite {
   body?: string;
 }
 
-export type AnonymousSchema_1559 = 'add' | 'edit' | 'delete';
+export type AnonymousSchema_1560 = 'add' | 'edit' | 'delete';
 
 export interface ReviewSend {
   type: 'reviewSend';
@@ -3139,10 +3140,10 @@ export interface GroupThread {
   requestId: string;
   room: string;
   posts: string[];
-  mode?: AnonymousSchema_1662;
+  mode?: AnonymousSchema_1663;
 }
 
-export type AnonymousSchema_1662 = 'probe' | 'fold';
+export type AnonymousSchema_1663 = 'probe' | 'fold';
 
 export interface GroupPost {
   type: 'groupPost';
@@ -3155,14 +3156,14 @@ export interface GroupPost {
 export interface GroupAction {
   type: 'groupAction';
   requestId: string;
-  action: AnonymousSchema_1669;
+  action: AnonymousSchema_1670;
   id?: string;
   name?: string;
   members?: string[];
   on?: boolean;
 }
 
-export type AnonymousSchema_1669 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
+export type AnonymousSchema_1670 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
 
 export interface SlashCommands {
   type: 'slashCommands';
@@ -3389,12 +3390,12 @@ export interface PushSubscribe {
   kindsOff?: NoticeKind[];
   subagents: boolean;
   remoteTurnEnds?: boolean;
-  lang?: AnonymousSchema_1790;
+  lang?: AnonymousSchema_1791;
 }
 
 export type NoticeKind = 'turnEnd' | 'attention' | 'job' | 'reply';
 
-export type AnonymousSchema_1790 = 'en' | 'ko';
+export type AnonymousSchema_1791 = 'en' | 'ko';
 
 export interface PushUnsubscribe {
   type: 'pushUnsubscribe';
@@ -3472,19 +3473,19 @@ export interface AgentCliRecheck {
 
 export interface AgentRulesRequest {
   type: 'agentRulesRequest';
-  language: AnonymousSchema_1822;
+  language: AnonymousSchema_1823;
   text?: string;
   useBuiltInRules?: boolean;
 }
 
-export type AnonymousSchema_1822 = 'ko' | 'en';
+export type AnonymousSchema_1823 = 'ko' | 'en';
 
 export interface NewAgentPermissionRequest {
   type: 'newAgentPermissionRequest';
-  mode: AnonymousSchema_1826;
+  mode: AnonymousSchema_1827;
 }
 
-export type AnonymousSchema_1826 = 'ask' | 'bypass';
+export type AnonymousSchema_1827 = 'ask' | 'bypass';
 
 export interface DelegationDecision {
   type: 'delegationDecision';

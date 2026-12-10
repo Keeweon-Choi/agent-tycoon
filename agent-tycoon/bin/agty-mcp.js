@@ -42,7 +42,7 @@ const TOOLS = [
   {
     name: 'update_task',
     description:
-      "Report a task's status or add a note. Only the task's assignee and the project's Lead may; it is stored as reported, not observed. `check` is how the owner can try the finished work (shown to him as you write it): the device, up to six short steps, one expected result, the minutes it takes, one line each on what was wrong and what changed, and before/after pictures; the parts given replace those parts.",
+      "Report a task's status or add a note. Only the task's assignee and the project's Lead may; it is stored as reported, not observed. A done from an agent other than the project's Lead is stored as review: the Lead or the owner closes the task. `check` is how the owner can try the finished work (shown to him as you write it): the device, up to six short steps, one expected result, the minutes it takes, one line each on what was wrong and what changed, and before/after pictures; the parts given replace those parts.",
     inputSchema: object(
       {
         taskId: { type: 'string' },

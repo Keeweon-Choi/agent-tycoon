@@ -813,8 +813,8 @@ describe('audit 11-13 (E1)', () => {
     expect(w.tasks.list({ project: 'alpha' }).filter((t) => t.assignee?.assignmentId === W1)).toHaveLength(0);
     const r = await w.call('alpha-a', { idempotencyKey: key(), task: { title: '하위' }, target: { agentId: REV } });
     expect(r).toMatchObject({ status: 'pending_approval' });
-    // Another agent of its project, and the Lead taking work itself, still assign by token.
-    expect(answerTask(w.tasks, { op: 'add', fields: { title: '맡김', assignee: 'alpha-b' } }, me, agents)).toMatchObject({ ok: true });
+    // S4-2: nor a Task for a peer (only a proposal to its Lead); the Lead taking work itself still assigns by token.
+    expect(answerTask(w.tasks, { op: 'add', fields: { title: '맡김', assignee: 'alpha-b' } }, me, agents)).toMatchObject({ ok: false, code: 'forbidden' });
     expect(answerTask(w.tasks, { op: 'add', fields: { title: '리드 일', assignee: 'alpha' } }, { by: 'alpha', project: 'alpha', agent: 'alpha' }, agents))
       .toMatchObject({ ok: true });
   });

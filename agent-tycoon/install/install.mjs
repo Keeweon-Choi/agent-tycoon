@@ -30,6 +30,12 @@ export const NODE_FLAGS = Object.freeze(['--max-semi-space-size=1']);
 // freed buffers in its heap for good; fixed thresholds hand them back (agent-tycoon/test/measure-idle-memory.ts).
 // Linux only (other platforms' allocators ignore them).
 export const DAEMON_ENV = Object.freeze({ MALLOC_MMAP_THRESHOLD_: '131072', MALLOC_TRIM_THRESHOLD_: '131072' });
+/** The detached daemon's environment: the starter's, without what would mark the daemon (and every terminal under
+ *  it) as an agent's or a job's process (controlIdentity.cjs reads both names from /proc/<pid>/environ). */
+export function detachedEnv(env = process.env) {
+  const { AGTY_AGENT_TOKEN: _token, AGTY_JOB_ID: _job, ...rest } = env;
+  return { ...rest, ...DAEMON_ENV };
+}
 const daemonEnvLines = () => Object.entries(DAEMON_ENV).map(([key, value]) => `Environment=${key}=${value}\n`).join('');
 
 export function detectPlatform(platform = process.platform, procVersion = '') {
@@ -263,7 +269,7 @@ export function rotateLog(file, max = 5 * 1024 * 1024) { try { if (fssync.statSy
 async function startDetached(config, home) {
   await stopDetached(home);
   const log = path.join(path.dirname(configPath(home)), 'daemon.log'); rotateLog(log); const out = fssync.openSync(log, 'a');
-  const child = spawnChild('nohup', [process.execPath, ...NODE_FLAGS, path.join(repoRoot, 'dist/cli.js'), ...daemonArgs(config)], { cwd: repoRoot, detached: true, stdio: ['ignore', out, out], env: { ...process.env, ...DAEMON_ENV } });
+  const child = spawnChild('nohup', [process.execPath, ...NODE_FLAGS, path.join(repoRoot, 'dist/cli.js'), ...daemonArgs(config)], { cwd: repoRoot, detached: true, stdio: ['ignore', out, out], env: detachedEnv() });
   child.unref(); fssync.closeSync(out); await fs.writeFile(pidFile(home), `${child.pid}\n`);
   console.log(`! systemctl --user를 사용할 수 없어 백그라운드로 시작했습니다(로그 ${log}). 재부팅 뒤에는 설치를 다시 실행하세요.`);
 }

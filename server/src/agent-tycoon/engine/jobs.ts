@@ -573,13 +573,13 @@ export class Jobs {
     } finally {
       if (out !== undefined) fs.closeSync(out);
     }
+    child.on('error', (err) => this.log(`job ${id}: ${err.message}`));
     if (!child.pid) {
       this.forget(id);
       return fail('spawn_failed', '작업을 띄우지 못했습니다');
     }
     const pid = child.pid;
     this.running.add(pid);
-    child.on('error', (err) => this.log(`job ${id}: ${err.message}`));
     child.on('exit', (code) => {
       this.running.delete(pid);
       // cmd has no wrapper: the daemon writes the end line and the exit file.
@@ -609,18 +609,34 @@ export class Jobs {
       ...(req.run && { run: req.run }),
       ...(req.notify && { notify: { to: req.notify } }),
     };
-    this.save(record);
-    this.opts.events.append('job_start', req.source, {
-      id,
-      pid,
-      project: req.project,
-      label: this.nameOf(record),
-      cmd: record.cmd.slice(0, CMD_EVENT_MAX),
-      tab: null,
-      log,
-    });
+    try {
+      this.save(record);
+    } catch (err) {
+      this.kill(pid);
+      this.running.delete(pid);
+      this.forget(id);
+      this.log(`job ${id}: could not save record (${String(err)})`);
+      return fail('spawn_failed', `작업 기록을 쓰지 못했습니다(${String(err)})`);
+    }
+    try {
+      this.opts.events.append('job_start', req.source, {
+        id,
+        pid,
+        project: req.project,
+        label: this.nameOf(record),
+        cmd: record.cmd.slice(0, CMD_EVENT_MAX),
+        tab: null,
+        log,
+      });
+    } catch (err) {
+      this.log(`job ${id}: could not append start event (${String(err)})`);
+    }
     this.log(`job ${id} started: pid ${pid}${req.project ? ` (${req.project})` : ''}`);
-    this.opts.changed?.();
+    try {
+      this.opts.changed?.();
+    } catch (err) {
+      this.log(`job ${id}: could not publish start (${String(err)})`);
+    }
     return { ok: true, id, pid, log };
   }
 
@@ -739,8 +755,17 @@ export class Jobs {
     }
     if (!this.kill(r.pid))
       return fail('not_engine_job', refused('job_unstoppable', { pid: r.pid }));
-    this.opts.events.append('stop', source, { pid: r.pid, id: r.id });
-    this.save({ ...r, stopped: true });
+    try {
+      this.opts.events.append('stop', source, { pid: r.pid, id: r.id });
+    } catch (err) {
+      this.log(`job ${r.id}: could not append stop event (${String(err)})`);
+    }
+    // Each on its own: a stopped Codex worker whose record does not say so is started again after a restart.
+    try {
+      this.save({ ...r, stopped: true });
+    } catch (err) {
+      this.log(`job ${r.id}: stop could not be recorded (${String(err)})`);
+    }
     this.log(`job ${r.id} stopped (pid ${r.pid}, ${source})`);
     this.reconcileSoon(1_000);
     return { ok: true, pid: r.pid, id: r.id };
@@ -785,11 +810,20 @@ export class Jobs {
     if (this.settling) return void this.reconcileSoon();
     this.settling = true;
     try {
-      this.settle();
+      try {
+        this.settle();
+      } catch (err) {
+        this.log(`job settlement: ${String(err)}`);
+      }
     } finally {
       this.settling = false;
     }
-    if (this.owed) this.tell();
+    if (this.owed)
+      try {
+        this.tell();
+      } catch (err) {
+        this.log(`job notices: ${String(err)}`);
+      }
   }
 
   private settle(): void {
@@ -797,60 +831,68 @@ export class Jobs {
     this.owed = false;
     const now = this.now();
     for (const r of this.records()) {
-      if (r.ended) {
-        if (this.owes(r)) this.owed = true;
-        continue; // old ended records and their logs go in logPrune.ts (U-42)
-      }
-      const exitFile = path.join(this.dir, `${r.id}.exit`);
-      let exit: number | null | undefined;
-      let ended: number | undefined;
       try {
-        const raw = fs.readFileSync(exitFile, 'utf-8').trim();
-        // The wrapper's `>` makes the file before it writes the code: empty = not written yet,
-        // judged like no file (11-04 deploy check: read in between, the job ended with exit null).
-        if (!raw) throw new Error('exit file not written yet');
-        exit = /^-?\d+$/.test(raw) ? Number(raw) : null;
-        ended = fs.statSync(exitFile).mtimeMs;
-      } catch {
-        if (
-          r.pid !== null &&
-          r.boot === this.boot &&
-          // Ours and not exited, or (after a restart) the pid still started when the record says.
-          (this.running.has(r.pid) || (r.pstart !== null && alive(r.pid, r.pstart, this.platform, this.startTime)))
-        )
-          continue;
-        exit = null;
+        if (r.ended) {
+          if (this.owes(r)) this.owed = true;
+          continue; // old ended records and their logs go in logPrune.ts (U-42)
+        }
+        const exitFile = path.join(this.dir, `${r.id}.exit`);
+        let exit: number | null | undefined;
+        let ended: number | undefined;
         try {
-          ended = fs.statSync(r.log).mtimeMs;
+          const raw = fs.readFileSync(exitFile, 'utf-8').trim();
+          // The wrapper's `>` makes the file before it writes the code: empty = not written yet,
+          // judged like no file (11-04 deploy check: read in between, the job ended with exit null).
+          if (!raw) throw new Error('exit file not written yet');
+          exit = /^-?\d+$/.test(raw) ? Number(raw) : null;
+          ended = fs.statSync(exitFile).mtimeMs;
         } catch {
-          ended = now;
+          if (
+            r.pid !== null &&
+            r.boot === this.boot &&
+            // Ours and not exited, or (after a restart) the pid still started when the record says.
+            (this.running.has(r.pid) || (r.pstart !== null && alive(r.pid, r.pstart, this.platform, this.startTime)))
+          )
+            continue;
+          exit = null;
+          try {
+            ended = fs.statSync(r.log).mtimeMs;
+          } catch {
+            ended = now;
+          }
         }
-      }
-      this.save({ ...r, ended: isoLocal(ended), exit });
-      if (r.notify) this.owed = true;
-      if (exit === 0 && r.kind !== 'codex') {
+        this.save({ ...r, ended: isoLocal(ended), exit });
+        changed = true;
+        if (r.notify) this.owed = true;
+        if (exit === 0 && r.kind !== 'codex') {
+          try {
+            // The run itself, not the GPU wait before it (startedOf: the lease time, else the ask).
+            const ran = Date.parse(startedOf(this.dir, r) ?? r.started);
+            rememberDuration(this.opts.home, this.nameOf(r), ended - ran);
+            rememberDuration(this.opts.home, cmdKey(r.cmd), ended - ran);
+          } catch (err) {
+            this.log(`job history: ${String(err)}`);
+          }
+        }
         try {
-          // The run itself, not the GPU wait before it (startedOf: the lease time, else the ask).
-          const ran = Date.parse(startedOf(this.dir, r) ?? r.started);
-          rememberDuration(this.opts.home, this.nameOf(r), ended - ran);
-          rememberDuration(this.opts.home, cmdKey(r.cmd), ended - ran);
+          fs.rmSync(exitFile, { force: true });
         } catch (err) {
-          this.log(`job history: ${String(err)}`);
+          this.log(`job ${r.id}: could not remove exit file (${String(err)})`);
         }
+        this.opts.events.append('job_end', 'job', {
+          id: r.id,
+          pid: r.pid,
+          project: r.project,
+          exit,
+          stopped: r.stopped === true,
+          label: this.nameOf(r),
+          ...(r.kind && { kind: r.kind }),
+          ...(r.agent && { agent: r.agent }),
+        });
+        this.log(`job ${r.id} ended: exit ${exit ?? '?'}`);
+      } catch (err) {
+        this.log(`job ${r.id}: ${String(err)}`);
       }
-      fs.rmSync(exitFile, { force: true });
-      this.opts.events.append('job_end', 'job', {
-        id: r.id,
-        pid: r.pid,
-        project: r.project,
-        exit,
-        stopped: r.stopped === true,
-        label: this.nameOf(r),
-        ...(r.kind && { kind: r.kind }),
-        ...(r.agent && { agent: r.agent }),
-      });
-      this.log(`job ${r.id} ended: exit ${exit ?? '?'}`);
-      changed = true;
     }
     if (changed) this.opts.changed?.();
   }
@@ -1112,10 +1154,13 @@ export class Jobs {
   }
 
   private forget(id: string, log = true): void {
-    fs.rmSync(path.join(this.dir, `${id}.json`), { force: true });
-    fs.rmSync(path.join(this.dir, `${id}.exit`), { force: true });
-    fs.rmSync(path.join(this.dir, `${id}.gpu`), { force: true });
-    if (log) fs.rmSync(path.join(this.dir, `${id}.log`), { force: true });
+    for (const suffix of ['.json', '.exit', '.gpu', ...(log ? ['.log'] : [])]) {
+      try {
+        fs.rmSync(path.join(this.dir, `${id}${suffix}`), { force: true });
+      } catch (err) {
+        this.log(`job ${id}: could not remove ${suffix} (${String(err)})`);
+      }
+    }
   }
 
   private log(line: string): void {

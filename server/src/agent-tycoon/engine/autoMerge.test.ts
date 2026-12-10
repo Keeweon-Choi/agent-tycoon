@@ -15,6 +15,8 @@ import { MergeHistory } from './git/mergeHistory.js';
 import { RepoManager } from './git/repoManager.js';
 import type { TempRepo } from './git/testRepo.js';
 import { GIT_AVAILABLE, makeTempRepo } from './git/testRepo.js';
+import type { RosterAgent } from './mcpTools.js';
+import { McpTools } from './mcpTools.js';
 import { answerTask, TaskStore } from './tasks.js';
 import { mergeNewlyDone } from './taskWorktree.js';
 
@@ -126,7 +128,7 @@ describe.skipIf(!GIT_AVAILABLE)('W3 auto-merge when a Task goes done', () => {
       projectOf: (n: string) => n,
       isOwner: (c: string) => c === 'owner-token',
       task: (args: Record<string, unknown>, who: { by: string; project: string | null; agent: string | null }) =>
-        answerTask(tasks, args, who),
+        answerTask(tasks, args, who, { assignmentOf: () => null, names: () => ['alpha'], projectOf: (n) => n }),
     } as unknown as ControlDeps;
     const doneOver = (id: string, who: { token?: string; owner?: string }) =>
       answerControl({ cmd: 'task', cwd: '/w/alpha', source: 'cli', ...who, args: { op: 'done', id } }, deps);
@@ -137,6 +139,50 @@ describe.skipIf(!GIT_AVAILABLE)('W3 auto-merge when a Task goes done', () => {
     expect(files('dev')).not.toContain('T-1.txt');
     expect(await doneOver('T-1', { token: 'lead-token' })).toMatchObject({ ok: true });
     expect(await doneOver('T-2', { owner: 'owner-token' })).toMatchObject({ ok: true });
+    expect(await tick()).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
+    expect(files('dev')).toEqual(expect.arrayContaining(['T-1.txt', 'T-2.txt']));
+  });
+
+  it("S4-3: a Worker's own done (agty task, MCP) is stored as review and merges nothing; the Lead's and the owner's merge", async () => {
+    const { tasks, tick, task, files } = setup();
+    const ids: Record<string, string> = { alpha: 'a_aaaaaaaaaa', 'alpha-a': 'a_bbbbbbbbbb' };
+    const worker = { assignmentId: ids['alpha-a'], name: 'alpha-a' };
+    for (const id of ['T-1', 'T-2']) {
+      await task(id, 'dev');
+      expect(tasks.update(id, { assignee: worker }, 'test')).toMatchObject({ ok: true });
+    }
+    const projectOf = (n: string) => (ids[n] ? 'alpha' : null);
+    const deps = {
+      names: () => Object.keys(ids),
+      projectAt: () => 'alpha',
+      agentOf: (t: string) => ({ 'lead-token': 'alpha', 'worker-token': 'alpha-a' })[t] ?? null,
+      projectOf,
+      isOwner: (c: string) => c === 'owner-token',
+      task: (args: Record<string, unknown>, who: { by: string; project: string | null; agent: string | null }) =>
+        answerTask(tasks, args, who, { assignmentOf: (n) => ids[n] ?? null, names: () => Object.keys(ids), projectOf }),
+    } as unknown as ControlDeps;
+    const doneOver = (id: string, who: { token?: string; owner?: string }) =>
+      answerControl({ cmd: 'task', cwd: '/w/alpha', source: 'cli', ...who, args: { op: 'done', id } }, deps);
+    const roster: RosterAgent[] = Object.entries(ids).map(([name, assignmentId]) => ({
+      name,
+      project: 'alpha',
+      role: name === 'alpha' ? 'lead' : 'worker',
+      assignmentId,
+      provider: 'claude',
+      wantRunning: true,
+      live: true,
+      busy: false,
+    }));
+    const mcp = new McpTools({ roster: () => roster, tasks } as unknown as ConstructorParameters<typeof McpTools>[0]);
+    expect(await doneOver('T-1', { token: 'worker-token' })).toMatchObject({ ok: true, task: { status: 'review' } });
+    expect(await mcp.call('alpha-a', 'update_task', { taskId: 'T-2', status: 'done' })).toMatchObject({ task: { status: 'review' } });
+    expect(tasks.list({ status: 'done' })).toEqual([]);
+    expect(await tick()).toEqual([]);
+    expect(files('dev')).not.toContain('T-1.txt');
+    expect(files('dev')).not.toContain('T-2.txt');
+    // Checked: the Lead (its token) and the owner close them, and they merge.
+    expect(await doneOver('T-1', { token: 'lead-token' })).toMatchObject({ ok: true, task: { status: 'done' } });
+    expect(await doneOver('T-2', { owner: 'owner-token' })).toMatchObject({ ok: true, task: { status: 'done' } });
     expect(await tick()).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
     expect(files('dev')).toEqual(expect.arrayContaining(['T-1.txt', 'T-2.txt']));
   });

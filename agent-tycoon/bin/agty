@@ -1187,16 +1187,17 @@ async function task(rest) {
     process.stdout.write(`${JSON.stringify({ v: 1, ...r })}\n`);
     return exitAfterFlush(r.ok ? 0 : (EXIT[r.code] ?? 1));
   }
+  // S4-3: `notice` (an agent's done kept as review) goes on the line after.
   return finish(
     r,
     r.ok &&
-      (op === 'import'
+      [op === 'import'
         ? `작업 ${r.added}개 추가, ${r.updated}개 바꿈, ${r.unchanged}개 그대로`
         : op === 'mode'
           ? `${r.project}: 위임 모드 ${r.mode}`
           : r.unchanged
           ? `${r.task.id} 바뀐 것이 없습니다`
-          : `${r.task.id} [${r.task.status}] ${r.task.title}`),
+          : `${r.task.id} [${r.task.status}] ${r.task.title}`, r.notice].filter(Boolean).join('\n'),
   );
 }
 

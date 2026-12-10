@@ -849,7 +849,6 @@ describe('office with the built-in engine', () => {
       (await act({ action: 'add', name: 'alpha-a', role: 'worker', project: 'alpha' })).ok,
     ).toBe(true);
     // The tokens a start hands each session (engine.ts startProject: tokens.issue(name)).
-    const lead = engine.tokens.issue('alpha');
     const worker = engine.tokens.issue('alpha-a');
     // `agty send` from the shared folder, where cwd alone says the project (= its Lead).
     const send = (to: string, token?: string) =>
@@ -879,7 +878,11 @@ describe('office with the built-in engine', () => {
         .sort();
     };
     expect(await send('alpha', worker)).toBe(0);
+    // That message started alpha, whose start issued it a fresh token (S3-3: the one before is
+    // retired, never the owner): the Lead's token is the one issued after it.
+    const lead = engine.tokens.issue('alpha');
     expect(await send('alpha-a', lead)).toBe(0);
+    expect(engine.tokens.agentOf(lead)).toBe('alpha');
     expect(await send('alpha-a')).toBe(0); // no token: the folder's project
     expect(senders('alpha')).toEqual(['alpha-a']);
     expect(senders('alpha-a')).toEqual(['alpha', 'alpha']);

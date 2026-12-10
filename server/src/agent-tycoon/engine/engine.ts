@@ -414,6 +414,7 @@ export class Engine {
       ...(this.opts.subagentNames && { subagentNames: this.opts.subagentNames }),
       ...(this.opts.ownerQueued && { ownerQueued: this.opts.ownerQueued }),
       failed: (...a) => this.opts.renewFailed?.(...a),
+      started: (name) => this.opts.started?.(name),
     });
     this.watcher = new EngineWatch({
       timing: this.t,
@@ -1474,6 +1475,7 @@ export class Engine {
     folder: string,
     rows: ProjectImportRow[],
     privileged: boolean,
+    stepUp?: SocketStepUp,
   ): Promise<ProjectImportResult> {
     const result: ProjectImportResult = { type: 'projectImportResult', requestId, rows: [] };
     if (!privileged || this.opts.readOnly || this.broken) {
@@ -1484,6 +1486,12 @@ export class Engine {
           : koText('registry_unreadable_short');
       result.rows = rows.map((r) => ({ folder: r.folder, name: r.name, status: 'failed', reason }));
       return result;
+    }
+    // S1 (T-295): an import makes new agents whatever its rows ask (register, resume or start: the first message
+    // to a registered one starts it), so a remote session needs a fresh step-up; refused before anything is read.
+    if (stepUp?.remote && !stepUp.fresh()) {
+      this.log(`import ${rows.length} rows: step-up needed`);
+      return { ...result, error: STEPUP_REQUIRED };
     }
     let candidates: ReturnType<typeof scanProjects>;
     try {
@@ -1497,11 +1505,11 @@ export class Engine {
       }));
       return result;
     }
+    const todo = rows.slice(0, 100).map((row) => ({ row, ...this.importPlan(row, candidates) }));
     const added: string[] = [];
     // Imported Leads start with the same model and effort as one added in the form.
     const launch = this.leadLaunch();
-    for (const row of rows.slice(0, 100)) {
-      const candidate = candidates.find((c) => samePath(c.folder, row.folder, this.host));
+    for (const { row, candidate, holder, sessionId } of todo) {
       let reason: string | null = null;
       if (!candidate) reason = koText('import_not_found');
       else if (
@@ -1529,10 +1537,6 @@ export class Engine {
         });
         continue;
       }
-      const holder = this.live.find(
-        (s) => s.kind === 'background' && samePath(s.cwd, candidate.folder, this.host),
-      );
-      const sessionId = holder?.sessionId ?? (row.resume ? candidate.sessionId : undefined);
       // TERM-P3: in our PTY host, unless a `claude --bg` session holds that conversation now (two
       // processes on one conversation): that one keeps it, and the move takes it over later.
       const provider = holder && holder.agent.id !== CLAUDE_PTY_PROVIDER ? DEFAULT_PROVIDER : this.newClaude();
@@ -1585,6 +1589,16 @@ export class Engine {
       this.refresh();
     }
     return result;
+  }
+
+  /** An import row's folder, the `claude --bg` session holding a conversation there now, and the
+   *  conversation its agent goes on with: the holder's, else the folder's newest when it asks to resume. */
+  private importPlan(row: ProjectImportRow, candidates: ReturnType<typeof scanProjects>) {
+    const candidate = candidates.find((c) => samePath(c.folder, row.folder, this.host));
+    const holder = candidate && this.live.find(
+      (s) => s.kind === 'background' && samePath(s.cwd, candidate.folder, this.host),
+    );
+    return { candidate, holder, sessionId: holder?.sessionId ?? (row.resume ? candidate?.sessionId : undefined) };
   }
 
   undoImport(requestId: string, batchId: string, privileged: boolean): ProjectImportResult {
@@ -1642,27 +1656,30 @@ export class Engine {
       this.log('malformed engineAction dropped');
       return;
     }
+    // A person in the office (the /ws path): their 켜기 may answer the folder trust question.
+    const person = true;
     if (stepUp?.remote && this.needsStepUp(req) && !stepUp.fresh()) {
       this.log(`action ${req.action} ${JSON.stringify(req.name).slice(0, 66)} gui:${device}: step-up needed`);
       const { requestId, action, name } = req;
       send({ type: 'engineActionResult', requestId, action, name, ok: false, error: STEPUP_REQUIRED });
       return;
     }
-    // A person in the office (the /ws path): their 켜기 may answer the folder trust question.
-    void this.run(req, privileged, device, true).then((r) => send({ ...r }));
+    void this.run(req, privileged, device, person).then((r) => send({ ...r }));
   }
 
   /**
-   * S1: what a remote session may not do on a cookie alone -- a different
-   * permission mode, rules file or project folder (set at add too), or a start
-   * with no conversation to resume (a fresh one).
+   * S1: what a remote session may not do on a cookie alone -- make a new agent (any add), give one
+   * a different permission mode, rules file or project folder, change a project's Lead, or start
+   * one that has no conversation to resume.
    */
   private needsStepUp(req: EngineAction): boolean {
     const p = this.find(req.name);
     if (req.action === 'start' || req.action === 'restart') return !!p && !p.sessionId;
+    // T-295: any add makes a new agent. A Worker's only registers it, but the first message to it starts it.
+    if (req.action === 'add') return true;
     // D3b: the new Lead starts a fresh conversation.
     if (req.action === 'promote') return true;
-    if (req.action !== 'add' && req.action !== 'edit') return false;
+    if (req.action !== 'edit') return false;
     const norm = (v: string) => {
       const n = normalizeProjectPath(v, this.host);
       return 'error' in n ? undefined : n.path;
@@ -1671,8 +1688,17 @@ export class Engine {
       return true;
     if (req.rulesFile !== undefined && (req.rulesFile.trim() ? norm(req.rulesFile.trim()) : '') !== (p?.rulesFile ?? ''))
       return true;
-    const folder = req.action === 'edit' && p && req.folder !== undefined ? norm(req.folder) : undefined;
-    return !!p && !!folder && !samePath(folder, p.folder, this.host);
+    if (!p || req.folder === undefined) return false;
+    // T-295 (its review, F1): to the edit a Worker's empty folder is "the project's folder" (workerFolder): a move too.
+    const lead = p.role ? this.leads().find((l) => l.projectId === p.projectId) : undefined;
+    const folder = lead && !req.folder.trim() ? lead.folder : norm(req.folder.trim());
+    return !!folder && !samePath(folder, p.folder, this.host);
+  }
+
+  /** An add that starts its agent at once (exec's office add): a Lead's, from a person. A Worker's
+   *  add and the CLI's and MCP's only register it. */
+  private addStarts(req: EngineAction, person: boolean): boolean {
+    return req.action === 'add' && !req.role && !req.project && person;
   }
 
   /** Never rejects: refusals and failures are `ok: false` results. `person` (AUTO-TRUST): a
@@ -1769,6 +1795,9 @@ export class Engine {
       if (this.renewals.has(n)) return koText('project_renewing', { name: n });
       if (this.watcher.adopting(n)) return koText('project_readopting', { name: n });
     }
+    // S1b-2: its record stays under the name, which the swap would hand to the other agent.
+    for (const n of [w.name, lead.name])
+      if (this.renewals.failedStart(n)) return koText('renew_failed_start', { name: n });
     const target = promotePair(this.projects, w.name, 'worker');
     if ('error' in target) return target.error;
     return this.sessionClash(target.records, [w.name, lead.name]);
@@ -1789,7 +1818,7 @@ export class Engine {
       // An office add is also the person's first 켜기: it follows the ordinary start
       // queue so its trust and Bypass Permissions answers run before the new card says on.
       // The CLI and MCP keep their explicit-start behaviour.
-      if (!added.ok || !person) return added;
+      if (!added.ok || !this.addStarts(req, person)) return added;
       this.consented.add(req.name);
       return this.startProject(this.find(req.name)!, source, false, false, true).then((started) => ({
         ...started,

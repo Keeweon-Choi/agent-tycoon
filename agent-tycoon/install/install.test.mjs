@@ -10,7 +10,7 @@ import {
   renderLhmAdminScript, renderLhmConfig, renderLhmInstallScript, renderLhmUninstallAdminScript, renderLhmUninstallScript,
 } from './hwSensors.mjs';
 import {
-  CLI_MARK, clientPlan, configPath, DAEMON_ENV, daemonArgs, defaults, detectPlatform,   exposurePath, findFreePort, installCli, installPlan, loginBase,
+  CLI_MARK, clientPlan, configPath, DAEMON_ENV, daemonArgs, defaults, detachedEnv, detectPlatform,   exposurePath, findFreePort, installCli, installPlan, loginBase,
 mergeConfig, nameTaken, parseArgs, parseRegPath, pathExport, pathWith, pathWithout, recordExposure, remoteRequest,
   removeCli, renderLaunchAgent, renderSchtasksCommand, renderSystemdUnit, repoRoot, revertLedger, rotateLog, winCliCmd,
 } from './install.mjs';
@@ -135,6 +135,14 @@ test('systemd unit has absolute paths and all daemon flags', () => {
   // ...and the daemon drops exactly these before it starts anything (server/src/constants.ts)
   const daemonOnly = /DAEMON_ONLY_ENV = \[([^\]]*)\]/.exec(fs.readFileSync(path.join(repoRoot, 'server/src/constants.ts'), 'utf8'))[1];
   assert.deepEqual(daemonOnly.match(/[A-Z_]+/g).sort(), Object.keys(DAEMON_ENV).sort());
+});
+
+test('a detached daemon does not inherit its starter\'s agent or job mark', () => {
+  const env = detachedEnv({ PATH: '/x', AGTY_AGENT_TOKEN: 't', AGTY_JOB_ID: 'j' });
+  assert.equal(env.PATH, '/x');
+  for (const [key, value] of Object.entries(DAEMON_ENV)) assert.equal(env[key], value);
+  assert.equal('AGTY_AGENT_TOKEN' in env, false);
+  assert.equal('AGTY_JOB_ID' in env, false);
 });
 
 test('launch agent and scheduled-task commands use absolute paths and flags', () => {

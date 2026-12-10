@@ -122,11 +122,12 @@ export function historyHop(
   return t ? { file: t.transcript, end: t.bytes } : null;
 }
 
-/** Failures after which the old conversation is still running and can be told. Not `cancelled` (a
+/** Failures after which the old conversation is still running and can be told (`engine_error`: a
+ *  throw in steps 1-2, before the stop; steps 3-4 catch their own as `start_failed`). Not `cancelled` (a
  *  person stopped it), not `start_failed` (no session is left to hear it), not `terminal` (the
  *  messenger cannot type into a terminal's conversation: the notice would wait in the queue and
  *  reach a later background session as stale advice). */
-const TELL_LEAD = new Set(['not_idle', 'queue_failed', 'stop_failed']);
+const TELL_LEAD = new Set(['not_idle', 'queue_failed', 'stop_failed', 'engine_error']);
 
 /** T-95: what the Lead is told when its renew failed: why, that this conversation goes on, where the
  *  handoff is (`kept`: the `.failed` copy; else the file the Lead itself wrote, which the engine
@@ -147,6 +148,8 @@ export function renewFailedText(code: string, error: string, kept: string | null
 }
 
 const SUBAGENTS_LEFT = /서브에이전트 \d+개/;
+/** A renew of a conversation open in a terminal: refused at the request, and by the run if it moved there. */
+const TERMINAL_CODE = 'terminal';
 /** Names shown in a not_idle reason, and the characters kept of each. */
 const SUBAGENT_NAMES_MAX = 3;
 const SUBAGENT_NAME_CHARS = 40;
@@ -213,6 +216,9 @@ export interface RenewalsDeps {
   }>;
   /** T-95: tell `name`'s still-running conversation that its renew failed (once, `text` whole). */
   failed?: (name: string, text: string) => void;
+  /** S1b-1: the engine's start hook (delivers the inbox, where the handoff waits), for a new
+   *  conversation found started after the fact. A second call for the same start queues nothing. */
+  started?: (name: string) => void;
 }
 
 export class Renewals {
@@ -275,6 +281,7 @@ export class Renewals {
     this.addTerm(r, sessionId, p.role ? undefined : p.projectId);
     this.remove(file, p.name);
     this.deps.log(`renew "${p.name}": its new conversation started on the next start (${sessionId?.slice(0, 8) ?? '-'})`);
+    this.deps.started?.(p.name);
   }
 
   request(
@@ -301,6 +308,10 @@ export class Renewals {
       return { ok: false, code: 'busy', error: koText('project_busy_quoted', { name }) };
     if (this.deps.renaming?.(name))
       return { ok: false, code: 'rename_pending', error: koText('rename_pending', { name }) };
+    // S1b-7: said to the agent that asked (an accepted renew's failure would reach only the events).
+    this.deps.rereadLive();
+    const h = this.deps.holder(p);
+    if (h && h.kind !== 'background') return { ok: false, code: TERMINAL_CODE, error: koText('renew_terminal') };
     const told = this.failedNotice.get(name);
     if (told !== undefined) {
       this.failedNotice.delete(name);
@@ -426,6 +437,7 @@ export class Renewals {
         if (phase === 'done' || (now && now !== (r.oldSessionId ?? null))) {
           this.deps.log(`renew "${r.name}": its new conversation had started before the restart`);
           this.end(p, r, true, r.newSessionId ?? now);
+          this.deps.started?.(p.name);
         } else {
           this.deps.log(`renew "${r.name}": the restart came while its new conversation was starting`);
           this.end(p, r, false, null, 'start_failed', '새 대화를 띄우는 중에 데몬이 다시 떴어요');
@@ -502,10 +514,22 @@ export class Renewals {
     this.deps.refresh();
   }
 
+  /** S1b-9: a throw ends the renew as failed like any other failure (the record does not stay
+   *  pending for the next daemon start to act on). Not twice: end() has taken the name off. */
   private async renewRun(p: ProjectRecord, first: RenewRecord): Promise<void> {
-    let r: RenewRecord = first.v === 1 ? first : { ...first, oldSessionId: p.sessionId ?? null };
+    const at = { r: first.v === 1 ? first : { ...first, oldSessionId: p.sessionId ?? null } };
+    try {
+      await this.renewSteps(p, at);
+    } catch (err) {
+      this.deps.log(`renew "${p.name}": ${String(err)}`);
+      if (this.renewals.has(p.name)) this.end(p, at.r, false, null, 'engine_error', koText('engine_error'));
+    }
+  }
+
+  private async renewSteps(p: ProjectRecord, at: { r: RenewRecord }): Promise<void> {
+    let r = at.r;
     const save = (next: RenewRecord) => {
-      r = next;
+      r = at.r = next;
       this.saveRenewal(next);
     };
     const finish = (ok: boolean, sessionId: string | null, code?: string, error?: string) =>
@@ -525,7 +549,7 @@ export class Renewals {
       this.deps.rereadLive();
       h = this.deps.holder(p);
       if (h && h.kind !== 'background')
-        return finish(false, null, 'terminal', '터미널에서 열린 대화는 여기서 넘길 수 없어요');
+        return finish(false, null, TERMINAL_CODE, koText('renew_terminal'));
       if (!h || turnEnded(h.status)) {
         const n = h && this.deps.subagents ? this.deps.subagents(p.name) : 0;
         if (n === 0) {

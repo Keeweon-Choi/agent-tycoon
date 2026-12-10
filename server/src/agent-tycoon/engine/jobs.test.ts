@@ -387,6 +387,236 @@ const bare = (home: string, o: Partial<ConstructorParameters<typeof Jobs>[0]> = 
   return { jobs, events, logs };
 };
 
+describe('T-279: job failures do not stop reconciliation', () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'retries an ended record after its save fails without throwing from callers',
+    () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+      const work = path.join(home, 'work');
+      const dir = jobsDir(home);
+      const id = '1111-100000-alpha';
+      const fake = fakeKill();
+      fs.mkdirSync(work);
+      cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+      ended(dir, work, id, {}, '7');
+      const { jobs, logs } = bare(home, { kill: fake.kill });
+      fs.chmodSync(dir, 0o500);
+      try {
+        expect(() => jobs.reconcile()).not.toThrow();
+        expect(() => jobs.list(true)).not.toThrow();
+        expect(() => jobs.start()).not.toThrow();
+        expect(JSON.parse(fs.readFileSync(path.join(dir, `${id}.json`), 'utf-8')).ended).toBeNull();
+        expect(logs.some((line) => line.includes(id))).toBe(true);
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+      jobs.reconcile();
+      expect(JSON.parse(fs.readFileSync(path.join(dir, `${id}.json`), 'utf-8'))).toMatchObject({
+        ended: expect.any(String),
+        exit: 7,
+      });
+    },
+  );
+
+  it('settles the next record when publishing one record end fails', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+    const work = path.join(home, 'work');
+    const dir = jobsDir(home);
+    const first = '1111-100000-alpha';
+    const second = '1111-100001-alpha';
+    const fake = fakeKill();
+    fs.mkdirSync(work);
+    cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+    ended(dir, work, first);
+    ended(dir, work, second);
+    const events = new EngineEvents(eventsPath(home));
+    const append = events.append.bind(events);
+    const appendSpy = vi.spyOn(events, 'append').mockImplementation((type, source, fields) => {
+      if (type === 'job_end' && fields?.id === first) throw new Error('job end append failed');
+      append(type, source, fields);
+    });
+    cleanup.push(() => appendSpy.mockRestore());
+    const { jobs, logs } = bare(home, { events, kill: fake.kill });
+    expect(() => jobs.reconcile()).not.toThrow();
+    expect(JSON.parse(fs.readFileSync(path.join(dir, `${second}.json`), 'utf-8'))).toMatchObject({
+      ended: expect.any(String),
+      exit: 0,
+    });
+    expect(logs.some((line) => line.includes(first))).toBe(true);
+  });
+
+  it('handles an asynchronous spawn error after a pid-less spawn result', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+    const fake = fakeKill();
+    const child = new EventEmitter() as unknown as ChildProcess;
+    Object.assign(child, { pid: undefined, unref: () => child });
+    cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+    const { jobs } = bare(home, { kill: fake.kill, spawnFn: () => child });
+    expect(jobs.run({ cmd: 'x', cwd: home, project: null, tty: false, source: 'cli' })).toMatchObject({
+      ok: false,
+      code: 'spawn_failed',
+    });
+    expect(() => child.emit('error', new Error('spawn /usr/bin/bash EACCES'))).not.toThrow();
+    expect(child.listenerCount('error')).toBe(1);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'stops a spawned job when its record cannot be saved',
+    () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+      const dir = jobsDir(home);
+      const pid = process.pid + 100_000;
+      const sent: Array<[number, string]> = [];
+      const child = new EventEmitter() as unknown as ChildProcess;
+      Object.assign(child, { pid, unref: () => child });
+      cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+      const { jobs } = bare(home, {
+        kill: (target, signal) => sent.push([target, signal]),
+        spawnFn: () => {
+          fs.chmodSync(dir, 0o500);
+          return child;
+        },
+      });
+      try {
+        let result: ReturnType<Jobs['run']> | undefined;
+        expect(() => {
+          result = jobs.run({ cmd: 'x', cwd: home, project: null, tty: false, source: 'cli' });
+        }).not.toThrow();
+        expect(result).toMatchObject({
+          ok: false,
+          code: 'spawn_failed',
+        });
+        expect(sent.some(([target]) => Math.abs(target) === pid)).toBe(true);
+        expect(fs.existsSync(eventsPath(home)) && fs.readFileSync(eventsPath(home), 'utf-8').includes('"job_start"')).toBe(false);
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    },
+  );
+});
+
+describe('T-289: job starts and stops answer after persistence side effects fail', () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'stops a running job when its record cannot be rewritten',
+    () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+      const pid = process.pid + 100_001;
+      const sent: Array<[number, string]> = [];
+      const child = new EventEmitter() as unknown as ChildProcess;
+      Object.assign(child, { pid, unref: () => child });
+      cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+      const { jobs, logs } = bare(home, {
+        platform: 'win32',
+        startTime: () => '133000000000000001',
+        kill: (target, signal) => sent.push([target, signal]),
+        spawnFn: () => child,
+      });
+      const started = jobs.run({ cmd: 'x', cwd: home, project: null, tty: false, source: 'cli' });
+      if (!started.ok) throw new Error(started.error);
+      const dir = jobs.dir;
+      fs.chmodSync(dir, 0o500);
+      try {
+        let result: ReturnType<Jobs['stop']> | undefined;
+        expect(() => {
+          result = jobs.stop(started.id, 'test');
+        }).not.toThrow();
+        expect(result).toMatchObject({ ok: true, id: started.id, pid });
+        expect(sent).toEqual([[pid, 'SIGTERM']]);
+        expect(logs.some((line) => line.includes(started.id))).toBe(true);
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'answers spawn_failed when a pid-less start cannot remove its files',
+    () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+      const dir = jobsDir(home);
+      const child = new EventEmitter() as unknown as ChildProcess;
+      Object.assign(child, { pid: undefined, unref: () => child });
+      cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+      const { jobs, logs } = bare(home, {
+        spawnFn: () => {
+          fs.chmodSync(dir, 0o500);
+          return child;
+        },
+      });
+      try {
+        let result: ReturnType<Jobs['run']> | undefined;
+        expect(() => {
+          result = jobs.run({ cmd: 'x', cwd: home, project: null, tty: false, source: 'cli' });
+        }).not.toThrow();
+        expect(result).toMatchObject({ ok: false, code: 'spawn_failed' });
+        const id = fs.readdirSync(dir).find((name) => name.endsWith('.json'))!.slice(0, -'.json'.length);
+        expect(logs.some((line) => line.includes(id) && line.includes('could not remove'))).toBe(true);
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    },
+  );
+
+  it('answers after a started job announcement fails', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+    const pid = process.pid + 100_002;
+    const child = new EventEmitter() as unknown as ChildProcess;
+    Object.assign(child, { pid, unref: () => child });
+    cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+    const events = new EngineEvents(eventsPath(home));
+    const append = vi.spyOn(events, 'append').mockImplementation((type) => {
+      if (type === 'job_start') throw new Error('start append failed');
+    });
+    cleanup.push(() => append.mockRestore());
+    const { jobs } = bare(home, { events, spawnFn: () => child });
+    let started: ReturnType<Jobs['run']> | undefined;
+    expect(() => {
+      started = jobs.run({ cmd: 'x', cwd: home, project: null, tty: false, source: 'cli' });
+    }).not.toThrow();
+    expect(started).toMatchObject({ ok: true, pid });
+    if (!started?.ok) throw new Error(started?.error);
+    expect(fs.existsSync(path.join(jobs.dir, `${started.id}.json`))).toBe(true);
+  });
+
+  it('answers after publishing a started job change fails', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+    const pid = process.pid + 100_003;
+    const child = new EventEmitter() as unknown as ChildProcess;
+    Object.assign(child, { pid, unref: () => child });
+    cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+    const { jobs } = bare(home, {
+      changed: () => { throw new Error('start changed failed'); },
+      spawnFn: () => child,
+    });
+    let started: ReturnType<Jobs['run']> | undefined;
+    expect(() => {
+      started = jobs.run({ cmd: 'x', cwd: home, project: null, tty: false, source: 'cli' });
+    }).not.toThrow();
+    expect(started).toMatchObject({ ok: true, pid });
+    if (!started?.ok) throw new Error(started?.error);
+    expect(fs.existsSync(path.join(jobs.dir, `${started.id}.json`))).toBe(true);
+  });
+
+  it('records a stop even when its event cannot be appended', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-jobs-'));
+    const pid = process.pid + 100_004;
+    const sent: Array<[number, string]> = [];
+    const child = new EventEmitter() as unknown as ChildProcess;
+    Object.assign(child, { pid, unref: () => child });
+    cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+    const events = new EngineEvents(eventsPath(home));
+    const append = vi.spyOn(events, 'append').mockImplementation((type) => {
+      if (type === 'stop') throw new Error('stop append failed');
+    });
+    cleanup.push(() => append.mockRestore());
+    const { jobs } = bare(home, { events, platform: 'win32', startTime: () => '133000000000000001', kill: (target, signal) => sent.push([target, signal]), spawnFn: () => child });
+    const started = jobs.run({ cmd: 'x', cwd: home, project: null, tty: false, source: 'cli' });
+    if (!started.ok) throw new Error(started.error);
+    expect(jobs.stop(started.id, 'test')).toMatchObject({ ok: true, pid });
+    expect(JSON.parse(fs.readFileSync(path.join(jobs.dir, `${started.id}.json`), 'utf-8'))).toMatchObject({ stopped: true });
+  });
+});
+
 function officeBarsRig() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-job-bars-'));
   cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));

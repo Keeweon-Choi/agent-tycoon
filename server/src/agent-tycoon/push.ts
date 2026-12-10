@@ -679,8 +679,14 @@ export class PushService {
       this.notify('permission', this.opts.agentIdOf(m.name), m.name, m.summary, 'orchestrator', false, Date.now(), {
         target: { open: 'workbench', project: m.name },
       });
-    } else if (m.type === 'officeEvent' && m.kind === 'send_input_wait' && typeof m.name === 'string' && typeof m.summary === 'string') {
+    } else if (
+      m.type === 'officeEvent' &&
+      (m.kind === 'send_input_wait' || m.kind === 'send_held') &&
+      typeof m.name === 'string' &&
+      typeof m.summary === 'string'
+    ) {
       // T-165: messages wait on an input box only someone at that terminal can clear: an ask that opens the agent.
+      // T-290: the same for a dialog on its terminal (send_held).
       const agentId = this.opts.agentIdOf(m.name);
       this.notify('permission', agentId, m.name, m.summary, 'orchestrator', false, Date.now(), {
         target: agentId === null ? { open: 'office' } : { open: 'agent', agentId },

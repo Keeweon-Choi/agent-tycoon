@@ -998,6 +998,39 @@ describe('messages', () => {
     expect(turnOver('', now, 5_000)).toBe(false);
   });
 
+  // T-290 (12-10 03:53 to 10:50): an automatic compaction after the turn ended left its summary as
+  // the newest user record; turnOver took it for a prompt and the Lead's messages waited 7 hours.
+  const COMPACT_BOUNDARY = JSON.stringify({
+    type: 'system',
+    subtype: 'compact_boundary',
+    content: 'Conversation compacted',
+    compactMetadata: { trigger: 'auto', preTokens: 1 },
+  });
+  const COMPACT_SUMMARY = JSON.stringify({
+    type: 'user',
+    isCompactSummary: true,
+    isVisibleInTranscriptOnly: true,
+    message: { role: 'user', content: 'a summary of the earlier conversation' },
+  });
+
+  it('T-290 turnOver: a compaction summary is nobody\'s prompt', () => {
+    const now = Date.parse('2026-12-10T03:54:00Z');
+    const lines = (...l: string[]) => l.join('\n') + '\n';
+    // Compacted after the turn ended: the turn_duration before it says over.
+    expect(turnOver(lines(PROMPT, TURN_END, COMPACT_BOUNDARY, COMPACT_SUMMARY), now, 5_000)).toBe(true);
+    // Compacted in the middle of a running turn (a tool call open): still running.
+    expect(turnOver(lines(PROMPT, TOOL_CALL, COMPACT_BOUNDARY, COMPACT_SUMMARY), now, 5_000)).toBe(false);
+  });
+
+  it('T-290: a waiting session whose transcript ends with a compaction summary after its turn ended gets its message', async () => {
+    const r = rig();
+    const transcript = path.join(r.home, 't.jsonl');
+    fs.writeFileSync(transcript, [PROMPT, TURN_END, COMPACT_BOUNDARY, COMPACT_SUMMARY].join('\n') + '\n');
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'waiting', transcript });
+    expect(await r.m.send(send('alpha', 'job done'))).toMatchObject({ delivered: 'pane' });
+    expect(r.typed).toHaveLength(1);
+  });
+
   it('a session waiting on its terminal (blocked): no attach, held for the app; resumes after', async () => {
     const r = rig();
     r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
@@ -2860,6 +2893,135 @@ describe('MSG-RECALL: a delivery whose prompt is not its own (11-01 14:51)', () 
     expect(waits()).toHaveLength(1);
     await wait(3 * 60_000);
     expect(waits()).toEqual([expect.objectContaining({ waiting: 2 }), expect.objectContaining({ to: 'alpha', waiting: 1 })]);
+  });
+
+  // T-290 (12-10 02:58 to 03:53): a dialog on the Lead's terminal held its messages 55 minutes and
+  // nobody was told (no miss counted, no event).
+  it('T-290: messages held 10 min behind a dialog on the terminal are reported once per hold; a hold that ended starts anew', async () => {
+    const r = rig();
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    r.blocked.add('alpha');
+    const helds = () => r.events().filter((e) => e.type === 'send_held');
+    await r.m.send(boss('alpha', '하나'));
+    await r.m.send(boss('alpha', '둘'));
+    const wait = async (ms: number) => {
+      for (let t = 0; t < ms; t += 60_000) {
+        r.advance(60_000);
+        await r.m.tick();
+      }
+    };
+    await wait(9 * 60_000);
+    expect(helds()).toEqual([]);
+    await wait(3 * 60_000);
+    expect(helds()).toEqual([expect.objectContaining({ to: 'alpha', waiting: 2 })]);
+    await wait(30 * 60_000);
+    expect(helds()).toHaveLength(1);
+    // Nothing else changes: held for the app, nothing typed, no miss counted.
+    expect(r.m.held('alpha')).toBe(true);
+    expect(r.typed).toEqual([]);
+    expect(r.events().filter((e) => e.type === 'send_stuck')).toEqual([]);
+    // The dialog was answered (both went in), then a new one: a new hold, a new report.
+    r.blocked.delete('alpha');
+    await wait(2 * 60_000);
+    expect(r.queueFiles()).toEqual([]);
+    r.blocked.add('alpha');
+    await r.m.send(boss('alpha', '셋'));
+    await wait(9 * 60_000);
+    expect(helds()).toHaveLength(1);
+    await wait(3 * 60_000);
+    expect(helds()).toEqual([expect.objectContaining({ waiting: 2 }), expect.objectContaining({ to: 'alpha', waiting: 1 })]);
+  });
+
+  it('T-290: a hold ends with the last message it kept waiting; the next message starts a new hold', async () => {
+    const r = rig();
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    r.blocked.add('alpha');
+    const helds = () => r.events().filter((e) => e.type === 'send_held');
+    const wait = async (ms: number) => {
+      for (let t = 0; t < ms; t += 60_000) {
+        r.advance(60_000);
+        await r.m.tick();
+      }
+    };
+    const first = await r.m.send(boss('alpha', '하나'));
+    expect(first).toMatchObject({ delivered: 'queued' });
+    expect(r.m.cancel('alpha', (first as { id: string }).id)).toMatchObject({ ok: true });
+    r.advance(30 * 60_000);
+    await r.m.tick();
+    await r.m.send(boss('alpha', '둘'));
+    expect(helds()).toEqual([]);
+    await wait(9 * 60_000);
+    expect(helds()).toEqual([]);
+    await wait(3 * 60_000);
+    expect(helds()).toEqual([expect.objectContaining({ to: 'alpha', waiting: 1 })]);
+  });
+
+  it('T-290: a hold after a reported hold whose message was cancelled is reported again', async () => {
+    const r = rig();
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    r.blocked.add('alpha');
+    const helds = () => r.events().filter((e) => e.type === 'send_held');
+    const wait = async (ms: number) => {
+      for (let t = 0; t < ms; t += 60_000) {
+        r.advance(60_000);
+        await r.m.tick();
+      }
+    };
+    const first = await r.m.send(boss('alpha', '하나'));
+    await wait(12 * 60_000);
+    expect(helds()).toEqual([expect.objectContaining({ to: 'alpha', waiting: 1 })]);
+    expect(r.m.cancel('alpha', (first as { id: string }).id)).toMatchObject({ ok: true });
+    await wait(60 * 60_000);
+    await r.m.send(boss('alpha', '둘'));
+    await wait(12 * 60_000);
+    expect(helds()).toEqual([
+      expect.objectContaining({ to: 'alpha', waiting: 1 }),
+      expect.objectContaining({ to: 'alpha', waiting: 1 }),
+    ]);
+  });
+
+  it('T-290: an FYI waiting with the message is not counted', async () => {
+    const r = rig();
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    r.blocked.add('alpha');
+    const wait = async (ms: number) => {
+      for (let t = 0; t < ms; t += 60_000) {
+        r.advance(60_000);
+        await r.m.tick();
+      }
+    };
+    await r.m.send(boss('alpha', '확인해줘'));
+    await r.m.send({ to: 'alpha', text: '참고만 해줘', ifIdle: false, from: null, source: 'engine', notice: 'fyi' });
+    await wait(12 * 60_000);
+    expect(r.events().filter((e) => e.type === 'send_held')).toEqual([
+      expect.objectContaining({ to: 'alpha', waiting: 1 }),
+    ]);
+  });
+
+  it('T-290: a hold after a reported message moves to the inbox is reported again', async () => {
+    const r = rig();
+    r.sessions.set('alpha', { id: 'a1b2c3d4', status: 'idle' });
+    r.blocked.add('alpha');
+    const helds = () => r.events().filter((e) => e.type === 'send_held');
+    const wait = async (ms: number) => {
+      for (let t = 0; t < ms; t += 60_000) {
+        r.advance(60_000);
+        await r.m.tick();
+      }
+    };
+    await r.m.send(boss('alpha', '하나'));
+    await wait(12 * 60_000);
+    expect(helds()).toHaveLength(1);
+    r.sessions.delete('alpha');
+    await r.m.tick();
+    expect(r.inbox('alpha')).toHaveLength(1);
+    r.sessions.set('alpha', { id: 'd4c3b2a1', status: 'idle' });
+    await r.m.send(boss('alpha', '둘'));
+    await wait(12 * 60_000);
+    expect(helds()).toEqual([
+      expect.objectContaining({ to: 'alpha', waiting: 1 }),
+      expect.objectContaining({ to: 'alpha', waiting: 1 }),
+    ]);
   });
 });
 

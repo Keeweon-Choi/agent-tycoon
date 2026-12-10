@@ -427,6 +427,12 @@ export const DIRECT_MARKS_MAX = 500;
 export const DIRECT_STATES_MAX = 200;
 /** T-241: a run's description in the line that tells its Lead, at most. */
 export const DIRECT_DESC_MAX = 200;
+/** T-280: the shape of the record that closed a sub-agent's direct way, in the log line, at most (characters). */
+export const DIRECT_SHAPE_MAX = 300;
+/** T-280: what one look of the leak scan reads of each transcript at most (bytes), and after how much it opens no
+ *  further changed transcript; the next look goes on from there. A single line longer than this is read whole
+ *  (request blobs reach 1.3 MB). */
+export const DIRECT_SCAN_BYTES = 8 * 1024 * 1024;
 /** T-241: how long after a run's end its spawner's own hooks may still tell it what the owner wrote to the
  *  run directly (a foreground result, a background report); then the engine's line does. */
 export const DIRECT_LEAD_GRACE_MS = 10_000;

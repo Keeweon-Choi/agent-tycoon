@@ -940,6 +940,64 @@ export interface TaskAgents {
   projectOf?(name: string): string | null;
 }
 
+/** S4-2: what an agent other than its project's Lead writes: these on a Task assigned to it, */
+const AGENT_UPDATE_FIELDS = new Set(['status', 'note', 'check']);
+/** …and these on a new Task (its own project's, which the scope check holds). */
+const AGENT_ADD_FIELDS = new Set(['title', 'detail', 'parentId', 'project', 'status', 'assignee']);
+export type TaskWriteRefusal =
+  | 'task_write_not_assignee'
+  | 'task_write_fields'
+  | 'task_write_add'
+  | 'task_write_proposed'
+  | 'task_write_import'
+  | 'task_write_no_lead';
+export type TaskWrite =
+  | { op: 'add'; fields: Record<string, unknown>; lead: { assignmentId: string | null; name: string } | null }
+  | { op: 'update'; fields: Record<string, unknown>; task: BoardTask }
+  | { op: 'import' };
+/** A refusal's error code, the same on both ways (MCP's). */
+export const taskWriteCode = (r: TaskWriteRefusal) => (r === 'task_write_no_lead' ? 'no_lead' : 'forbidden');
+
+/**
+ * S4-2: who may write a Task, one rule for MCP's create_task/update_task and `agty task` with an
+ * agent's token (the owner, with no token, is not asked). `me.lead`: the agent is its project's
+ * Lead, which writes as it always did. Any other agent changes only a Task assigned to it, and only
+ * its status, note and check; never moves a Task on from `proposed` (its Lead decides); adds a
+ * Task only as a proposal addressed to its Lead (no Lead: refused); imports nothing. S4-3: its
+ * `done` is kept as `review`, so only the Lead's or the owner's `done` merges a Task's worktree
+ * (mergeNewlyDone). The answer is the refusal's text code, or the fields to write (a new Task's
+ * made the proposal, a `done` made `review`).
+ */
+export function mayWriteTask(
+  me: { lead: boolean; assignmentId: string | null },
+  w: TaskWrite,
+): TaskWriteRefusal | Record<string, unknown> {
+  if (w.op === 'import') return me.lead ? {} : 'task_write_import';
+  if (me.lead) return w.fields;
+  const { fields } = w;
+  const keys = Object.keys(fields);
+  if (w.op === 'add') {
+    const lead = w.lead?.assignmentId ? { assignmentId: w.lead.assignmentId, name: w.lead.name } : null;
+    if (!lead) return 'task_write_no_lead';
+    const to = fields.assignee as { assignmentId?: unknown } | undefined;
+    if (
+      keys.some((k) => !AGENT_ADD_FIELDS.has(k)) ||
+      (fields.status !== undefined && fields.status !== 'proposed') ||
+      (to !== undefined && to?.assignmentId !== lead.assignmentId)
+    )
+      return 'task_write_add';
+    return { ...fields, status: 'proposed', assignee: lead };
+  }
+  if (!me.assignmentId || w.task.assignee?.assignmentId !== me.assignmentId) return 'task_write_not_assignee';
+  if (keys.some((k) => !AGENT_UPDATE_FIELDS.has(k))) return 'task_write_fields';
+  if (w.task.status === 'proposed' && fields.status !== undefined && fields.status !== 'proposed')
+    return 'task_write_proposed';
+  return fields.status === 'done' ? { ...fields, status: 'review' } : fields;
+}
+/** S4-3: the reply's line when a `done` was kept as `review` (`asked`: the fields given, `wrote`: mayWriteTask's). */
+export const doneAsReview = (asked: Record<string, unknown>, wrote: Record<string, unknown>) =>
+  asked.status === 'done' && wrote.status === 'review';
+
 /**
  * `agty task …` over the control socket. `who.by` is the caller (its token's
  * agent, else `cli`), `who.project` the project it stands for (token, then cwd),
@@ -954,6 +1012,16 @@ export function answerTask(
   const raw = a.fields && typeof a.fields === 'object' ? (a.fields as Record<string, unknown>) : {};
   const id = typeof a.id === 'string' ? a.id : null;
   const agent = who.agent ?? null;
+  // S4-2: the token's agent under mayWriteTask; unknown to the engine (no `agents`), it is no Lead.
+  const leadName = agent ? (agents?.projectOf?.(agent) ?? null) : null;
+  const writer = { lead: !!agent && leadName === agent, assignmentId: agent ? (agents?.assignmentOf(agent) ?? null) : null };
+  const lead = leadName && leadName !== agent ? { name: leadName, assignmentId: agents?.assignmentOf(leadName) ?? null } : null;
+  /** The fields an agent's write may write (the owner's as given), or its refusal. */
+  const ruled = (w: TaskWrite): Record<string, unknown> | Reply => {
+    if (!agent) return 'fields' in w ? w.fields : {};
+    const r = mayWriteTask(writer, w);
+    return typeof r === 'string' ? refuse(taskWriteCode(r), koText(r)) : r;
+  };
   const meta = (fields: Record<string, unknown>): Meta => {
     const to = fields.assignee as { name?: string } | null | undefined;
     return {
@@ -996,9 +1064,8 @@ export function answerTask(
     if (agent && agents?.projectOf && agents.projectOf(name) !== who.project)
       return refuse('out_of_scope', `'${name}' 는 다른 프로젝트의 에이전트예요`);
     // delegate_task runs a Worker's delegation under its own open Task without its Lead (depth 2), so a
-    // Worker's token never assigns a Task to itself (a Lead's own project is its own name). Closed: the
-    // self-made Task. Not closed: a Worker can still assign a Task to a peer Worker of its project
-    // (that peer then holds it as one given by another agent).
+    // Worker's token never assigns a Task to itself (a Lead's own project is its own name). A Task for
+    // a peer is mayWriteTask's refusal (S4-2).
     if (agent && name === agent && agents?.projectOf?.(agent) !== agent)
       return refuse('forbidden', '에이전트는 자기에게 작업을 맡길 수 없어요(리드나 주인이 맡깁니다)');
     return { ...fields, assignee: { assignmentId, name } };
@@ -1013,6 +1080,8 @@ export function answerTask(
     agent && project.some((p) => (p ?? null) !== (who.project ?? null))
       ? refuse('out_of_scope', koText('task_other_project', { task }))
       : null;
+  const parentProject = (f: Record<string, unknown>) =>
+    (typeof f.parentId === 'string' ? store.get(f.parentId)?.project : undefined);
   switch (a.op) {
     case 'list': {
       const str = (x: unknown) => (typeof x === 'string' && x ? x : null);
@@ -1033,8 +1102,18 @@ export function answerTask(
       if (refused(fields)) return fields;
       const out = foreign(String(id ?? fields.title ?? ''), fields.project ?? who.project);
       if (out) return out;
+      const parent = parentProject(fields);
+      if (parent !== undefined) {
+        const parentOut = foreign(String(fields.parentId), parent);
+        if (parentOut) return parentOut;
+      }
+      // ponytail: no per-minute rate for a non-Lead agent's proposal here (MCP's create_task has McpTools'
+      // reserve, 6 a minute per pair); the open-task cap is the ceiling. Share the counter through
+      // TaskAgents if Workers ever flood their Lead this way.
+      const write = ruled({ op: 'add', fields, lead });
+      if (refused(write)) return write;
       return store.add(
-        { project: who.project ?? undefined, ...fields, ...(id && { id }) },
+        { project: who.project ?? undefined, ...write, ...(id && { id }) },
         who.by,
         Date.now(),
         meta(fields),
@@ -1048,8 +1127,17 @@ export function answerTask(
       const prev = store.get(id);
       const out = prev && foreign(id, prev.project, 'project' in fields ? fields.project : prev.project);
       if (out) return out;
+      const parent = parentProject(fields);
+      if (parent !== undefined) {
+        const parentOut = foreign(String(fields.parentId), parent);
+        if (parentOut) return parentOut;
+      }
+      // An unknown id goes on to the store's own refusal.
+      const write = prev ? ruled({ op: 'update', fields, task: prev }) : fields;
+      if (refused(write)) return write;
       const { createdBy: _c, ...m } = meta(fields);
-      return store.update(id, fields, who.by, Date.now(), m);
+      const r = store.update(id, write, who.by, Date.now(), m);
+      return r.ok && doneAsReview(fields, write) ? { ...r, notice: koText('task_done_as_review') } : r;
     }
     case 'import': {
       const list = (a.tasks as unknown[] | undefined)?.map((t) => {
@@ -1059,12 +1147,17 @@ export function answerTask(
         const next = who.project && !('project' in item) ? { ...item, project: who.project } : item;
         const prev = typeof next.id === 'string' ? store.get(next.id) : undefined;
         const after = 'project' in next ? next.project : prev?.project;
-        return foreign(String(next.id ?? next.title ?? ''), ...(prev ? [prev.project] : []), after) ?? next;
+        const out = foreign(String(next.id ?? next.title ?? ''), ...(prev ? [prev.project] : []), after);
+        if (out) return out;
+        const parent = parentProject(next);
+        return parent === undefined ? next : (foreign(String(next.parentId), parent) ?? next);
       });
       const bad = list?.find(
         (t): t is Reply => !!t && typeof t === 'object' && refused(t as Reply),
       );
-      return bad ?? store.import(list, who.by);
+      if (bad) return bad;
+      const may = ruled({ op: 'import' });
+      return refused(may) ? may : store.import(list, who.by);
     }
     default:
       return refuse('usage', `사용법: ${CLI_NAME} task add|update|done|show|list|import`);

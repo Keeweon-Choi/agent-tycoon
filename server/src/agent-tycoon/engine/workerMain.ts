@@ -22,6 +22,7 @@ import { CODEX_TIMING, runCodex } from './codex.js';
 import { appendEvent, eventsPath } from './events.js';
 import type { GpuEvent, GpuPolicy } from './gpu.js';
 import {
+  admissionReason,
   boardJson,
   defaultLocks,
   gpuDir,
@@ -159,7 +160,7 @@ async function gpu(args: string[]): Promise<void> {
       ? unleasedFromProcesses(processes, holders)
       : [];
   const board = {
-    ...boardJson(q.dir, policy, s, unleased),
+    ...boardJson(q.dir, policy, s, unleased, s.queue[0] ? q.admits(s.queue[0].id, policy) : null),
     processes_unknown: !dxg && processes === null,
   };
   if (args.includes('--json') || json) {
@@ -175,7 +176,7 @@ async function gpu(args: string[]): Promise<void> {
     );
   for (const x of board.queue)
     console.log(
-      `대기${x.position}  ${x.id}  ${x.project ?? '?'}  ${kind(x)}  ${x.label ?? ''}  (${x.requested})`,
+      `대기${x.position}  ${x.id}  ${x.project ?? '?'}  ${kind(x)}  ${x.label ?? ''}  (${x.requested})${x.admission ? `  [${admissionReason({ ok: false, position: x.position ?? null, why: x.admission.why, usedGib: x.admission.used_gib ?? 0, requestedGib: x.admission.requested_gib ?? 0, limitGib: x.admission.limit_gib ?? 0, holder: x.admission.holder ?? false })}]` : ''}`,
     );
   for (const u of unleased)
     console.log(
