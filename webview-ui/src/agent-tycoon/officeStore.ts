@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useSyncExternalStore } from 'react';
 
+import { applyBoardDelta } from '../../../core/src/agent-tycoon/taskBoardDelta.js';
 import type {
   AgentCliState,
   CharacterPack,
@@ -161,6 +162,26 @@ const empty: AgtySnapshot = {
 let snapshot = empty;
 const listeners = new Set<() => void>();
 
+/** The board a whole `taskBoard` or a `taskBoardDelta` left, and the review-waiting toast for each
+ *  Task it newly puts in review (one path for both). */
+function setTaskBoard(board: TaskBoard, error?: string): void {
+  const before = snapshot.taskBoard;
+  snapshot = { ...snapshot, taskBoard: board };
+  if (error) agtyToast(t('tasks.toast'), error, 'error');
+  // ponytail: the 검토 대기 notice is this screen's toast only; a bell/push entry needs a new notice cause.
+  // T-73: only a Worker's ask (not a Lead's own to-do), and pressing it opens that Task's review.
+  const engine = engineGetSnapshot().state?.projects ?? [];
+  for (const task of newlyInReview(before, board).filter((x) => askedByWorker(x, engine)))
+    agtyToast(
+      t('review.waitingToast'),
+      t('review.waitingLine', { name: task.assignee?.name ?? task.project, id: task.id }),
+      'info',
+      undefined,
+      undefined,
+      { label: t('review.toastOpen'), run: () => openTaskReview(task) },
+    );
+}
+
 export const agtySubscribe = (listener: () => void) => {
   listeners.add(listener);
   const offLanguage = subscribeLanguage(listener);
@@ -257,23 +278,15 @@ export function agtyHandleMessage(msg: ServerMessage): void {
     case 'taskBoard': {
       // `error` answers only this screen's refused edit: a toast, not part of the board.
       const { error, ...board } = msg;
-      const before = snapshot.taskBoard;
-      snapshot = { ...snapshot, taskBoard: board };
-      if (error) agtyToast(t('tasks.toast'), error, 'error');
-      // ponytail: the 검토 대기 notice is this screen's toast only; a bell/push entry needs a new notice cause.
-      // T-73: only a Worker's ask (not a Lead's own to-do), and pressing it opens that Task's review.
-      const engine = engineGetSnapshot().state?.projects ?? [];
-      for (const task of newlyInReview(before, board).filter((x) => askedByWorker(x, engine)))
-        agtyToast(
-          t('review.waitingToast'),
-          t('review.waitingLine', { name: task.assignee?.name ?? task.project, id: task.id }),
-          'info',
-          undefined,
-          undefined,
-          { label: t('review.toastOpen'), run: () => openTaskReview(task) },
-        );
+      setTaskBoard(board, error);
       break;
     }
+    case 'taskBoardDelta':
+      // T-299: the Tasks one change touched. No board yet: this screen's webviewReady answer brings
+      // it whole. corrupt and removedAssignees stay as the last whole board gave them.
+      if (snapshot.taskBoard)
+        setTaskBoard({ ...snapshot.taskBoard, tasks: applyBoardDelta(snapshot.taskBoard.tasks, msg) });
+      break;
     case 'trackedItems': {
       const tracked = { ...snapshot.tracked };
       if (msg.items.length) tracked[msg.project] = msg;

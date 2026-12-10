@@ -5,7 +5,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { EngineState, OfficeSnapshot, UsageState } from '../../../core/src/messages.js';
+import { applyBoardDelta } from '../../../core/src/agent-tycoon/taskBoardDelta.js';
+import type { BoardTask, EngineState, OfficeSnapshot, TaskBoard, UsageState } from '../../../core/src/messages.js';
 import { AgentRuntime } from '../agentRuntime.js';
 import { AgentStateStore } from '../agentStateStore.js';
 import { claudeProvider } from '../providers/hook/claude/claude.js';
@@ -1307,6 +1308,64 @@ async function startCounted(opts: { attaching?: () => boolean; pushFile?: string
 }
 
 const MIN = 60_000;
+
+describe('T-299: a change of the task board sends the Tasks that changed', () => {
+  it('one delta per change, a small fraction of the board; the whole board on ready, on a refusal and when removedAssignees changes', async () => {
+    const { office, messages } = await startEngineOffice({ projects: ROSTER, readOnly: false });
+    const sent: Array<Record<string, unknown>> = [];
+    const send = (m: Record<string, unknown>) => sent.push(m);
+    const boards = (list: Array<Record<string, unknown>>) =>
+      list.filter((m) => m.type === 'taskBoard' || m.type === 'taskBoardDelta');
+    /** What a screen that got `list` holds: the last whole board and every delta after it. */
+    const screen = (list: Array<Record<string, unknown>>) => {
+      let tasks: BoardTask[] | undefined;
+      for (const m of boards(list))
+        tasks = m.type === 'taskBoard' ? (m as unknown as TaskBoard).tasks : applyBoardDelta(tasks!, m as unknown as { tasks: BoardTask[] });
+      return tasks;
+    };
+    office.onClientReady(send);
+    const ready = messages.length; // this screen: its ready answer (in `sent`), then every broadcast from here
+    const list = Array.from({ length: 300 }, (_, i) => ({ id: `T-${i + 1}`, project: 'alpha', title: `일 ${i}`, detail: 'x'.repeat(2000) }));
+    expect(office.tasks.import(list, 'cli').ok).toBe(true);
+    let from = messages.length;
+    expect(office.tasks.update('T-7', { status: 'doing', note: '하는 중' }, 'alpha').ok).toBe(true);
+    const [delta, ...more] = boards(messages.slice(from));
+    expect(more).toEqual([]);
+    expect(delta).toEqual({ type: 'taskBoardDelta', tasks: [office.tasks.get('T-7')] });
+    // What the change is for: the delta against the whole board it replaces.
+    const whole = JSON.stringify(office.tasks.message()).length;
+    expect(JSON.stringify(delta).length / whole).toBeLessThan(0.02);
+    expect(screen([...sent, ...messages.slice(ready)])).toEqual(office.tasks.message().tasks);
+    // An assignee no agent holds: removedAssignees changes, so the whole board goes out.
+    from = messages.length;
+    const ghost = { assignmentId: 'a_abcdefghij', name: 'ghost' };
+    expect(office.tasks.update('T-8', { assignee: ghost }, 'cli').ok).toBe(true);
+    expect(boards(messages.slice(from))).toEqual([{ ...office.tasks.message() }]);
+    expect(office.tasks.message().removedAssignees).toEqual([ghost.assignmentId]);
+    // A new screen gets the whole board; a refused taskEdit still answers its sender with it.
+    const late: Array<Record<string, unknown>> = [];
+    office.onClientReady((m) => late.push(m));
+    expect(boards(late)).toEqual([office.tasks.message()]);
+    sent.length = 0;
+    office.onClientMessage({ type: 'taskEdit', id: 'T-1', fields: { status: 'done' } }, send, false);
+    expect(boards(sent)).toEqual([expect.objectContaining({ type: 'taskBoard', tasks: office.tasks.message().tasks, error: expect.stringMatching(/권한/) })]);
+  });
+
+  it('the name an assignee shows under changed and nothing else: the next change sends the whole board', async () => {
+    const { office, messages } = await startEngineOffice({ projects: ROSTER, readOnly: false });
+    expect(office.tasks.import([{ id: 'T-1', project: 'alpha', title: 't' }], 'cli').ok).toBe(true);
+    office.onClientReady(() => undefined); // the board is out, with the names of now
+    // The registry as a rename leaves it: the same assignment under another name (no Task is written for that).
+    const runs = (office as unknown as { workerRuns: { assignments(): Map<string, string> | null } }).workerRuns;
+    const renamed = new Map([...runs.assignments()!].map(([name, id]) => [name === 'alpha' ? 'alpha2' : name, id] as const));
+    expect(renamed.has('alpha2')).toBe(true);
+    runs.assignments = () => renamed;
+    const from = messages.length;
+    expect(office.tasks.update('T-1', { note: 'n' }, 'cli').ok).toBe(true);
+    const out = messages.slice(from).filter((m) => m.type === 'taskBoard' || m.type === 'taskBoardDelta');
+    expect(out).toEqual([{ ...office.tasks.message() }]);
+  });
+});
 
 describe('TOKEN-GUARD (S-01): one engine per HOME', () => {
   it('a second daemon on the same HOME does not start a second engine; once the first is gone it does', async () => {

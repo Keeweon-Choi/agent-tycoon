@@ -118,6 +118,9 @@ export type StartResult =
       /** The CLI's own words, for the client only. */
       detail?: string;
       needsTrust?: true;
+      /** S3-1: a terminal of this agent is up but its session file cannot be read now: it may be
+       *  alive, so nothing was started (not a failure; look again later). */
+      liveUnsure?: true;
       /** Claude's one-time Bypass Permissions warning needs its own interactive answer. */
       needsBypassAccept?: true;
     };
@@ -131,8 +134,12 @@ export interface AgentProvider {
   readonly capabilities: AgentCapabilities;
   /** Live sessions, from files: nothing is spawned. */
   live(): LiveSession[];
-  /** A live process whose record cannot be read right now: an agent may look dead and not be. */
-  liveUnsure(): boolean;
+  /** A live process whose record cannot be read right now: an agent may look dead and not be.
+   *  `p` (S3-5): only that agent's (a provider that cannot tell answers for all of its own). */
+  liveUnsure(p?: ProjectRecord): boolean;
+  /** A start of `p` now would be refused as unsure (`StartResult.liveUnsure`), the very test its
+   *  start uses; unset: its start never refuses so (`liveUnsure` may still be true). */
+  startUnsure?(p: ProjectRecord): boolean;
   /** `cb` when the live sessions may have changed; returns the unsubscribe. */
   onChange(cb: () => void): () => void;
   /** Live session name `name` belongs to a session started under `base`. */

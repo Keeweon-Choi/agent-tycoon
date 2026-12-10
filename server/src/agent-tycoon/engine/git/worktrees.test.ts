@@ -3,6 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { configDirectory } from '../../configPath.js';
+import { moveProjectData, purgeProjectData } from '../../projectData.js';
 import type { GitRunner } from './gitRun.js';
 import { createGitRunner, gitEnv, RepoError } from './gitRun.js';
 import type { ProjectFolder } from './repoRead.js';
@@ -1003,5 +1005,142 @@ describe('branchesOf (T-264)', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+/** T-285: a step that waits for git while the project data is renamed or purged writes only its own change. */
+describe.skipIf(!GIT_AVAILABLE)('worktrees.json: a step writes back only its own change', () => {
+  /** A Worktrees over a runner that holds the first `git worktree <verb>` call until released. */
+  function held() {
+    const r = makeTempRepo();
+    repos.push(r);
+    const home = path.join(r.root, 'home');
+    const file = path.join(configDirectory(home), 'worktrees.json');
+    let verb: string | null = null;
+    let reached!: () => void;
+    let release!: () => void;
+    let reachedP = Promise.resolve();
+    let releaseP = Promise.resolve();
+    const run: GitRunner = async (cwd, args, opts) => {
+      if (verb && args[0] === 'worktree' && args[1] === verb) {
+        verb = null;
+        reached();
+        await releaseP;
+      }
+      return r.run(cwd, args, opts);
+    };
+    const logs: string[] = [];
+    const wt = new Worktrees({ file, run, log: (l) => logs.push(l) });
+    const folder = (name: string): ProjectFolder => ({ name, folder: r.folder });
+    const records = () => JSON.parse(fs.readFileSync(file, 'utf-8')) as WorktreeRecord[];
+    const names = () => records().map((x) => `${x.project}:${x.task}`).sort();
+    return {
+      r, home, file, wt, logs, folder, records, names,
+      /** Hold the next `git worktree <v>`; resolves when a step is inside it. */
+      hold(v: string): Promise<void> {
+        reachedP = new Promise((res) => (reached = res));
+        releaseP = new Promise((res) => (release = res));
+        verb = v;
+        return reachedP;
+      },
+      release: () => release(),
+    };
+  }
+
+  it('an add held in git: a rename of another project meanwhile stays', async () => {
+    const h = held();
+    await h.wt.create(h.folder('b'), 'one');
+    const waiting = h.hold('add');
+    const add = h.wt.create(h.folder('a'), 'two');
+    await waiting;
+    expect(moveProjectData(h.home, 'b', 'c')).toEqual([]);
+    h.release();
+    await add;
+    expect(h.names()).toEqual(['a:two', 'c:one']);
+  });
+
+  it('an add held in git: a removal of another project meanwhile stays', async () => {
+    const h = held();
+    await h.wt.create(h.folder('b'), 'one');
+    const waiting = h.hold('add');
+    const add = h.wt.create(h.folder('a'), 'two');
+    await waiting;
+    expect(purgeProjectData(h.home, 'b', 'b~gone')).toEqual([]);
+    h.release();
+    await add;
+    expect(h.names()).toEqual(['a:two']);
+  });
+
+  it('a remove held in git while its project is renamed: the closed record is under the new name', async () => {
+    const h = held();
+    await h.wt.create(h.folder('b'), 'one');
+    const waiting = h.hold('remove');
+    const done = h.wt.cleanup(h.folder('b'), 'one');
+    await waiting;
+    moveProjectData(h.home, 'b', 'c');
+    h.release();
+    expect(await done).toMatchObject({ ok: true });
+    expect(h.records()).toEqual([expect.objectContaining({ project: 'c', task: 'one', status: 'removed' })]);
+  });
+
+  it('a remove held in git while its project is removed: no record comes back', async () => {
+    const h = held();
+    await h.wt.create(h.folder('b'), 'one');
+    const waiting = h.hold('remove');
+    const done = h.wt.cleanup(h.folder('b'), 'one');
+    await waiting;
+    purgeProjectData(h.home, 'b', 'b~gone');
+    h.release();
+    expect(await done).toMatchObject({ ok: true });
+    expect(h.records()).toEqual([]);
+    expect(h.logs.some((l) => l.includes('record gone'))).toBe(true);
+  });
+
+  it('a reopen held in git while its project is renamed: the new path is on the record under the new name', async () => {
+    const h = held();
+    const rec = await h.wt.create(h.folder('b'), 'one');
+    fs.rmSync(rec.path, { recursive: true });
+    h.r.git(['worktree', 'prune']);
+    const waiting = h.hold('add');
+    const done = h.wt.reopen(h.folder('b'), 'one');
+    await waiting;
+    moveProjectData(h.home, 'b', 'c');
+    h.release();
+    await done;
+    expect(h.records()).toEqual([expect.objectContaining({ project: 'c', task: 'one', path: rec.path, status: 'active' })]);
+    expect(fs.existsSync(rec.path)).toBe(true);
+  });
+
+  it('a reopen held in git while its project is removed: no record comes back', async () => {
+    const h = held();
+    const rec = await h.wt.create(h.folder('b'), 'one');
+    fs.rmSync(rec.path, { recursive: true });
+    h.r.git(['worktree', 'prune']);
+    const waiting = h.hold('add');
+    const done = h.wt.reopen(h.folder('b'), 'one');
+    await waiting;
+    purgeProjectData(h.home, 'b', 'b~gone');
+    h.release();
+    await done;
+    expect(h.records()).toEqual([]);
+    expect(h.logs.some((l) => l.includes('record gone'))).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a file that cannot be read at the write: the add fails and the file is not written over', async () => {
+    const h = held();
+    await h.wt.create(h.folder('p'), 'one');
+    const before = fs.readFileSync(h.file, 'utf-8');
+    const waiting = h.hold('add');
+    const add = h.wt.create(h.folder('p'), 'two');
+    await waiting;
+    fs.chmodSync(h.file, 0o000);
+    h.release();
+    try {
+      await expect(add).rejects.toBeInstanceOf(RepoError);
+    } finally {
+      fs.chmodSync(h.file, 0o600);
+    }
+    expect(fs.readFileSync(h.file, 'utf-8')).toBe(before);
+    expect(h.r.git(['branch', '--list', 'task/two'])).toBe('');
   });
 });

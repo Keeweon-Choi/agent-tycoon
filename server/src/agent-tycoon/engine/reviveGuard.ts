@@ -55,6 +55,12 @@ export class ReviveGuard {
     else this.lastError.set(name, error);
   }
 
+  /** S3-1: the revive counted last for `name` did not happen: it does not count. */
+  refund(name: string): void {
+    if (!this.attempts.get(name)?.pop()) return;
+    this.save();
+  }
+
   /** A person acted on the project: the watch's crash-loop count and mark start over. */
   forgive(name: string): void {
     const had = this.attempts.delete(name) || this.gave.has(name);

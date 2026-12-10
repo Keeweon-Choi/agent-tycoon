@@ -111,7 +111,8 @@ export function policyOf(c: GpuConfig, totalMib: number | null): GpuPolicy {
       sharedBudgetGib: c.sharedBudgetGib!,
       liveLimitGib: c.liveLimitGib ?? null,
       rule: 'file',
-      totalGib: null,
+      // T-300: the card's size when it is known, so a request over it is refused here as well.
+      totalGib: totalMib !== null && totalMib > 0 ? totalMib / 1024 : null,
     };
   if (totalMib === null || !(totalMib > 0))
     return {

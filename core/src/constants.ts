@@ -109,3 +109,7 @@ export const WEBVIEW_ERROR_STACK_LINES = 12;
  *  waits by it (OWNER_BUSY_MS) and the waiting bubble says it. */
 export const OWNER_BUSY_MINUTES = 1;
 export const OWNER_BUSY_MS = OWNER_BUSY_MINUTES * 60_000;
+
+/** S1a-7: `projectImportResult.error` of an import undo refused while an agent of that import is on
+ *  or held by an action (nothing changed; stop those agents first). */
+export const PROJECT_IMPORT_UNDO_LIVE = 'undo_live';

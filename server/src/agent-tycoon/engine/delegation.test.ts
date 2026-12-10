@@ -69,6 +69,8 @@ function world(
     ready?: string[];
     /** W2: worktree 'new' is available (ok) or fails (an error). */
     worktree?: true | string;
+    /** The messenger cannot deliver (the flag can be flipped later: `w.flags.sendFails`). */
+    sendFails?: boolean;
   } = {},
 ) {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-c6-'));
@@ -95,6 +97,7 @@ function world(
   const worktrees: Array<Record<string, unknown>> = [];
   const order: string[] = [];
   let n = 0;
+  const flags = { sendFails: o.sendFails ?? false };
   const queue = o.queue ?? {};
   const deps: McpDeps = {
     roster: () => roster,
@@ -103,6 +106,7 @@ function world(
     limited: () => false,
     send: async (r) => {
       if (o.sendMs) await new Promise((resolve) => setTimeout(resolve, o.sendMs));
+      if (flags.sendFails) return { ok: false, error: 'pane gone' };
       order.push(`send ${r.to}`);
       sent.push(r);
       return { ok: true, delivered: 'pane' };
@@ -153,7 +157,7 @@ function world(
   };
   const tools = new McpTools(deps);
   const call = (me: string, input: Record<string, unknown>) => tools.call(me, 'delegate_task', input);
-  return { h, roster, tasks, approvals, sent, events, made, madeWith, started, tools, call, queue, worktrees, order };
+  return { h, roster, tasks, approvals, sent, events, made, madeWith, started, tools, call, queue, worktrees, order, flags };
 }
 
 let k = 0;
@@ -860,5 +864,182 @@ describe('audit 11-13 (E1)', () => {
     expect(await answerDecision(d, { requestId: 'r1', id, decision: 'approve' }, { privileged: true, readOnly: false, stepUp: { remote: true, fresh: () => false } }, 'stepup'))
       .toEqual({ requestId: 'r1', error: 'stepup' });
     expect(w.made).toEqual([]);
+  });
+});
+
+describe('T-285: a to-do that is already with an agent is not handed out again by accident', () => {
+  const byId = (id: string, target: string | null, extra: Record<string, unknown> = {}) => ({
+    idempotencyKey: key(),
+    task: { id },
+    ...(target && { target: { agentId: target } }),
+    ...extra,
+  });
+  const given = async (w: ReturnType<typeof world>) => (await w.call('alpha', toW1())) as { taskId: string; executionId: string };
+
+  it('the same id and target with a second key: duplicate, one delivery in all', async () => {
+    const w = world();
+    const first = await given(w);
+    const again = await w.call('alpha', byId(first.taskId, W1));
+    expect(again).toMatchObject({ status: 'duplicate', taskId: first.taskId, agentId: W1, executionId: first.executionId });
+    expect(String(again.message)).toContain('reassign: true');
+    expect(w.sent.filter((x) => x.to === 'alpha-a')).toHaveLength(1);
+    expect(w.tasks.get(first.taskId)!.executions).toHaveLength(1);
+  });
+
+  it('another target without reassign: rejected/task_assigned, the assignee unchanged, nothing delivered', async () => {
+    const w = world();
+    const first = await given(w);
+    const r = await w.call('alpha', byId(first.taskId, W2));
+    expect(r).toMatchObject({ status: 'rejected', code: 'task_assigned', taskId: first.taskId });
+    expect(String(r.message)).toContain('alpha-a');
+    expect(w.tasks.get(first.taskId)!.assignee?.assignmentId).toBe(W1);
+    expect(w.sent.filter((x) => x.to === 'alpha-b')).toHaveLength(0);
+    // a new Worker is another agent too
+    expect(await w.call('alpha', { idempotencyKey: key(), task: { id: first.taskId }, target: { newWorker: { provider: 'claude', reason: 'x' } } }))
+      .toMatchObject({ status: 'rejected', code: 'task_assigned' });
+    expect(w.made).toEqual([]);
+  });
+
+  it('another target with reassign: moved, delivered to the new one, the old one told once', async () => {
+    const w = world();
+    const first = await given(w);
+    const r = await w.call('alpha', byId(first.taskId, W2, { reassign: true }));
+    expect(r).toMatchObject({ status: 'queued', taskId: first.taskId, agentId: W2 });
+    expect(w.tasks.get(first.taskId)!.assignee?.assignmentId).toBe(W2);
+    expect(w.sent.filter((x) => x.to === 'alpha-b')).toHaveLength(1);
+    const told = w.sent.filter((x) => x.to === 'alpha-a');
+    expect(told).toHaveLength(2); // the first hand-out and the one notice
+    expect(told[1].text).toContain(first.taskId);
+    expect(told[1].text).toContain('alpha-b');
+    expect(told[1]).not.toHaveProperty('notice', 'fyi');
+  });
+
+  it('the stop notice to an agent that is off is an fyi (it starts nothing); to one that is on it is not', async () => {
+    const w = world();
+    w.roster.find((a) => a.assignmentId === W2)!.busy = false;
+    const first = await given(w);
+    w.roster.find((a) => a.assignmentId === W1)!.live = false;
+    await w.call('alpha', byId(first.taskId, W2, { reassign: true }));
+    expect(w.sent.filter((x) => x.to === 'alpha-a' && x.from === null)).toMatchObject([{ notice: 'fyi' }]);
+  });
+
+  it('the same target with reassign: delivered again', async () => {
+    const w = world();
+    const first = await given(w);
+    expect(await w.call('alpha', byId(first.taskId, W1, { reassign: true }))).toMatchObject({ status: 'accepted', taskId: first.taskId, agentId: W1 });
+    expect(w.sent.filter((x) => x.to === 'alpha-a')).toHaveLength(2);
+  });
+
+  it('reassign must be a boolean', async () => {
+    const w = world();
+    const first = await given(w);
+    expect(await w.call('alpha', byId(first.taskId, W2, { reassign: 'yes' }))).toMatchObject({ status: 'rejected', code: 'bad_input' });
+  });
+
+  it('an assignee that is no longer on the roster: handed out without the flag', async () => {
+    const w = world();
+    const first = await given(w);
+    w.roster.splice(w.roster.findIndex((a) => a.assignmentId === W1), 1);
+    expect(await w.call('alpha', byId(first.taskId, W2))).toMatchObject({ status: 'queued', taskId: first.taskId });
+    expect(w.tasks.get(first.taskId)!.assignee?.assignmentId).toBe(W2);
+  });
+
+  it('a to-do assigned by hand on the board (no Execution): handed out as before', async () => {
+    const w = world();
+    const t = w.tasks.add({ project: 'alpha', title: '손으로 맡긴 일', status: 'todo', assignee: { assignmentId: W1, name: 'alpha-a' } }, 'cli').task as { id: string };
+    expect(await w.call('alpha', byId(t.id, W2))).toMatchObject({ status: 'queued', taskId: t.id });
+    expect(w.sent.filter((x) => x.to === 'alpha-a')).toHaveLength(0);
+  });
+
+  it('a Task with this title that the agent is already working on (no Execution) is still a duplicate', async () => {
+    const w = world();
+    const t = w.tasks.add({ project: 'alpha', title: 'already being worked on', status: 'doing', assignee: { assignmentId: W1, name: 'alpha-a' } }, 'cli').task as { id: string };
+    expect(await w.call('alpha', toW1('already being worked on'))).toMatchObject({ status: 'duplicate', taskId: t.id });
+    expect(w.sent).toHaveLength(0);
+  });
+
+  it('a failed send leaves no mark: the call with task.id delivers, the call by title says delivery_failed and makes no second Task', async () => {
+    const w = world({ sendFails: true });
+    const failed = await w.call('alpha', toW1('보내지 못한 일'));
+    expect(failed).toMatchObject({ status: 'rejected', code: 'delivery_failed' });
+    const id = failed.taskId as string;
+    expect(String(failed.message)).toContain(`task: { id: "${id}" }`);
+    expect(w.tasks.get(id)!.executions ?? []).toEqual([]);
+    const count = () => w.tasks.list({ project: 'alpha' }).length;
+    const before = count();
+    expect(await w.call('alpha', toW1('보내지 못한 일'))).toMatchObject({ status: 'rejected', code: 'delivery_failed', taskId: id });
+    expect(count()).toBe(before);
+    w.flags.sendFails = false;
+    const ok = await w.call('alpha', byId(id, W1));
+    expect(ok).toMatchObject({ status: 'accepted', taskId: id, agentId: W1, executionId: `agent:${W1}` });
+    expect(w.sent.filter((x) => x.to === 'alpha-a')).toHaveLength(1);
+    expect(w.tasks.get(id)!.executions).toHaveLength(1);
+    // and now it is with alpha-a: the title match is a duplicate again
+    expect(await w.call('alpha', toW1('보내지 못한 일'))).toMatchObject({ status: 'duplicate', taskId: id });
+  });
+
+  const stops = (w: ReturnType<typeof world>, name: string) => w.sent.filter((x) => x.to === name && x.from === null);
+
+  it('X: a reassign whose send fails leaves the Task with the agent that has it, and nobody is told to stop', async () => {
+    const w = world();
+    w.roster.find((a) => a.assignmentId === W2)!.busy = false;
+    const first = await given(w);
+    w.flags.sendFails = true;
+    const failed = await w.call('alpha', byId(first.taskId, W2, { reassign: true }));
+    expect(failed).toMatchObject({ status: 'rejected', code: 'delivery_failed', taskId: first.taskId });
+    expect(String(failed.message)).toContain('still with alpha-a');
+    expect(String(failed.message)).toContain(`task: { id: "${first.taskId}" }`);
+    expect(String(failed.message)).toContain('reassign: true');
+    expect(w.tasks.get(first.taskId)!.assignee?.assignmentId).toBe(W1);
+    expect(stops(w, 'alpha-a')).toHaveLength(0);
+    w.flags.sendFails = false;
+    expect(await w.call('alpha', byId(first.taskId, W2))).toMatchObject({ status: 'rejected', code: 'task_assigned' });
+    expect(await w.call('alpha', byId(first.taskId, W2, { reassign: true }))).toMatchObject({ status: 'accepted', agentId: W2 });
+    expect(w.tasks.get(first.taskId)!.assignee?.assignmentId).toBe(W2);
+    expect(w.sent.filter((x) => x.task === first.taskId && x.from !== null).map((x) => x.to)).toEqual(['alpha-a', 'alpha-b']);
+    expect(stops(w, 'alpha-a')).toHaveLength(1);
+  });
+
+  it('a put-back the store refuses does not throw: the message says the board names the target', async () => {
+    const w = world();
+    w.roster.find((a) => a.assignmentId === W2)!.busy = false;
+    const first = await given(w);
+    w.flags.sendFails = true;
+    const update = w.tasks.update.bind(w.tasks);
+    w.tasks.update = ((id: string, fields: Record<string, unknown>, ...rest: unknown[]) =>
+      (fields.assignee as { assignmentId?: string } | undefined)?.assignmentId === W1
+        ? { ok: false, code: 'store_unwritable', error: 'no' }
+        : (update as (...a: unknown[]) => unknown)(id, fields, ...rest)) as typeof w.tasks.update;
+    const failed = await w.call('alpha', byId(first.taskId, W2, { reassign: true }));
+    expect(failed).toMatchObject({ status: 'rejected', code: 'delivery_failed' });
+    expect(String(failed.message)).toContain('names alpha-b');
+    expect(String(failed.message)).toContain('alpha-a still has it');
+  });
+
+  it('Y: back to the first agent with a failing send: the Task goes back to the second, and the retry delivers (not duplicate)', async () => {
+    const w = world();
+    const first = await given(w);
+    expect(await w.call('alpha', byId(first.taskId, W2, { reassign: true }))).toMatchObject({ agentId: W2 });
+    expect(stops(w, 'alpha-a')).toHaveLength(1);
+    w.flags.sendFails = true;
+    expect(await w.call('alpha', byId(first.taskId, W1, { reassign: true }))).toMatchObject({ status: 'rejected', code: 'delivery_failed' });
+    expect(w.tasks.get(first.taskId)!.assignee?.assignmentId).toBe(W2);
+    expect(stops(w, 'alpha-b')).toHaveLength(0);
+    w.flags.sendFails = false;
+    const ok = await w.call('alpha', byId(first.taskId, W1, { reassign: true }));
+    expect(ok).toMatchObject({ status: 'accepted', agentId: W1 });
+    expect(w.sent.filter((x) => x.to === 'alpha-a' && x.from !== null)).toHaveLength(2);
+    expect(stops(w, 'alpha-b')).toHaveLength(1);
+    expect(w.tasks.get(first.taskId)!.assignee?.assignmentId).toBe(W1);
+    expect(await w.call('alpha', byId(first.taskId, W1))).toMatchObject({ status: 'duplicate' });
+  });
+
+  it('Z: the assignee set back to the first agent on the board: the newest hand-out was the second one, so the call delivers', async () => {
+    const w = world();
+    const first = await given(w);
+    await w.call('alpha', byId(first.taskId, W2, { reassign: true }));
+    w.tasks.update(first.taskId, { assignee: { assignmentId: W1, name: 'alpha-a' } }, 'user');
+    expect(await w.call('alpha', byId(first.taskId, W1))).toMatchObject({ status: 'accepted', agentId: W1 });
+    expect(w.sent.filter((x) => x.to === 'alpha-a' && x.from !== null)).toHaveLength(2);
   });
 });

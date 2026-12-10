@@ -62,10 +62,12 @@ const event: GpuEvent = (type, fields) => appendEvent(eventsPath(home), type, so
 async function queue(): Promise<{ q: GpuQueue; policy: GpuPolicy }> {
   const c = readGpuConfig(home);
   const dir = gpuDir(home, c);
-  // nvidia-smi only on the user's say-so (gpu.json nvidiaSmi), as everywhere else.
-  const total = hasThresholds(c)
-    ? null
-    : await readGpuTotalMib(dir, c.nvidiaSmi ? () => readTotalMib(findNvidiaSmi()) : null);
+  // nvidia-smi only on the user's say-so (gpu.json nvidiaSmi), as everywhere else, and never when
+  // gpu.json has the thresholds: then only the card's size in the daemon's sample is read (T-300).
+  const total = await readGpuTotalMib(
+    dir,
+    !hasThresholds(c) && c.nvidiaSmi ? () => readTotalMib(findNvidiaSmi()) : null,
+  );
   return { q: new GpuQueue({ dir, locks: defaultLocks(), event }), policy: policyOf(c, total) };
 }
 

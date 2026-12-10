@@ -12,11 +12,9 @@
  *   only a commit id git printed. At most RELEASE_LOOKUPS_MAX such calls per request, newest issues first.
  * - The record (`task-releases.json`, { project: { taskId: { tip, version? , newest? } } }) keeps an issue
  *   in its version after its branch is deleted. Written whole through a temporary file and a rename; a file
- *   that cannot be read is empty. A record for the screen, never an input to a decision.
+ *   that is not valid JSON is replaced, one that exists and cannot be read is not written over (the entry is dropped). A record for the screen, never an input to a decision.
  */
-import * as fs from 'fs';
-import * as path from 'path';
-
+import { readJson, writeJsonAtomic } from '../../jsonFile.js';
 import { branchTips } from './cleanupList.js';
 import type { GitRunner } from './gitRun.js';
 import { READ_ENV } from './gitRun.js';
@@ -84,18 +82,23 @@ const isSeen = (v: unknown): v is Seen => {
 export class ReleaseRecord {
   constructor(private readonly file: string) {}
 
+  /** Throws when the file exists and cannot be read or parsed. */
+  private load(): Record<string, Record<string, Seen>> {
+    const data = readJson(this.file);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+    return Object.fromEntries(
+      Object.entries(data).map(([p, m]) => [
+        p,
+        m && typeof m === 'object' && !Array.isArray(m)
+          ? Object.fromEntries(Object.entries(m as Record<string, unknown>).filter((e): e is [string, Seen] => isSeen(e[1])))
+          : {},
+      ]),
+    );
+  }
+
   private all(): Record<string, Record<string, Seen>> {
     try {
-      const data: unknown = JSON.parse(fs.readFileSync(this.file, 'utf-8'));
-      if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
-      return Object.fromEntries(
-        Object.entries(data).map(([p, m]) => [
-          p,
-          m && typeof m === 'object' && !Array.isArray(m)
-            ? Object.fromEntries(Object.entries(m as Record<string, unknown>).filter((e): e is [string, Seen] => isSeen(e[1])))
-            : {},
-        ]),
-      );
+      return this.load();
     } catch {
       return {};
     }
@@ -105,12 +108,16 @@ export class ReleaseRecord {
     return this.all()[project] ?? {};
   }
 
+  /** A file that is not valid JSON is replaced; one that exists and cannot be read is not written over (the entry is dropped, with a log line). */
   write(project: string, seen: Record<string, Seen>): void {
-    const all = { ...this.all(), [project]: seen };
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(all)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    let all: Record<string, Record<string, Seen>>;
+    try {
+      all = this.load();
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) return console.warn(`[agty repo] task-releases.json cannot be read (${String(err)}); entry dropped`);
+      all = {};
+    }
+    writeJsonAtomic(this.file, { ...all, [project]: seen }, 0);
   }
 }
 

@@ -112,6 +112,8 @@ export const MOVE_ROLLED_BACK = 'move_rolled_back';
 export const WAIT_TIMEOUT = 'wait_timeout';
 /** STALE-CLI: the session a restart-when-idle waited for is gone, replaced or current: nothing to do. */
 export const RESTART_MOOT = 'restart_moot';
+/** S3-1: not started, its live session may be up (StartResult.liveUnsure): not a revive, not a failure. */
+export const LIVE_UNSURE = 'live_unsure';
 /** What the user should know although it worked (a slow folder, T-0032). */
 export const warned = (notes: string[]): Pick<Outcome, 'note'> =>
   notes.length ? { note: notes.join(' · ') } : {};

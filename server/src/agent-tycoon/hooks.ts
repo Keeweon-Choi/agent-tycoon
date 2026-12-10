@@ -37,8 +37,8 @@ export interface AgtyHooks {
   areaMappings?(): Record<string, string[]>;
   /** Fastify log level (standalone); unset keeps upstream's `info`. */
   logLevel?: string;
-  /** A /ws socket passed the connection gate. Viewers are counted here, not on
-   *  webviewReady: the webview does not resend that after a reconnect.
+  /** A /ws socket passed the connection gate: viewers are counted here. Its webviewReady comes
+   *  after it, on every new socket (the webview's transport sends it again after a reconnect).
    *  `device`: the login's device-list row (T-0039), when it is a browser session. */
   onClientOpened?(send: WsSend, device?: string): void;
   /** After a client's webviewReady handshake: send snapshots. */

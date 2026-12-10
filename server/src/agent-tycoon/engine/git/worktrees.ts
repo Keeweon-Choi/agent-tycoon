@@ -28,6 +28,7 @@ import * as path from 'path';
 
 import { koText, refused } from '../../../../../core/src/agent-tycoon/serverText.js';
 import type { RepoWorktree } from '../../../../../core/src/messages.js';
+import { readJson, writeJsonAtomic } from '../../jsonFile.js';
 import { checkBranchName, folderOfBranch, MAX_BRANCH_NAME, taskBranch, uniqueBranch } from './branchName.js';
 import type { GitRunner } from './gitRun.js';
 import { READ_ENV, RepoError, usesRepoFilters } from './gitRun.js';
@@ -94,19 +95,16 @@ const isRecord = (r: unknown): r is WorktreeRecord => {
   );
 };
 
-/** The records; a missing file is empty, a broken one is moved aside and read as empty. */
-export function readRecords(file: string): WorktreeRecord[] {
-  let text: string;
+/** The records for a write: a missing file is empty, a broken one is moved aside and read as empty;
+ *  a file that exists and cannot be read throws, so a step never writes over what it could not see. */
+function loadRecords(file: string): WorktreeRecord[] {
   try {
-    text = fs.readFileSync(file, 'utf-8');
-  } catch {
-    return [];
-  }
-  try {
-    const data: unknown = JSON.parse(text);
-    if (!Array.isArray(data)) throw new Error('not an array');
+    const data = readJson(file);
+    if (data === null) return [];
+    if (!Array.isArray(data)) throw new SyntaxError('not an array');
     return data.filter(isRecord);
-  } catch {
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
     console.warn(`[agty repo] ${path.basename(file)} is not valid; moved aside, starting empty`);
     try {
       fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
@@ -117,14 +115,35 @@ export function readRecords(file: string): WorktreeRecord[] {
   }
 }
 
-function writeRecords(file: string, records: WorktreeRecord[]): void {
+/** The records for the screen and the checks: any read failure reads as empty. */
+export function readRecords(file: string): WorktreeRecord[] {
+  try {
+    return loadRecords(file);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Read the file now, apply `change` and write the result in one synchronous block: nothing (a project's
+ * rename or removal in projectData) can come between, however long the step waited for git before. A
+ * `change` that returns null writes nothing; the result says whether it wrote.
+ */
+function writeRecords(file: string, change: (current: WorktreeRecord[]) => WorktreeRecord[] | null): boolean {
+  const records = change(loadRecords(file));
+  if (!records) return false;
   const removed = records.filter((r) => r.status === 'removed');
   const keep = new Set(removed.slice(-KEEP_REMOVED));
-  const out = records.filter((r) => r.status === 'active' || keep.has(r));
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(out, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeJsonAtomic(file, records.filter((r) => r.status === 'active' || keep.has(r)));
+  return true;
+}
+
+/** `rec` again in a fresh list: its project may have been renamed since, and its path is the one it was found with. */
+const sameRecord = (a: WorktreeRecord, b: WorktreeRecord): boolean => a.path === b.path && a.branch === b.branch && a.created === b.created;
+
+/** Change the one record `rec` is in the file now; false (nothing written) when its project was removed meanwhile. */
+function patchRecord(file: string, rec: WorktreeRecord, patch: (r: WorktreeRecord) => WorktreeRecord): boolean {
+  return writeRecords(file, (current) => (current.some((r) => sameRecord(r, rec)) ? current.map((r) => (sameRecord(r, rec) ? patch(r) : r)) : null));
 }
 
 export const worktreePath = (top: string, task: string): string =>
@@ -456,7 +475,7 @@ export class Worktrees {
       // What an earlier call made before it died (no record): taken over when it is exactly that.
       if (folderThere && branchThere && (await this.orphan(top, wt, branch, start ?? 'HEAD'))) {
         const rec = record();
-        writeRecords(this.o.file, [...records, rec]);
+        writeRecords(this.o.file, (current) => [...current, rec]);
         await this.o.guard?.(top, project.name);
         this.log(`adopt ${JSON.stringify(project.name)} ${task}: ok`);
         return rec;
@@ -480,7 +499,7 @@ export class Worktrees {
     await this.o.guard?.(top, project.name);
     const rec = record();
     try {
-      writeRecords(this.o.file, [...records, rec]);
+      writeRecords(this.o.file, (current) => [...current, rec]);
     } catch (err) {
       // No record, no worktree: one the daemon cannot name is one nobody can remove from the screen.
       await this.undo(top, wt, branch, sha);
@@ -542,8 +561,8 @@ export class Worktrees {
       if (add.code !== 0)
         throw new RepoError(koText('worktree_make_failed', { why: add.timedOut ? koText('timed_out') : gitMessage(add.stderr) }));
       await this.o.guard?.(top, project.name);
-      writeRecords(this.o.file, records.map((r) => (r === rec ? { ...r, path: wt } : r)));
-      this.log(`reopen ${JSON.stringify(project.name)} ${task}: ok`);
+      if (patchRecord(this.o.file, rec, (r) => ({ ...r, path: wt }))) this.log(`reopen ${JSON.stringify(project.name)} ${task}: ok`);
+      else this.log(`reopen ${JSON.stringify(project.name)} ${task}: record gone (its project was removed meanwhile), nothing written`);
     });
   }
 
@@ -585,12 +604,14 @@ export class Worktrees {
       const records = readRecords(this.o.file);
       const rec = records.find((r) => r.project === project.name && r.task === task && r.status === 'active');
       if (!rec) throw new RepoError(koText('worktree_missing'));
-      const { assignmentId: _a, assignedAt: _t, ...rest } = rec;
-      const next: WorktreeRecord = assignmentId
-        ? { ...rest, assignmentId, assignedAt: (this.o.now?.() ?? new Date()).toISOString() }
-        : rest;
-      writeRecords(this.o.file, records.map((r) => (r === rec ? next : r)));
-      this.log(`assign ${JSON.stringify(project.name)} ${task}: ok`);
+      const at = (this.o.now?.() ?? new Date()).toISOString();
+      const given = (r: WorktreeRecord): WorktreeRecord => {
+        const { assignmentId: _a, assignedAt: _t, ...rest } = r;
+        return assignmentId ? { ...rest, assignmentId, assignedAt: at } : rest;
+      };
+      const next = given(rec);
+      if (patchRecord(this.o.file, rec, given)) this.log(`assign ${JSON.stringify(project.name)} ${task}: ok`);
+      else this.log(`assign ${JSON.stringify(project.name)} ${task}: record gone (its project was removed meanwhile), nothing written`);
       return next;
     });
   }
@@ -861,11 +882,8 @@ export class Worktrees {
           detail = koText('branch_kept_unmerged', { branch: rec.branch });
         }
       }
-      writeRecords(
-        this.o.file,
-        records.map((r) => (r === rec ? { ...r, status: 'removed' as const } : r)),
-      );
-      this.log(`remove ${JSON.stringify(project.name)} ${task}: ok`);
+      if (patchRecord(this.o.file, rec, (r) => ({ ...r, status: 'removed' as const }))) this.log(`remove ${JSON.stringify(project.name)} ${task}: ok`);
+      else this.log(`remove ${JSON.stringify(project.name)} ${task}: record gone (its project was removed meanwhile), nothing written`);
       return { ok: true, branchDeleted, ...(detail ? { detail } : {}) };
     });
   }

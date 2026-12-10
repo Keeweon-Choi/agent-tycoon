@@ -268,6 +268,8 @@ export class ClaudePtyAgent implements AgentProvider {
   /** Last good parse per pid: Claude Code rewrites its session file in place, so a read can land mid-write
    *  (as ClaudeSessions). Read as no session, the boss's message to a running agent went to its inbox (T-226). */
   private readonly parsed = new Map<number, unknown>();
+  /** S3-1: terminals a start was refused for (unreadable session file), logged once each. */
+  private readonly unsureLogged = new Set<string>();
   /** T-241: claudePath's version, by its file (path and mtime): read once per install. */
   private version: { key: string; version: string | undefined } | null = null;
 
@@ -414,9 +416,40 @@ export class ClaudePtyAgent implements AgentProvider {
     return out;
   }
 
-  /** A live terminal of ours whose session file cannot be read: it may be up and look dead. */
-  liveUnsure(): boolean {
-    return this.terminals().some((t) => !this.session(t));
+  /** S3-1: terminal `t` (no session read) has a session file all the same, for its pid or the one
+   *  joined to it: of a shape this build does not know, or readable only now, or one that cannot be
+   *  read whole (torn, empty, unreadable) while that process lives. Only a terminal without one
+   *  (ENOENT), or whose file cannot be read and whose process is gone (F1, L4), was never up. */
+  private unreadable(t: TerminalInfo): boolean {
+    return [t.pid, this.found?.[t.id]].some((pid) => {
+      if (!Number.isInteger(pid)) return false;
+      try {
+        const json: unknown = JSON.parse(fs.readFileSync(path.join(sessionsDir(this.o.home), `${pid}.json`), 'utf-8'));
+        return sessionFromFile(json, pid as number) !== null;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code !== 'ENOENT' && processAlive(pid as number);
+      }
+    });
+  }
+
+  /** The terminals of `p`'s assignment with no readable session, and those of them whose file is there
+   *  all the same (`unreadable`): what `start` closes, and what makes it refuse. */
+  private withoutSession(p: ProjectRecord): { mine: TerminalInfo[]; unsure: TerminalInfo[] } {
+    const assignment = assignmentOf(p) ?? p.name;
+    const mine = this.terminals().filter((t) => t.meta.assignment === assignment && !this.session(t));
+    return { mine, unsure: mine.filter((t) => this.unreadable(t)) };
+  }
+
+  /** A start of `p` now would be refused as unsure (`StartResult.liveUnsure`): the very test `start` uses. */
+  startUnsure(p: ProjectRecord): boolean {
+    return this.withoutSession(p).unsure.length > 0;
+  }
+
+  /** A live terminal of ours whose session file cannot be read: it may be up and look dead.
+   *  `p` (S3-5): only a terminal of its assignment (one stuck agent never holds back the others). */
+  liveUnsure(p?: ProjectRecord): boolean {
+    const assignment = p && (assignmentOf(p) ?? p.name);
+    return this.terminals().some((t) => (!p || t.meta.assignment === assignment) && !this.session(t));
   }
 
   onChange(cb: () => void): () => void {
@@ -483,8 +516,17 @@ export class ClaudePtyAgent implements AgentProvider {
     if (folderTrusted(this.o.home, p.folder) === false) return { ok: false, error: TRUST_NEEDED, needsTrust: true };
     const assignment = assignmentOf(p) ?? p.name;
     // Ours, never up (no session file): the engine found nothing live, so it goes before a new one.
-    for (const t of this.terminals())
-      if (t.meta.assignment === assignment && !this.session(t)) await this.host.call('kill', { t: t.id });
+    // S3-1: one whose file is there but unreadable may be a working session: nothing is done.
+    const { mine, unsure } = this.withoutSession(p);
+    for (const t of mine) if (!unsure.includes(t)) this.unsureLogged.delete(t.id);
+    if (unsure.length) {
+      const fresh = unsure.filter((t) => !this.unsureLogged.has(t.id));
+      fresh.forEach((t) => this.unsureLogged.add(t.id));
+      if (fresh.length)
+        this.o.log(`"${p.name}": terminal ${fresh.map((t) => t.id).join(', ')} is up but its session file cannot be read; not started, looked at again later`);
+      return { ok: false, error: koText('pty_session_unsure'), liveUnsure: true };
+    }
+    for (const t of mine) await this.host.call('kill', { t: t.id });
     const token = this.o.agtyBin ? o.token() : null;
     const mcp = this.o.agtyBin ? writeMcpConfig(this.o.home, this.o.agtyBin, this.o.log) : null;
     const combined = writeCombinedRules({

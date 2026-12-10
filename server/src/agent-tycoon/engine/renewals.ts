@@ -178,6 +178,9 @@ export interface RenewalsDeps {
   /** Re-read the Engine's live sessions (its `live` field). */
   rereadLive: () => void;
   holder: (p: ProjectRecord) => Live | null;
+  /** S1b-3: `p`'s live session may be up although none can be read now (its provider's
+   *  liveUnsure(p)): no holder then is no ended turn. Unset: never. */
+  liveUnsure?: (p: ProjectRecord) => boolean;
   refresh: () => void;
   sleep: (ms: number) => Promise<void>;
   /** RENAME: a rename of `name` is pending (a renew and a rename are exclusive). */
@@ -550,7 +553,9 @@ export class Renewals {
       h = this.deps.holder(p);
       if (h && h.kind !== 'background')
         return finish(false, null, TERMINAL_CODE, koText('renew_terminal'));
-      if (!h || turnEnded(h.status)) {
+      // S1b-3: no holder because its live file cannot be read now: the turn is not known to be over.
+      const unsure = !h && (this.deps.liveUnsure?.(p) ?? false);
+      if (!unsure && (!h || turnEnded(h.status))) {
         const n = h && this.deps.subagents ? this.deps.subagents(p.name) : 0;
         if (n === 0) {
           this.deps.log(`renew "${p.name}": turn over (${h ? `status ${h.status}` : 'no live session'})`);
@@ -629,6 +634,9 @@ export class Renewals {
         if (this.renewCancel.has(p.name)) return { ...fail(why), code: cancelled };
         this.deps.refresh();
         const live = this.deps.holder(p);
+        // S1b-3: one that may be up and cannot be seen is neither stopped nor started next to.
+        if (!live && this.deps.liveUnsure?.(p))
+          return { ...fail('세션 파일을 읽지 못해 턴이 끝났는지 몰라 새 대화로 넘기지 않았어요'), code: 'not_idle' };
         if (live) {
           const stopped = await this.deps.stopSession(live);
           if (!stopped.ok) return { ...stopped, code: 'stop_failed' };

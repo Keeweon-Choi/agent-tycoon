@@ -271,6 +271,8 @@ interface Call {
   };
   target?: Target;
   budget?: { maxTurns?: number; maxMinutes?: number };
+  /** Hand a to-do out again although it is with an agent already (it is then moved or sent again). */
+  reassign?: true;
 }
 /** What checks 2-6 found. */
 interface Scoped {
@@ -280,6 +282,8 @@ interface Scoped {
   target: Target;
   /** task.id is a Worker's proposal waiting for this Lead. */
   proposal?: PendingApproval;
+  /** task.id is a to-do that reached an agent still on the roster (it holds that agent's `agent:` Execution). */
+  handed?: { agent: RosterAgent; executionId: string };
 }
 type Picked =
   | { kind: 'existing'; agent: RosterAgent; name: string; state: string; position?: number }
@@ -362,6 +366,10 @@ export function parseCall(raw: Record<string, unknown>): Call | Rejected {
       budget[k] = v;
     }
     if (Object.keys(budget).length) out.budget = budget;
+  }
+  if (raw.reassign !== undefined) {
+    if (typeof raw.reassign !== 'boolean') return rejected('bad_input', 'reassign must be true or false');
+    if (raw.reassign) out.reassign = true;
   }
   return out;
 }
@@ -483,7 +491,29 @@ export class Delegator {
       if (a && a.project !== me.project)
         return rejected('out_of_scope', `'${target.agentId}' works for another project`);
     }
-    return { task, parent, target, proposal };
+    return { task, parent, target, proposal, ...(task?.status === 'todo' && { handed: this.handedTo(task, roster) }) };
+  }
+
+  /** The mark of a hand-out: the `agent:` Execution of the Task's assignee, who is still on the roster. */
+  private handedTo(t: BoardTask, roster: RosterAgent[]): Scoped['handed'] {
+    const agent = t.assignee && roster.find((a) => a.assignmentId === t.assignee!.assignmentId);
+    const execution = agent && agentExecution(t);
+    return agent && execution ? { agent, executionId: execution.id } : undefined;
+  }
+
+  /** A to-do that is with an agent already is not handed out again unless the call says `reassign`. */
+  private checkHanded(roster: RosterAgent[], c: Call, s: Scoped): Result | null {
+    const h = s.handed;
+    if (!h || !s.task || c.reassign) return null;
+    const who = { taskId: s.task.id, agentId: h.agent.assignmentId };
+    if ('agentId' in s.target && findAgent(roster, s.target.agentId)?.assignmentId === h.agent.assignmentId)
+      return {
+        status: 'duplicate',
+        ...who,
+        executionId: h.executionId,
+        message: `task ${s.task.id} is already with ${h.agent.name}; nothing was sent. reassign: true sends it again`,
+      };
+    return rejected('task_assigned', `task ${s.task.id} is with ${h.agent.name}; reassign: true moves it and tells ${h.agent.name}`, who);
   }
 
   /** The caller's Task now: its newest open Task (not a proposal), or none. */
@@ -548,7 +578,10 @@ export class Delegator {
           : t.delegatedBy === me.name && !!t.assignee),
     );
     if (!same) return null;
-    const execution = same.executions?.filter((e) => e.kind === 'agent').at(-1);
+    const execution = agentExecution(same);
+    // A to-do on the board and assigned that never reached the agent (a failed send, a hand-made assignee) is not
+    // a duplicate. One the agent is already working on (doing, review, blocked) is, whoever put it there.
+    if (!execution && same.status === 'todo') return rejected('delivery_failed', notDelivered(same.id, same.assignee?.name ?? '?'), { taskId: same.id, ...(same.assignee && { agentId: same.assignee.assignmentId }) });
     return {
       status: 'duplicate',
       taskId: same.id,
@@ -744,6 +777,8 @@ export class Delegator {
     const perm = this.checkPermission(me, roster, c, s);
     if (isRejected(perm)) return perm;
     if ('why' in perm) return this.propose(me, roster, raw, c, s, 'permission', perm.why);
+    const handed = this.checkHanded(roster, c, s);
+    if (handed) return handed;
     if (opt.skip !== 'mode') {
       const why = this.checkMode(me, s);
       if (why) return this.ask(me, roster, raw, c, s, 'mode', why);
@@ -987,8 +1022,6 @@ export class Delegator {
       if (no) return no;
     }
     task = this.d.tasks.get(task.id) ?? task;
-    const att = this.d.tasks.attach(task.id, { kind: 'agent', ref: agent.assignmentId }, me.name, now);
-    const executionId = `agent:${agent.assignmentId}`;
     const sent = await this.d.send({
       to: agent.name,
       text: deliveryText(task, me.name, c, s.parent, agent.provider),
@@ -997,6 +1030,22 @@ export class Delegator {
       source: MCP_SOURCE,
       task: task.id,
     });
+    // The mark of a hand-out is made only once it arrived: a failed send leaves none, so the Task can be handed out again.
+    const att = sent.ok ? this.d.tasks.attach(task.id, { kind: 'agent', ref: agent.assignmentId }, me.name, now) : undefined;
+    const executionId = `agent:${agent.assignmentId}`;
+    // reassign: the agent that had it is told to stop (not an fyi: it has to act). One that is off gets an fyi, which
+    // starts nothing: it reads it with its next start, after the hand-out that waits in its inbox.
+    if (sent.ok && s.handed && s.handed.agent.assignmentId !== agent.assignmentId)
+      void this.d
+        .send({
+          to: s.handed.agent.name,
+          text: fixJosa(koText('delegation_taken_over', { from: me.name, task: task.id, to: agent.name })),
+          ifIdle: false,
+          from: null,
+          source: 'engine',
+          ...(!s.handed.agent.live && { notice: 'fyi' as const }),
+        })
+        .catch((err: unknown) => console.warn(`[Agent Tycoon] stop notice to ${s.handed!.agent.name} failed: ${String(err)}`));
     let note = '';
     if (t.kind === 'new') {
       const started = await this.d.delegation.startAgent(agent.name);
@@ -1017,15 +1066,27 @@ export class Delegator {
       ...(c.task.area && { area: c.task.area }),
     });
     if (s.proposal) this.settleProposal(s.proposal, me, { status, taskId: task.id, agentId: agent.assignmentId });
-    if (!sent.ok)
-      return rejected('delivery_failed', `task ${task.id} is on the board but did not reach ${agent.name}: ${String(sent.error ?? '')}`, {
-        taskId: task.id,
-        agentId: agent.assignmentId,
-      });
+    if (!sent.ok) {
+      const why = String(sent.error ?? '');
+      const ids = { taskId: task.id, agentId: agent.assignmentId };
+      // A reassign that did not arrive: the agent that had the Task still has it (it was not told to stop).
+      const before = s.handed?.agent;
+      if (before && before.assignmentId !== agent.assignmentId) {
+        const back = this.d.tasks.update(task.id, { assignee: { assignmentId: before.assignmentId, name: before.name } }, me.name, now);
+        return rejected(
+          'delivery_failed',
+          back.ok
+            ? `task ${task.id} did not reach ${agent.name}${why ? `: ${why}` : ''}. It is still with ${before.name}. Call delegate_task again with task: { id: "${task.id}" } and reassign: true to try again`
+            : `task ${task.id} did not reach ${agent.name}${why ? `: ${why}` : ''}. The board names ${agent.name} while ${before.name} still has it (the board could not be changed back). Call delegate_task again with task: { id: "${task.id}" } and reassign: true`,
+          ids,
+        );
+      }
+      return rejected('delivery_failed', notDelivered(task.id, agent.name, why), ids);
+    }
     return {
       status,
       taskId: task.id,
-      executionId: att.ok ? executionId : undefined,
+      executionId: att?.ok ? executionId : undefined,
       agentId: agent.assignmentId,
       ...(t.kind === 'existing' && t.position && { position: t.position }),
       ...(note && { message: note.trim() }),
@@ -1229,6 +1290,21 @@ export function approvalStepUpRefused(
 ): boolean {
   return !!stepUp?.remote && d.startsNewWorker(id) && !stepUp.fresh();
 }
+
+/**
+ * The mark that the Task reached its assignee: the newest `agent:` Execution, when it is the assignee's (an older
+ * one of an agent that was handed the Task before and lost it does not count).
+ * ponytail: the mark is an Execution, so after EXECUTIONS_MAX other Executions it is off the list and the to-do can
+ * be handed out again; the way up is a field on the Task.
+ */
+const agentExecution = (t: BoardTask) => {
+  const newest = t.executions?.filter((e) => e.kind === 'agent').pop();
+  return newest && newest.ref === t.assignee?.assignmentId ? newest : undefined;
+};
+
+/** A Task on the board that did not reach its assignee: what to do (calling again with its id sends it). */
+const notDelivered = (id: string, name: string, why = '') =>
+  `task ${id} is on the board but did not reach ${name}${why ? `: ${why}` : ''}. Call delegate_task again with task: { id: "${id}" } to send it`;
 
 const findAgent = (roster: RosterAgent[], id: string) =>
   roster.find((a) => a.assignmentId === id) ?? roster.find((a) => a.name === id);

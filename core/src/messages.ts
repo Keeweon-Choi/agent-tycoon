@@ -127,6 +127,7 @@ export type ServerMessage =
   | GoneConversationDeleteResult
   | OfficeBackground
   | TaskBoard
+  | TaskBoardDelta
   | TaskReleasesResult
   | DelegationApprovals
   | TrackedItems
@@ -2595,6 +2596,12 @@ export interface BoardTaskCheck {
 
 export type BoardTaskCheckDevice = 'phone' | 'pc' | 'both';
 
+export interface TaskBoardDelta {
+  type: 'taskBoardDelta';
+  tasks: BoardTask[];
+  gone?: string[];
+}
+
 export interface TaskReleasesResult {
   type: 'taskReleasesResult';
   requestId: string;
@@ -2958,7 +2965,7 @@ export interface ReviewNoteWrite {
   requestId: string;
   project: string;
   task: string;
-  op: AnonymousSchema_1560;
+  op: AnonymousSchema_1564;
   id?: string;
   file?: string;
   side?: 'new';
@@ -2967,7 +2974,7 @@ export interface ReviewNoteWrite {
   body?: string;
 }
 
-export type AnonymousSchema_1560 = 'add' | 'edit' | 'delete';
+export type AnonymousSchema_1564 = 'add' | 'edit' | 'delete';
 
 export interface ReviewSend {
   type: 'reviewSend';
@@ -3140,10 +3147,10 @@ export interface GroupThread {
   requestId: string;
   room: string;
   posts: string[];
-  mode?: AnonymousSchema_1663;
+  mode?: AnonymousSchema_1667;
 }
 
-export type AnonymousSchema_1663 = 'probe' | 'fold';
+export type AnonymousSchema_1667 = 'probe' | 'fold';
 
 export interface GroupPost {
   type: 'groupPost';
@@ -3156,14 +3163,14 @@ export interface GroupPost {
 export interface GroupAction {
   type: 'groupAction';
   requestId: string;
-  action: AnonymousSchema_1670;
+  action: AnonymousSchema_1674;
   id?: string;
   name?: string;
   members?: string[];
   on?: boolean;
 }
 
-export type AnonymousSchema_1670 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
+export type AnonymousSchema_1674 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
 
 export interface SlashCommands {
   type: 'slashCommands';
@@ -3390,12 +3397,12 @@ export interface PushSubscribe {
   kindsOff?: NoticeKind[];
   subagents: boolean;
   remoteTurnEnds?: boolean;
-  lang?: AnonymousSchema_1791;
+  lang?: AnonymousSchema_1795;
 }
 
 export type NoticeKind = 'turnEnd' | 'attention' | 'job' | 'reply';
 
-export type AnonymousSchema_1791 = 'en' | 'ko';
+export type AnonymousSchema_1795 = 'en' | 'ko';
 
 export interface PushUnsubscribe {
   type: 'pushUnsubscribe';
@@ -3473,19 +3480,19 @@ export interface AgentCliRecheck {
 
 export interface AgentRulesRequest {
   type: 'agentRulesRequest';
-  language: AnonymousSchema_1823;
+  language: AnonymousSchema_1827;
   text?: string;
   useBuiltInRules?: boolean;
 }
 
-export type AnonymousSchema_1823 = 'ko' | 'en';
+export type AnonymousSchema_1827 = 'ko' | 'en';
 
 export interface NewAgentPermissionRequest {
   type: 'newAgentPermissionRequest';
-  mode: AnonymousSchema_1827;
+  mode: AnonymousSchema_1831;
 }
 
-export type AnonymousSchema_1827 = 'ask' | 'bypass';
+export type AnonymousSchema_1831 = 'ask' | 'bypass';
 
 export interface DelegationDecision {
   type: 'delegationDecision';

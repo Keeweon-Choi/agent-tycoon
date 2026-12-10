@@ -15,7 +15,14 @@ const MAX_EVENTS_SIZE = 8 * 1024 * 1024;
 const ALLOW_LIST = Object.freeze([
   'projects.json', 'assignments.json', 'tasks.json', 'groups/**', 'memos.json', 'pins.json',
   'levels.json', 'characters.json', 'characters/**', 'building.json', 'decor.json',
-  'worktrees.json', 'job-history.json', 'rules-engine.md', 'events.jsonl',
+  'worktrees.json', 'job-history.json', 'events.jsonl',
+  // The owner's own data and choices (T-285). Nothing here holds a token, key or cookie. Not approvals.json: its
+  // waiting approvals never expire and a restore would bring old cards back whose approval runs an old delegation.
+  'tasks.archive.jsonl', 'rules.md', 'groups.json', 'review-notes.json',
+  'protected-branches.json', 'merge-history.json', 'parties.json', 'ez-rules.json', 'tracking.json', 'furniture/**',
+  // No version writes it any more (the owner's global rules are rules.md), but an archive made by an
+  // older one may hold it, and a restore refuses an archive with a path that is not allowed.
+  'rules-engine.md',
   'pixel-agents/layout.json', 'spec/<projectId>/{registry,links,acceptance,arch}.json',
 ]);
 /** The office layout. Its archive name is the one from before the 2026-11 move (the file left
@@ -28,7 +35,7 @@ const SPEC_ENTRY = /^spec\/p_[a-z2-7]{10}\/(registry|links|acceptance|arch)\.jso
 const SPEC_CACHE = 'match-cache.json.gz';
 
 const CONFIG_FILES = new Set(ALLOW_LIST.filter((name) => !name.endsWith('/**') && !name.startsWith('pixel-agents/') && !name.startsWith('spec/')));
-const CONFIG_TREES = ['groups/', 'characters/'];
+const CONFIG_TREES = ['groups/', 'characters/', 'furniture/'];
 let temporaryNumber = 0;
 
 function canonicalJson(value) {
@@ -71,7 +78,8 @@ function realDeps(overrides = {}) {
 }
 
 function isAllowedPath(relative) {
-  if (typeof relative !== 'string' || !relative || path.isAbsolute(relative)) return false;
+  // A backslash is a separator on Windows, where `furniture/..\..\x` would leave the settings folder: no archive of ours holds one.
+  if (typeof relative !== 'string' || !relative || relative.includes('\\') || path.isAbsolute(relative)) return false;
   const normalized = path.posix.normalize(relative);
   if (normalized !== relative || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../')) return false;
   if (relative === LAYOUT_ENTRY || SPEC_ENTRY.test(relative)) return true;
@@ -110,12 +118,11 @@ function allowedFiles(deps) {
     if (relative === LAYOUT_ENTRY && !regularFile(deps, file) && !deps.fs.existsSync(legacyOfficeSkipFile(deps.home))) file = path.join(legacyOfficeDirectory(deps.home), 'layout.json');
     if (!regularFile(deps, file)) continue;
     const size = deps.fs.lstatSync(file).size;
-    if (size > MAX_FILE_SIZE && relative !== 'events.jsonl') continue;
     found.push({ relative, file, size });
   }
   for (const prefix of CONFIG_TREES) found.push(...filesUnder(deps, path.join(config, prefix.slice(0, -1)), prefix));
   found.push(...filesUnder(deps, path.join(config, 'spec'), 'spec/').filter((entry) => SPEC_ENTRY.test(entry.relative)));
-  return found.filter((entry) => entry.size <= MAX_FILE_SIZE).sort((a, b) => a.relative.localeCompare(b.relative));
+  return found.sort((a, b) => a.relative.localeCompare(b.relative));
 }
 
 function temporaryPath(file) {
@@ -166,8 +173,16 @@ function backup(dependencies = {}, options = {}) {
   const files = {};
   const skipped = [];
   for (const entry of allowedFiles(deps)) {
+    if (!isAllowedPath(entry.relative)) {
+      skipped.push(`${entry.relative} 은 이름에 \\ 가 있어 건너뛰었습니다`);
+      continue;
+    }
     if (entry.relative === 'events.jsonl' && entry.size > MAX_EVENTS_SIZE) {
       skipped.push('events.jsonl 은 8 MB를 넘어 건너뛰었습니다');
+      continue;
+    }
+    if (entry.size > MAX_FILE_SIZE) {
+      skipped.push(`${entry.relative} 은 ${MAX_FILE_SIZE / 1024 / 1024} MB를 넘어 건너뛰었습니다`);
       continue;
     }
     const data = deps.fs.readFileSync(entry.file);

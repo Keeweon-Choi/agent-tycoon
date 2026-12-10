@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { applyBoardDelta } from '../../../core/src/agent-tycoon/taskBoardDelta.js';
 import type {
   BoardTask,
   ContextLimitBasis,
@@ -343,4 +344,48 @@ it('keeps the tracked items per project, drops a project that sends none, and fo
   expect(Object.keys(agtyGetSnapshot().tracked)).toEqual(['p2']);
   agtyConnectionLost();
   expect(agtyGetSnapshot().tracked).toEqual({});
+});
+
+describe('T-299: the task board from a whole board and the deltas after it', () => {
+  beforeEach(agtyResetForTests);
+  const task = (id: string, status: BoardTask['status'], note?: string) =>
+    ({ id, project: 'p', status, assignee: { assignmentId: 'a', name: 'Wren' }, ...(note && { note }) }) as BoardTask;
+
+  it('a delta before any board changes nothing', () => {
+    agtyHandleMessage({ type: 'taskBoardDelta', tasks: [task('T-1', 'doing')] });
+    expect(agtyGetSnapshot().taskBoard).toBeNull();
+  });
+
+  it('a change, an add and a gone: the Tasks applyBoardDelta gives, removedAssignees and corrupt kept', () => {
+    let tasks = [task('T-1', 'doing'), task('T-2', 'todo'), task('T-3', 'todo')];
+    agtyHandleMessage({ type: 'taskBoard', tasks, removedAssignees: ['a_gone'], corrupt: 'unreadable' });
+    for (const delta of [
+      { tasks: [task('T-2', 'doing', 'changed')] },
+      { tasks: [task('T-4', 'todo')] },
+      { tasks: [], gone: ['T-1'] },
+    ]) {
+      agtyHandleMessage({ type: 'taskBoardDelta', ...delta });
+      tasks = applyBoardDelta(tasks, delta);
+      expect(agtyGetSnapshot().taskBoard?.tasks).toEqual(tasks);
+    }
+    expect(agtyGetSnapshot().taskBoard).toEqual({
+      type: 'taskBoard',
+      tasks: [task('T-2', 'doing', 'changed'), task('T-3', 'todo'), task('T-4', 'todo')],
+      removedAssignees: ['a_gone'],
+      corrupt: 'unreadable',
+    });
+  });
+
+  it('a Task that goes to review through a delta raises the toast the whole board raises', () => {
+    const toastAfter = (second: Parameters<typeof agtyHandleMessage>[0]) => {
+      agtyResetForTests();
+      agtyHandleMessage({ type: 'taskBoard', tasks: [task('T-1', 'doing')] });
+      agtyHandleMessage(second);
+      const { name, text, tone } = agtyGetSnapshot().toast ?? {};
+      return { name, text, tone };
+    };
+    const whole = toastAfter({ type: 'taskBoard', tasks: [task('T-1', 'review')] });
+    expect(whole.tone).toBe('info');
+    expect(toastAfter({ type: 'taskBoardDelta', tasks: [task('T-1', 'review')] })).toEqual(whole);
+  });
 });

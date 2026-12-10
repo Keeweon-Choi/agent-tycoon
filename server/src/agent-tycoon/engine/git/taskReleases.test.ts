@@ -208,6 +208,24 @@ describe.skipIf(!GIT_AVAILABLE)('taskReleases', () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('T-285: a file that cannot be read is not written over; the new entry is dropped', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-rel-'));
+    cleanup.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'task-releases.json');
+    const record = new ReleaseRecord(file);
+    record.write('alpha', { 'T-1': { tip: 'a'.repeat(40), version: '1.0.0' } });
+    const before = fs.readFileSync(file, 'utf-8');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    fs.chmodSync(file, 0o000);
+    try {
+      record.write('beta', { 'T-2': { tip: 'b'.repeat(40) } });
+    } finally {
+      fs.chmodSync(file, 0o600);
+      warn.mockRestore();
+    }
+    expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+  });
+
   it('an unreadable record is empty', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-rel-'));
     cleanup.push(() => fs.rmSync(dir, { recursive: true, force: true }));

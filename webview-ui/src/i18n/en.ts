@@ -232,6 +232,7 @@ export const en = {
   'import.removed': 'Registration undone',
   'import.failed': 'Failed',
   'import.undo': 'Undo this import',
+  'import.undoLive': 'An imported agent is still on. Stop it first, then undo.',
   'common.close': 'Close',
   'import.folderNotFound': 'Folder not found',
   'engine.action.add': 'Add',

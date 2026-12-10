@@ -19,6 +19,10 @@ const allowed = {
   'building.json': 'building', 'decor.json': 'decor', 'worktrees.json': 'worktrees',
   'job-history.json': 'history', 'rules-engine.md': 'rules', 'events.jsonl': 'event\n',
   'pixel-agents/layout.json': 'layout',
+  // T-285: the owner's own data the backup used to leave out.
+  'tasks.archive.jsonl': '{"id":"T-1"}\n', 'rules.md': 'global rules', 'groups.json': 'rooms',
+  'review-notes.json': 'notes', 'protected-branches.json': 'branches', 'merge-history.json': 'merges', 'parties.json': 'parties',
+  'ez-rules.json': 'ez', 'tracking.json': 'tracking', 'furniture/custom-chair-1/manifest.json': 'furniture manifest',
 };
 
 function put(home, relative, content) {
@@ -42,7 +46,7 @@ function seed() {
   for (const relative of [
     'agent-tokens.json', 'devices.json', 'passkeys.json', 'passkeys.json.old', 'sessions.json',
     'push.json', 'tls/key.pem', 'config.json', 'host.json', 'audit.jsonl', 'shells.json',
-    'daemon.log', 'engine.sock', 'engine.state', 'inbox/message.json', 'queue/message.json',
+    'daemon.log', 'approvals.json', 'engine.sock', 'engine.state', 'inbox/message.json', 'queue/message.json',
     'typed/message.json', 'tasks.json.bak', 'projects.json.v0', 'mystery-secret.json',
   ]) put(home, relative, `SECRET-TOKEN-1234 in ${relative}`);
   return home;
@@ -253,4 +257,79 @@ test('SPT-P1D: the spec Registry is in the archive by name; the match cache, its
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(destination, { recursive: true, force: true });
   }
+});
+
+test('an archive made by an older version (rules-engine.md) still restores', async () => {
+  const source = seed();
+  const destination = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-restore-old-'));
+  try {
+    const files = { 'rules-engine.md': archive(backup.backup(deps(source)).file).files['rules-engine.md'] };
+    const file = path.join(destination, 'old.json.gz');
+    writeArchive(file, { format: backup.BACKUP_FORMAT, v: 1, createdAt: 'x', host: 'h', files, sha256: crypto.createHash('sha256').update(backup.canonicalJson(files)).digest('hex') });
+    const result = await backup.restore(deps(destination), { file, yes: true });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(fs.readFileSync(get(destination, 'rules-engine.md'), 'utf8'), 'rules');
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+});
+
+test('a file over the size cap is left out and named in skipped', () => {
+  const home = seed();
+  try {
+    fs.truncateSync(get(home, 'tasks.archive.jsonl'), backup.MAX_FILE_SIZE + 1);
+    const result = backup.backup(deps(home));
+    assert.ok(result.skipped.some((line) => line.includes('tasks.archive.jsonl')), result.skipped.join('|'));
+    assert.ok(result.lines.some((line) => line.includes('tasks.archive.jsonl')));
+    assert.equal(Object.hasOwn(archive(result.file).files, 'tasks.archive.jsonl'), false);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a restore refuses a path with a backslash (on Windows it climbs out of the folder) and writes nothing', async () => {
+  const home = seed();
+  try {
+    const original = archive(backup.backup(deps(home)).file);
+    for (const bad of ['furniture/..\\..\\x', 'characters/..\\..\\x', 'groups/a\\b']) {
+      const files = { [bad]: original.files['projects.json'] };
+      const file = path.join(home, 'backslash.gz');
+      writeArchive(file, { ...original, files, sha256: crypto.createHash('sha256').update(backup.canonicalJson(files)).digest('hex') });
+      const before = treeHash(path.join(home, '.config', 'agent-tycoon'));
+      const result = await backup.restore(deps(home), { file, yes: true });
+      assert.equal(result.ok, false, bad);
+      assert.equal(treeHash(path.join(home, '.config', 'agent-tycoon')), before, bad);
+    }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a file whose own name has a backslash is left out and named in skipped, so the archive restores', async () => {
+  const home = seed();
+  const destination = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-restore-bs-'));
+  try {
+    put(home, 'furniture/a\\b', 'odd name');
+    const made = backup.backup(deps(home));
+    assert.ok(made.skipped.some((line) => line.includes('furniture/a\\b')), made.skipped.join('|'));
+    assert.equal(Object.hasOwn(archive(made.file).files, 'furniture/a\\b'), false);
+    const restored = await backup.restore(deps(destination), { file: made.file, yes: true });
+    assert.equal(restored.ok, true, restored.error);
+    assert.equal(fs.readFileSync(get(destination, 'projects.json'), 'utf8'), 'projects');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+});
+
+test('approvals.json (waiting approvals, the delegation mode) is not backed up, and a restore refuses an archive that names it', async () => {
+  const home = seed();
+  try {
+    const made = backup.backup(deps(home));
+    const original = archive(made.file);
+    assert.equal(Object.hasOwn(original.files, 'approvals.json'), false);
+    const files = { 'approvals.json': original.files['projects.json'] };
+    const file = path.join(home, 'approvals.gz');
+    writeArchive(file, { ...original, files, sha256: crypto.createHash('sha256').update(backup.canonicalJson(files)).digest('hex') });
+    const before = treeHash(path.join(home, '.config', 'agent-tycoon'));
+    assert.equal((await backup.restore(deps(home), { file, yes: true })).ok, false);
+    assert.equal(treeHash(path.join(home, '.config', 'agent-tycoon')), before);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

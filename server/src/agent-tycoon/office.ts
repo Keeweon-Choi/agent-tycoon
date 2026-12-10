@@ -430,6 +430,8 @@ export class Office {
   private readonly cwdProjects = new Map<string, string | null>();
   /** D6: the removed assignees the task board last went out with (JSON). */
   private sentRemoved = '[]';
+  /** T-299: the assignments (name, id) the assignees' shown names came from when the whole board last went out (JSON). */
+  private sentNames = '';
   private lastBuildingError = '';
   private lastClaudeError = '';
   private started = false;
@@ -718,8 +720,10 @@ export class Office {
     this.background = new BackgroundStore(path.join(configDirectory(home), 'background.json'));
     this.tasks = new TaskStore(
       tasksPath(home),
-      () => {
-        this.opts.store.broadcast({ ...this.tasks.message() });
+      (delta) => {
+        // T-299: the Tasks that changed; the whole board when a delta cannot carry the change.
+        if (!this.boardSync(!delta) && delta && (delta.tasks.length || delta.gone.length))
+          this.opts.store.broadcast({ type: 'taskBoardDelta', tasks: delta.tasks, ...(delta.gone.length && { gone: delta.gone }) });
         this.workerRuns.mergeDoneTasks();
         this.spec?.sourcesChanged(); // SPT-P2: an open trace view reads again when its Tasks changed
       },
@@ -909,7 +913,7 @@ export class Office {
             this.messenger?.resync([lead, worker]);
             this.mcp?.forget([lead, worker]);
             this.workerRuns.leadProposals(lead, worker);
-            this.opts.store.broadcast({ ...this.tasks.message() });
+            this.boardSync(true);
           },
         })
       : null;
@@ -1495,12 +1499,8 @@ export class Office {
     this.publish<OfficeSnapshot>(this.officeState());
     this.permission.syncPty();
     this.tracking.refresh(this.world.agents, codex ?? []);
-    // D6: an agent removed shows as (삭제됨) on its tasks.
-    const removed = JSON.stringify(this.tasks.removedAssignees());
-    if (removed !== this.sentRemoved) {
-      this.sentRemoved = removed;
-      this.opts.store.broadcast({ ...this.tasks.message() });
-    }
+    // D6: an agent removed shows as (삭제됨) on its tasks; T-299: an assignee's name changed.
+    this.boardSync();
     // 프로젝트마다 층 (T-0027): a new room gets its floor before anyone sees it.
     if (this.building.data.perProject) {
       const { error, changed } = this.building.apply((b) => placeNewRooms(b, this.floors.roomLabels()));
@@ -2240,7 +2240,25 @@ export class Office {
         : this.tasks.add(pick(['project', 'title', 'status', 'owner', 'priority', 'note']), by);
     if (r.ok && privileged && typeof msg.id !== 'string') this.levels.ownerDid('tasks'); // OWNER-STATS
     // Saved, everyone already has it (the store's broadcast); refused, the sender gets why.
-    if (!r.ok) send({ ...this.tasks.message(), error: String(r.error) });
+    if (!r.ok) {
+      send({ ...this.tasks.message(), error: String(r.error) });
+      this.boardSync(); // what it carried that the others' boards do not, to everyone
+    }
+  }
+
+  /**
+   * T-299: the whole task board to everyone when `force`, or when what a `taskBoardDelta` does not
+   * carry (removedAssignees, the names the assignees show under) is not what the board last went
+   * out with: every screen then holds what the store holds. True when it sent.
+   */
+  private boardSync(force = false): boolean {
+    const removed = JSON.stringify(this.tasks.removedAssignees());
+    const names = JSON.stringify([...(this.workerRuns.assignments() ?? [])]);
+    if (!force && removed === this.sentRemoved && names === this.sentNames) return false;
+    this.sentRemoved = removed;
+    this.sentNames = names;
+    this.opts.store.broadcast({ ...this.tasks.message() });
+    return true;
   }
 
   /** The projects the daemon manages, for the repository panel: the engine registry (E1). */
@@ -2313,6 +2331,7 @@ export class Office {
     const background = this.background.message();
     if (background) send({ ...background });
     send({ ...this.tasks.message() });
+    this.boardSync(); // T-299: what it carried that the others' boards do not, to everyone
     for (const m of this.tracking.snapshot()) send({ ...m });
     if (this.groupStore) send({ type: 'groupRooms', rooms: this.rooms.groupRooms() });
     for (const { msg } of this.latest.values()) send({ ...msg });

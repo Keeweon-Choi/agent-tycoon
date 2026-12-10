@@ -151,6 +151,39 @@ describe('T-95: the failed-renew notice', () => {
     expect(fs.existsSync(kept(t.home))).toBe(false);
   });
 
+  it('S1b-3: an unreadable live session is no ended turn: nothing is composed, stopped or started', async () => {
+    const calls: string[] = [];
+    const t = rig({
+      holder: () => null, // its session file is caught mid-rewrite at every look
+      liveUnsure: () => true,
+      writeInbox: () => (calls.push('writeInbox'), true),
+      stopSession: () => (calls.push('stop'), Promise.resolve<Outcome>({ ok: true })),
+      startProject: () => (calls.push('start'), Promise.resolve<Outcome>({ ok: true })),
+    });
+    await t.run();
+    expect(t.events[0]).toMatchObject({ ok: false, code: 'not_idle' });
+    expect(calls).toEqual([]);
+  });
+
+  it('S1b-3: the queued stop step looks again: unreadable then, it neither stops nor starts', async () => {
+    const calls: string[] = [];
+    let looks = 0;
+    const idle = { kind: 'background', status: 'idle' } as unknown as Live;
+    const t = rig({
+      // request() looks once and the wait loop once: idle both times; the queued step: unreadable.
+      holder: () => (++looks <= 2 ? idle : null),
+      liveUnsure: () => looks > 2,
+      writeInbox: () => (calls.push('writeInbox'), true),
+      takeInbox: () => (calls.push('takeInbox'), true),
+      stopSession: () => (calls.push('stop'), Promise.resolve<Outcome>({ ok: true })),
+      startProject: () => (calls.push('start'), Promise.resolve<Outcome>({ ok: true })),
+    });
+    await t.run();
+    expect(looks).toBeGreaterThan(2); // it reached the queued step
+    expect(t.events[0]).toMatchObject({ ok: false, code: 'not_idle' });
+    expect(calls).toEqual(['writeInbox', 'takeInbox']); // the handoff written, then taken back
+  });
+
   it('queue_failed: said once, the kept copy named', async () => {
     const t = rig({ writeInbox: () => false });
     await t.run();

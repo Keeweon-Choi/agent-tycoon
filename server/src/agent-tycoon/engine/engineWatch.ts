@@ -6,6 +6,7 @@
 import { turnEnded } from '../providers/claudeProvider.js';
 import type { AgentProvider } from './agents/types.js';
 import type { Outcome } from './engineAction.js';
+import { fail, LIVE_UNSURE } from './engineAction.js';
 import type { ProjectRecord } from './registry.js';
 import type { ReviveGuard } from './reviveGuard.js';
 import type { Live } from './sessionMatch.js';
@@ -113,8 +114,7 @@ export class EngineWatch {
         }
         // TOKEN-GUARD: a restart's revive counts too; one left down stays down.
         if (this.deps.reviveBudget(name, false) !== 'go') continue;
-        const out = await this.deps.reviveOne(p, this.reviveCause);
-        this.deps.guard.noteError(name, out.ok ? undefined : (out.error ?? ''));
+        this.counted(name, await this.deps.reviveOne(p, this.reviveCause));
         await this.deps.sleep(this.deps.timing.reviveGapMs);
       }
     } finally {
@@ -152,11 +152,17 @@ export class EngineWatch {
     // minutes of our resume is an old daemon-log line over a crash: that goes through the budget.
     const now = this.deps.now();
     const last = this.idleResumedAt.get(p.name);
-    if (last !== undefined && now - last < this.deps.timing.reviveWindowMs && this.deps.reviveBudget(p.name) !== 'go')
-      return;
+    const charged = last !== undefined && now - last < this.deps.timing.reviveWindowMs;
+    if (charged && this.deps.reviveBudget(p.name) !== 'go') return;
     this.idleResumedAt.set(p.name, now);
-    const out = await this.deps.reviveOne(this.deps.find(p.name) ?? p, 'died', false);
-    if (!out.ok) this.deps.guard.noteError(p.name, out.error ?? '');
+    // `p` was read in this same synchronous pass (revive or watch); reviveOne looks again in the queue.
+    const out = await this.deps.reviveOne(p, 'died', false);
+    // F3 (S3-1): not started because its live session may be up: no resume, nothing counted.
+    if (out.code === LIVE_UNSURE) {
+      if (charged) this.deps.guard.refund(p.name);
+      if (last === undefined) this.idleResumedAt.delete(p.name);
+      else this.idleResumedAt.set(p.name, last);
+    } else if (!out.ok) this.deps.guard.noteError(p.name, out.error ?? '');
   }
 
   /** Start one bounded re-look for the same conversation; it never runs Claude or writes a prompt. */
@@ -246,22 +252,18 @@ export class EngineWatch {
         // D5 (F5): one left down while its CLI was missing comes back as revive would have.
         const waited = this.skipLogged.has(name);
         if (this.skipped(p)) continue;
+        // S1b-5: an action or renew in flight first, as revive() does (a queued stop of a resting
+        // always-on agent must not be followed by its resume).
+        if (this.deps.running.has(name) || this.deps.renewing(name) || this.deps.untrusted.has(name)) continue;
         if (this.retiredForIdleness(p, retired)) {
           await this.idleRetired(p);
           continue;
         }
-        if (
-          this.deps.running.has(name) ||
-          this.deps.renewing(name) ||
-          this.deps.untrusted.has(name) ||
-          this.deps.guard.gaveUp(name) !== undefined
-        )
-          continue;
+        if (this.deps.guard.gaveUp(name) !== undefined) continue;
         // A live file read mid-write or of a newer shape: this one may be alive. Next pass.
-        if (this.deps.agentOf(p)?.liveUnsure()) continue;
+        if (this.deps.agentOf(p)?.liveUnsure(p)) continue;
         if (this.deps.reviveBudget(name) !== 'go') continue;
-        const out = await this.deps.reviveOne(p, waited ? this.reviveCause : 'died');
-        this.deps.guard.noteError(name, out.ok ? undefined : (out.error ?? ''));
+        this.counted(name, await this.deps.reviveOne(p, waited ? this.reviveCause : 'died'));
         await this.deps.sleep(this.deps.timing.reviveGapMs);
       }
     } finally {
@@ -282,8 +284,7 @@ export class EngineWatch {
   private async idleStops(): Promise<void> {
     for (const p of this.deps.projects()) {
       const h = this.deps.holder(p);
-      const watched = !h?.agent.viewed || h.agent.viewed(h);
-      if (!h || watched || !turnEnded(h.status) || p.alwaysOn || this.deps.running.has(p.name) || this.deps.renewing(p.name) || this.deps.asking(p.name)) {
+      if (!this.idle(p, h) || this.deps.running.has(p.name)) {
         this.idleSince.delete(p.name);
         continue;
       }
@@ -293,15 +294,33 @@ export class EngineWatch {
       this.idleSince.delete(p.name);
       this.deps.running.add(p.name);
       try {
-        const out = await this.deps.enqueue(() =>
-          this.deps.stopSession(h, () => this.deps.patch(p.name, { idleRetired: true })),
-        );
+        const out = await this.deps.enqueue(async () => {
+          // S1b-4: decided before the queue; a message typed or a viewer come meanwhile keeps it.
+          this.deps.refresh();
+          const q = this.deps.find(p.name);
+          const cur = q && this.deps.holder(q);
+          if (!q || !cur || cur.pid !== h.pid || !this.idle(q, cur)) return fail('no longer idle');
+          return this.deps.stopSession(cur, () => this.deps.patch(p.name, { idleRetired: true }));
+        });
         this.deps.log(`watch "${p.name}": idle ${Math.round((this.deps.now() - since) / 60_000)} min, no viewer: ${out.ok ? 'stopped, resting' : `not stopped (${out.error})`}`);
         if (out.ok) this.deps.event('orch_idle_stop', 'engine', { name: p.name, session_id: h.sessionId });
       } finally {
         this.deps.running.delete(p.name);
       }
     }
+  }
+
+  /** A revive's outcome for the guard. S3-1: one not started because its live session may be up was
+   *  no revive: its count is given back, and it is no error for a give-up mark. */
+  private counted(name: string, out: Outcome): void {
+    if (out.code === LIVE_UNSURE) this.deps.guard.refund(name);
+    else this.deps.guard.noteError(name, out.ok ? undefined : (out.error ?? ''));
+  }
+
+  /** TERM-P1: `h`, `p`'s live session, may be stopped for idleness (the clock aside): its turn
+   *  over, nobody watching its terminal, not always-on, no renew, no permission card waiting. */
+  private idle(p: ProjectRecord, h: Live | null): h is Live {
+    return !!h?.agent.viewed && !h.agent.viewed(h) && turnEnded(h.status) && !p.alwaysOn && !this.deps.renewing(p.name) && !this.deps.asking(p.name);
   }
 
   /** revive and the watch leave an agent that cannot start alone: no inbox notice, no count. */

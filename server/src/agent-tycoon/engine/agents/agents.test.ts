@@ -821,7 +821,7 @@ describe('TERM-P3: every agent in our PTY host', () => {
     r.bg.setStatus('busy');
     expect(await r.act(r.e, 'edit', 'alpha', { provider: 'claude-pty' })).toMatchObject({
       ok: false,
-      error: expect.stringContaining('턴이 끝난 뒤'),
+      error: expect.stringContaining('모두 끝난 뒤'),
     });
     r.bg.setStatus('waiting');
     expect(await r.act(r.e, 'edit', 'alpha', { provider: 'claude-pty' })).toMatchObject({ ok: false });

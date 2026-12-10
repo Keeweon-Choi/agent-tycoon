@@ -1090,6 +1090,21 @@ describe.runIf(FLOCK && process.platform === 'linux')(
       expect(await a.exit).toBe(0);
     }, 120_000);
 
+    it('T-300: with thresholds in gpu.json the card’s size still counts: a request over it is refused at once', async () => {
+      const h = home({ exclusiveGib: 4.5, sharedBudgetGib: 4.5 });
+      withTotal(h, 8192);
+      const big = gpuRunProc(h, ['--vram', '9', '--', 'echo too-big-ran']);
+      expect(await big.exit).toBe(2);
+      expect(big.out()).toContain('--vram을 줄이거나 빼고 다시 요청하세요');
+      expect(big.out()).not.toContain('too-big-ran');
+      expect(board(h)).toMatchObject({ rule: 'file', holders: [], queue: [] });
+      // The size unknown (no sample yet): nothing to compare with, so it runs as before.
+      const unknown = home({ exclusiveGib: 4.5, sharedBudgetGib: 4.5 });
+      const any = gpuRunProc(unknown, ['--vram', '9', '--', 'echo ran-unknown']);
+      expect(await any.exit).toBe(0);
+      expect(any.out()).toContain('ran-unknown');
+    }, 120_000);
+
     it('the GPU size from nvidia-smi only when gpu.json opts in, and never a wait past its limit', async () => {
       const bin = path.join(home(), 'bin');
       fs.mkdirSync(bin);

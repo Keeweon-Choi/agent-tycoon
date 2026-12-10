@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { PROJECT_IMPORT_UNDO_LIVE } from '../../../core/src/constants.js';
 import type {
   ProjectImport,
   ProjectImportCandidate,
@@ -90,6 +91,11 @@ export function ImportProjects() {
           return;
         }
         setBusy(false);
+        // S1a-7: an undo refused while an imported agent is on: the result (and its undo) stays.
+        if (message.error === PROJECT_IMPORT_UNDO_LIVE) {
+          setError(t('import.undoLive'));
+          return;
+        }
         setResult(message);
         setStage('result');
       }
@@ -132,6 +138,7 @@ export function ImportProjects() {
     const requestId = id();
     request.current = requestId;
     setBusy(true);
+    setError(null);
     transport.send({ type: 'projectImportUndo', requestId, batchId: result.batchId });
   };
 

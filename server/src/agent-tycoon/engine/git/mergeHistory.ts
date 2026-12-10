@@ -1,13 +1,12 @@
 /**
  * W4: the merges W3 made (or refused), kept across restarts: `merge-history.json`
  * { "<project>": [RepoMerge, ...oldest first] }, at most 50 per project, written whole through a
- * temporary file and a rename. A file that cannot be read is treated as empty (and replaced by the
- * next merge): the history is a record for the screen, never an input to a decision.
+ * temporary file and a rename. A file that is not valid JSON is replaced by the next merge; one that
+ * exists and cannot be read is not written over (the new entry is dropped, with a log line): the
+ * history is a record for the screen, never an input to a decision.
  */
-import * as fs from 'fs';
-import * as path from 'path';
-
 import type { RepoMerge } from '../../../../../core/src/messages.js';
+import { readJson, writeJsonAtomic } from '../../jsonFile.js';
 
 export const HISTORY_PER_PROJECT = 50;
 const ERROR_MAX = 400;
@@ -23,13 +22,18 @@ const isMerge = (m: unknown): m is RepoMerge => {
 export class MergeHistory {
   constructor(private readonly file: string) {}
 
+  /** Throws when the file exists and cannot be read or parsed. */
+  private load(): Record<string, RepoMerge[]> {
+    const data = readJson(this.file);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+    return Object.fromEntries(
+      Object.entries(data).map(([k, v]) => [k, Array.isArray(v) ? v.filter(isMerge) : []]),
+    );
+  }
+
   private read(): Record<string, RepoMerge[]> {
     try {
-      const data: unknown = JSON.parse(fs.readFileSync(this.file, 'utf-8'));
-      if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
-      return Object.fromEntries(
-        Object.entries(data).map(([k, v]) => [k, Array.isArray(v) ? v.filter(isMerge) : []]),
-      );
+      return this.load();
     } catch {
       return {};
     }
@@ -46,12 +50,15 @@ export class MergeHistory {
   }
 
   add(project: string, entry: RepoMerge): void {
-    const all = this.read();
+    let all: Record<string, RepoMerge[]>;
+    try {
+      all = this.load();
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) return console.warn(`[agty repo] merge-history.json cannot be read (${String(err)}); entry dropped`);
+      all = {};
+    }
     const clean = { ...entry, ...(entry.error && { error: entry.error.slice(0, ERROR_MAX) }) };
     all[project] = [...(all[project] ?? []), clean].slice(-HISTORY_PER_PROJECT);
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    writeJsonAtomic(this.file, all);
   }
 }

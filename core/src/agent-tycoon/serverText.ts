@@ -1125,8 +1125,8 @@ export const SERVER_TEXT = {
     en: 'Turn the agent off before changing its terminal mode.',
   },
   pty_move_busy: {
-    ko: '대화 중이거나 답을 기다리는 중이라 지금은 옮길 수 없어요: 턴이 끝난 뒤 다시 해 주세요',
-    en: 'It is mid-turn or waiting for an answer: move it once the turn has ended.',
+    ko: '턴, 백그라운드 셸이나 서브에이전트, 답을 기다리는 창 가운데 하나가 아직 끝나지 않아 지금은 옮길 수 없어요: 모두 끝난 뒤 다시 해 주세요',
+    en: 'Its turn, a background shell or sub-agent, or a dialog waiting for an answer is not over yet: move it once they are.',
   },
   pty_move_no_transcript: {
     ko: '이 대화의 기록 파일이 없어 같은 대화로 옮길 수 없어요',
@@ -1187,6 +1187,10 @@ export const SERVER_TEXT = {
   pty_host_missing: {
     ko: '터미널 호스트(dist/agty-ptyhost.js)가 없어요: 다시 빌드해 주세요',
     en: 'The terminal host (dist/agty-ptyhost.js) is missing: rebuild agty.',
+  },
+  pty_session_unsure: {
+    ko: '터미널이 열려 있어 일하는 중일 수 있어요 · 세션 파일을 읽지 못해 새로 켜지 않았어요',
+    en: 'Its terminal is open and may be working; its session file could not be read, so nothing was started.',
   },
   role_project_fixed: {
     ko: '역할과 프로젝트는 바꿀 수 없어요',
@@ -1270,8 +1274,8 @@ export const SERVER_TEXT = {
     en: 'A conversation open in a terminal cannot be renamed from here.',
   },
   rename_not_idle: {
-    ko: '턴이 끝나지 않아 이름을 바꾸지 않았어요',
-    en: 'The turn did not end, so the name was not changed.',
+    ko: '턴, 백그라운드 셸이나 서브에이전트, 답을 기다리는 창 가운데 하나가 끝나지 않아 이름을 바꾸지 않았어요',
+    en: 'Its turn, a background shell or sub-agent, or a dialog waiting for an answer did not end, so the name was not changed.',
   },
   swap_stop_failed: {
     ko: '{name}: {why} — 아무것도 바꾸지 않았어요',
@@ -1298,8 +1302,8 @@ export const SERVER_TEXT = {
     en: "The conversation of '{name}' is open in a terminal. Close it, then try again.",
   },
   swap_busy: {
-    ko: "'{name}'이(가) 일하는 중이에요. 작업이 끝난 뒤 다시 해 주세요",
-    en: "'{name}' is working. Try again when the work is done.",
+    ko: "'{name}'의 턴, 백그라운드 셸이나 서브에이전트, 답을 기다리는 창 가운데 하나가 아직 끝나지 않았어요. 모두 끝난 뒤 다시 해 주세요",
+    en: "'{name}' is still busy: its turn, a background shell or sub-agent, or a dialog waiting for an answer. Try again once they are over.",
   },
   already_on: {
     ko: '이미 켜져 있어요',
@@ -1473,6 +1477,10 @@ export const SERVER_TEXT = {
   delegation_off: {
     ko: '위임 기능이 꺼져 있어요',
     en: 'Delegation is turned off.',
+  },
+  delegation_taken_over: {
+    ko: '[위임 변경] {from}이(가) Task {task} 를 {to}에게 넘겼어요. 이 Task 작업은 멈춰 주세요.',
+    en: '[Delegation changed] {from} handed Task {task} to {to}. Stop working on it.',
   },
   attachment_label: {
     ko: '첨부 파일',

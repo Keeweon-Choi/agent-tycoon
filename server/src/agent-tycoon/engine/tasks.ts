@@ -32,6 +32,8 @@ import * as path from 'path';
 import { fixJosa } from '../../../../core/src/agent-tycoon/josa.js';
 import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import { taskSeq } from '../../../../core/src/agent-tycoon/spec/trace.js';
+import type { BoardDelta } from '../../../../core/src/agent-tycoon/taskBoardDelta.js';
+import { boardDelta } from '../../../../core/src/agent-tycoon/taskBoardDelta.js';
 import type { BoardExecution, BoardTask, TaskBoard } from '../../../../core/src/messages.js';
 import { CLI_NAME } from '../cliName.js';
 import { readJson, writeJsonAtomic } from '../jsonFile.js';
@@ -521,7 +523,8 @@ export class TaskStore {
 
   constructor(
     readonly file: string,
-    private readonly changed: () => void = () => undefined,
+    /** T-299: `delta` is what the change did, each Task as shown; none: send the whole board. */
+    private readonly changed: (delta?: Required<BoardDelta<Task>>) => void = () => undefined,
     private readonly log: (line: string) => void = (l) => console.warn(`[agty] ${l}`),
     private readonly opts: TaskStoreOptions = {},
   ) {
@@ -587,7 +590,7 @@ export class TaskStore {
     }
     try {
       const kept = keepCopy(file, '.v1');
-      writeJsonAtomic(file, this.doc(v2));
+      writeJsonAtomic(file, this.doc(v2), 0);
       this.log(`tasks.json: migrated to v2, ${v2.length} tasks (v1 kept as ${kept})`);
     } catch (err) {
       this.unwritable = fixJosa(`${file}을(를) v2 로 옮기지 못했습니다(${err instanceof Error ? err.message : String(err)}). 원래 파일은 그대로이고, 다시 시작할 때까지 작업을 저장하지 않습니다`);
@@ -701,7 +704,9 @@ export class TaskStore {
     const prev = this.find(id);
     if (!prev) return refuse('unknown_task', `'${id}' 작업이 없습니다`);
     const eid = `${run.kind}:${run.ref}`;
-    if (prev.executions?.some((e) => e.id === eid))
+    // A hand-out that arrives at an agent that already has an Execution replaces it: the newest one is the mark.
+    const replaces = run.kind === 'agent';
+    if (!replaces && prev.executions?.some((e) => e.id === eid))
       return { ok: true, task: prev, unchanged: true };
     const at = new Date(now).toISOString();
     const execution: Execution = {
@@ -713,7 +718,7 @@ export class TaskStore {
     };
     const task: Task = {
       ...prev,
-      executions: [...(prev.executions ?? []), execution].slice(-EXECUTIONS_MAX),
+      executions: [...(prev.executions ?? []).filter((e) => !(replaces && e.id === eid)), execution].slice(-EXECUTIONS_MAX),
       updatedAt: at,
       history: [...(prev.history ?? []), { at, by, change: `execution ${eid}` }].slice(
         -HISTORY_MAX,
@@ -883,15 +888,16 @@ export class TaskStore {
     // Appended first: a crash before the rename leaves a task in both, and the live one wins.
     const next = this.archive(all);
     try {
-      writeJsonAtomic(this.file, this.doc(next));
+      writeJsonAtomic(this.file, this.doc(next), 0);
     } catch (err) {
       return refuse(
         'write_failed',
         `작업을 저장하지 못했습니다: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    const delta = boardDelta(this.tasks, next);
     this.tasks = next;
-    this.changed();
+    this.changed(delta ? { tasks: delta.tasks.map((t) => this.shown(t)), gone: delta.gone } : undefined);
     return reply;
   }
 }

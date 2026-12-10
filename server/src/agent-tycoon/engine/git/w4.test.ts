@@ -135,6 +135,24 @@ describe.skipIf(!GIT_AVAILABLE)('W4 per-worktree changes, commits, diffs', () =>
     fs.writeFileSync(path.join(dir, 'bad.json'), '{{');
     expect(new MergeHistory(path.join(dir, 'bad.json')).list('p')).toEqual([]);
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('T-285: a file that cannot be read is not written over; the new entry is dropped', async () => {
+    const { MergeHistory } = await import('./mergeHistory.js');
+    const dir = fs.mkdtempSync(path.join(setup().r.root, 'h-'));
+    const file = path.join(dir, 'h.json');
+    const h = new MergeHistory(file);
+    h.add('p', { at: 't0', target: 'main', auto: false, ok: true });
+    const before = fs.readFileSync(file, 'utf-8');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    fs.chmodSync(file, 0o000);
+    try {
+      h.add('p', { at: 't1', target: 'main', auto: false, ok: true });
+    } finally {
+      fs.chmodSync(file, 0o600);
+      warn.mockRestore();
+    }
+    expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+  });
 });
 
 describe.skipIf(!GIT_AVAILABLE)('W5 protected-branch guard hook', () => {

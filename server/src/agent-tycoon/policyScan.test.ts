@@ -105,6 +105,11 @@ const ALLOWED: Allowed[] = [
     why: "RULES-DEFAULT (owner 10-24): the product ships generic default rules and the settings page edits the user's own global rules file; no PC's own rules",
   },
   {
+    path: /^agent-tycoon\/bin\/agty-backup\.js$/,
+    markers: ['rules-file'],
+    why: "T-285: the backup's allow list names the user's own global rules file so that it is in the archive and comes back on a restore; nothing of ours is written into it",
+  },
+  {
     path: /^server\/src\/agent-tycoon\/spec\/workflow\.ts$/,
     markers: ['rules-file'],
     why: 'RQ4: names the files we must not touch; never reads or writes them',

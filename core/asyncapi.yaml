@@ -240,6 +240,7 @@ components:
         - $ref: '#/components/schemas/OfficeBackground'
         # agty: 작업 현황 (DEV-BOARD)
         - $ref: '#/components/schemas/TaskBoard'
+        - $ref: '#/components/schemas/TaskBoardDelta'
         # agty: the 이슈 tab's versions (T-264)
         - $ref: '#/components/schemas/TaskReleasesResult'
         # agty: delegation approvals (C6)
@@ -7393,7 +7394,10 @@ components:
           type: string
           description: |
             S1 'stepup': a remote session without a fresh step-up asked for an
-            import; nothing was imported (rows empty).
+            import; nothing was imported (rows empty). 'undo_live' (an answer
+            to projectImportUndo): an agent of that import is on, or held by
+            an action or a renew; nothing was undone (rows empty), and the
+            undo can be asked again once those agents are off.
         rows:
           type: array
           items: { $ref: '#/components/schemas/ProjectImportItemResult' }
@@ -7963,8 +7967,10 @@ components:
     TaskBoard:
       description: |
         작업 현황 (DEV-BOARD): every reported task of every project
-        (~/.config/agent-tycoon/tasks.json), sent at `webviewReady` and to everyone
-        when one changes. `corrupt` says the tasks file could not be read: it is
+        (~/.config/agent-tycoon/tasks.json), sent at `webviewReady`; to everyone when
+        the tasks file is read again, when what `removedAssignees` or the assignees'
+        shown names depend on changed, and on a change a `taskBoardDelta` cannot
+        carry (otherwise a change sends that delta). `corrupt` says the tasks file could not be read: it is
         kept untouched and nothing is saved until it is fixed. `error` goes only
         to the sender of a refused `taskEdit`. Observed items (Codex runs, jobs)
         are not here: the client reads them from `codexTasks` and `officeJobs`.
@@ -7989,6 +7995,31 @@ components:
           description: |
             D6: the assignment ids some task's assignee holds that no agent has
             any more (shown as "(삭제됨) <name>"); absent when none or unknown.
+          items: { type: string }
+    TaskBoardDelta:
+      description: |
+        T-299: what one change of the task store did to the board, sent to
+        everyone instead of the whole `taskBoard`. A client that has a board
+        removes the tasks whose id is in `gone`, puts each task of `tasks` in the
+        place of the one with its id, and appends a task with an unknown id, in
+        this order; `corrupt` and `removedAssignees` stay as the last `taskBoard`
+        gave them. A client with no board yet ignores it (its `webviewReady`
+        answer is the whole board). Whenever applying a delta would not give the
+        daemon's board exactly (an order a delta cannot carry, a change of
+        `removedAssignees` or of the assignees' shown names), the whole
+        `taskBoard` comes instead.
+      type: object
+      additionalProperties: false
+      required: [type, tasks]
+      properties:
+        type: { const: taskBoardDelta }
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardTask'
+        gone:
+          type: array
+          description: The ids of the tasks that left the board (archived).
           items: { type: string }
 
     TrackedItems:
@@ -8462,7 +8493,7 @@ components:
       description: |
         Add a task (no `id`; `fields` needs project and title) or change one
         (status, owner, priority, note) from the office. Privileged; answered by
-        `taskBoard` to everyone, or, refused, by `taskBoard` with `error` to the
+        `taskBoardDelta` (or `taskBoard`) to everyone, or, refused, by `taskBoard` with `error` to the
         sender. An empty priority or note clears it.
       type: object
       additionalProperties: false

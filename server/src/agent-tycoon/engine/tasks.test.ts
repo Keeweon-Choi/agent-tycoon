@@ -5,7 +5,8 @@ import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
-import type { TaskBoard } from '../../../../core/src/messages.js';
+import { applyBoardDelta } from '../../../../core/src/agent-tycoon/taskBoardDelta.js';
+import type { BoardTask, TaskBoard } from '../../../../core/src/messages.js';
 import { ensureOwnerToken, ownerTokenMatches } from '../controlIdentity.js';
 import { ROSTER, startEngineOffice } from '../officeTestKit.js';
 import { makeEngineHome, removeTestHome, REPO_ROOT } from '../testHome.js';
@@ -478,6 +479,76 @@ describe.runIf(process.platform !== 'win32')('agty task (CLI over the control so
   });
 });
 
+describe('T-299: the store hands its change callback what changed', () => {
+  type Delta = { tasks: BoardTask[]; gone: string[] } | undefined;
+  const watched = (file: string, nameOf?: (id: string) => string | undefined) => {
+    const calls: Delta[] = [];
+    const store = new TaskStore(file, (d) => calls.push(d), () => undefined, { nameOf });
+    return { store, calls };
+  };
+  const ASSIGNEE = { assignmentId: 'a_abcdefghij', name: 'old' };
+
+  it('an update gives exactly that Task as shown, an add the new one; the file is one line and reads back the same', () => {
+    const h = home();
+    const nameOf = (id: string) => (id === ASSIGNEE.assignmentId ? 'now' : undefined);
+    const { store, calls } = watched(tasksPath(h), nameOf);
+    store.add({ project: 'p', title: 'a', assignee: ASSIGNEE }, 'cli', NOW);
+    store.add({ project: 'p', title: 'b' }, 'cli', NOW);
+    expect(calls.at(-1)).toEqual({ tasks: [store.get('T-2')], gone: [] });
+    calls.length = 0;
+    store.update('T-1', { status: 'doing' }, 'cli', NOW + 1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.tasks).toEqual([store.get('T-1')]);
+    expect(calls[0]!.tasks[0].assignee).toEqual({ assignmentId: ASSIGNEE.assignmentId, name: 'now' });
+    expect(calls[0]!.gone).toEqual([]);
+    const text = fs.readFileSync(tasksPath(h), 'utf-8');
+    expect(text.trimEnd().split('\n')).toHaveLength(1);
+    expect(JSON.parse(text).tasks[0].assignee).toEqual(ASSIGNEE); // the stored name stays
+    expect(watched(tasksPath(h), nameOf).store.list()).toEqual(store.list());
+  });
+
+  it('a Task done past DONE_KEPT: the archived ids are gone; applied, the old board is the new one', () => {
+    const h = home();
+    const { store, calls } = watched(tasksPath(h));
+    const at = (n: number) => new Date(NOW + n * 1000).toISOString();
+    const done = Array.from({ length: DONE_KEPT }, (_, i) => ({ id: `T-${i + 1}`, project: 'p', title: `d${i}`, status: 'done', updatedAt: at(i + 10) }));
+    expect(store.import([...done, { id: 'T-9000', project: 'p', title: 'open' }, { id: 'T-9001', project: 'p', title: 'top' }], 'cli', NOW).ok).toBe(true);
+    expect(calls.at(-1)!.gone).toEqual([]);
+    const before = store.message().tasks;
+    calls.length = 0;
+    expect(store.update('T-9000', { status: 'done' }, 'cli', NOW + 999_000).ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.gone).toEqual(['T-1']);
+    expect(calls[0]!.tasks.map((t) => t.id)).toEqual(['T-9000']);
+    expect(applyBoardDelta(before, calls[0]!)).toEqual(store.message().tasks);
+  });
+
+  it('nothing (the whole board) for reload() and for a board a delta cannot carry (an id twice)', () => {
+    const h = home();
+    const file = tasksPath(h);
+    const t = { project: 'p', title: 'x', status: 'todo', source: 'reported', createdAt: 'x', updatedAt: 'x', history: [] };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ v: 2, tasks: [{ id: 'A', ...t }, { id: 'A', ...t }] }));
+    const { store, calls } = watched(file);
+    // ponytail: no writer of the store reorders Tasks (update in place, add and import append,
+    // archive filters), so an id twice in the file is the store's one way to a board with no delta.
+    expect(store.update('A', { status: 'doing' }, 'cli', NOW).ok).toBe(true);
+    expect(calls).toEqual([undefined]);
+    store.reload();
+    expect(calls).toEqual([undefined, undefined]);
+  });
+});
+
+/** What a screen holds after these messages: the last whole board and every delta after it. */
+function shownBoard(list: Array<Record<string, unknown>>): BoardTask[] | undefined {
+  let tasks: BoardTask[] | undefined;
+  for (const m of list) {
+    if (m.type === 'taskBoard' && !m.error) tasks = (m as unknown as TaskBoard).tasks;
+    else if (m.type === 'taskBoardDelta' && tasks) tasks = applyBoardDelta(tasks, m as unknown as { tasks: BoardTask[] });
+  }
+  return tasks;
+}
+
 describe('the office: taskBoard to every client, taskEdit from a privileged one', () => {
   it('sends the board on ready, broadcasts a privileged edit, refuses a read-only one', async () => {
     const { office, messages, home: h } = await startEngineOffice({ projects: ROSTER });
@@ -494,13 +565,13 @@ describe('the office: taskBoard to every client, taskEdit from a privileged one'
       true,
       'Mozilla/5.0 (iPhone)',
     );
-    expect(board(messages)?.tasks).toMatchObject([{ id: 'T-1', title: '첫 일', status: 'todo' }]);
+    expect(shownBoard(messages)).toMatchObject([{ id: 'T-1', title: '첫 일', status: 'todo' }]);
     office.onClientMessage(
       { type: 'taskEdit', id: 'T-1', fields: { status: 'doing', title: '바꾸면 안 됨' } },
       send,
       true,
     );
-    expect(board(messages)?.tasks[0]).toMatchObject({ status: 'doing', title: '첫 일' });
+    expect(shownBoard(messages)?.[0]).toMatchObject({ status: 'doing', title: '첫 일' });
     sent.length = 0;
     office.onClientMessage(
       { type: 'taskEdit', id: 'T-1', fields: { status: 'done' } },

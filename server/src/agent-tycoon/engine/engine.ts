@@ -22,6 +22,7 @@ import { leadDefaults } from '../../../../core/src/agent-tycoon/leadDefaults.js'
 import type { PathHost } from '../../../../core/src/agent-tycoon/projectPath.js';
 import { normalizeProjectPath } from '../../../../core/src/agent-tycoon/projectPath.js';
 import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
+import { PROJECT_IMPORT_UNDO_LIVE } from '../../../../core/src/constants.js';
 import type {
   BoardTask,
   EngineAction,
@@ -69,6 +70,7 @@ import { CompactionWatch } from './compactions.js';
 import { UNIDENTIFIED_FROM } from './control.js';
 import {
   fail,
+  LIVE_UNSURE,
   MOVE_BUSY,
   MOVE_ROLLED_BACK,
   type Outcome,
@@ -399,6 +401,7 @@ export class Engine {
         this.live = this.readLive();
       },
       holder: (p) => this.holder(p),
+      liveUnsure: (p) => this.agentOf(p)?.liveUnsure(p) ?? false,
       refresh: () => this.refresh(),
       sleep: (ms) => this.sleep(ms),
       renaming: (name) => [...this.renames.values()].some((r) => r.from === name),
@@ -1252,7 +1255,7 @@ export class Engine {
       if (!p) return gone();
       const h = this.holder(p);
       if (h && h.kind !== 'background') return finish({ ...fail(koText('rename_terminal')), code: 'terminal' });
-      if (!h || turnEnded(h.status)) break;
+      if (!h || (await this.stoppable(p, h))) break;
       if (Date.now() >= end) return finish({ ...fail(koText('rename_not_idle')), code: 'not_idle' });
       await this.sleep(this.t.renewPollMs);
     }
@@ -1282,14 +1285,25 @@ export class Engine {
     if (this.find(to)) return fail(koText('name_taken'));
     const taken = takenBy(this.home, to);
     if (taken.length) return fail(koText('rename_data_exists', { name: to, stores: taken.join(', ') }));
-    const list = this.renamedList(p, to);
-    const clash = this.sessionClash(list, [to]);
+    const clash = this.sessionClash(this.renamedList(p, to), [to]);
     if (clash) return fail(clash);
     const h = this.holder(p);
+    // F7: the wait looked before the queue; a turn started meanwhile is not cut.
+    if (h?.kind === 'background' && !(await this.stoppable(p, h)))
+      return { ...fail(koText('rename_not_idle')), code: 'not_idle' };
     const wasOn = !!h;
     if (h) {
       const r = await this.stopSession(h);
       if (!r.ok) return r;
+    }
+    // S1a-4: the list from the registry as it is after the stop (a save meanwhile stays).
+    const cur = this.renameTarget(id, from);
+    if (!cur) return { ...fail(koText('project_unknown', { name: from })), code: 'gone' };
+    const list = this.renamedList(cur, to);
+    const late = this.sessionClash(list, [to]);
+    if (late) {
+      if (wasOn) await this.startProject(cur, source);
+      return fail(late);
     }
     const at = Date.now();
     try {
@@ -1298,7 +1312,7 @@ export class Engine {
     } catch (err) {
       // Nothing moved: the old session comes back as it was.
       clearRenameJournal(this.home);
-      if (wasOn) await this.startProject(p, source);
+      if (wasOn) await this.startProject(cur, source);
       return fail(koText('registry_save_failed', { why: err instanceof Error ? err.message : String(err) }));
     }
     this.tokens.drop(from); // its session's token; the start issues one for the new name
@@ -1606,11 +1620,17 @@ export class Engine {
     if (!privileged || this.opts.readOnly || this.broken || this.recentImport?.id !== batchId)
       return result;
     const names = this.recentImport.names;
+    // S1a-7: one of them on (or held by an action) would run on unmanaged, its token valid: stop it first.
+    this.refresh();
+    const batch = this.projects.filter((p) => names.includes(this.projectOf(p.name) ?? ''));
+    if (batch.some((p) => this.holder(p) || this.running.has(p.name) || this.renewals.has(p.name)))
+      return { ...result, error: PROJECT_IMPORT_UNDO_LIVE };
     result.rows = this.leads()
       .filter((p) => names.includes(p.name))
       .map((p) => ({ folder: p.folder, name: p.name, status: 'removed' as const }));
     // A Worker added since goes with its project.
     this.commit(this.projects.filter((p) => !names.includes(this.projectOf(p.name) ?? '')));
+    for (const p of batch) this.dropAgent(p.name); // F5: as remove() does
     this.recentImport = null;
     this.refresh();
     return result;
@@ -1726,8 +1746,12 @@ export class Engine {
       return reply(fail(refusal));
     }
     // D3b: a promote holds its project's Lead too (nothing else starts either session meanwhile).
-    const lead = action === 'promote' ? this.leadOf(this.find(name)) : undefined;
-    const held = [name, ...(lead ? [lead.name] : [])];
+    const p = this.find(name);
+    const lead = action === 'promote' ? this.leadOf(p) : undefined;
+    // S1a-2: a Lead's removal holds its Workers too (nothing revives one meanwhile); a Worker held
+    // already stays its holder's (only the holds taken here are released).
+    const workers = action === 'remove' && p && !p.role ? this.projects.filter((x) => x.role && x.projectId === p.projectId) : [];
+    const held = [name, ...(lead ? [lead.name] : []), ...workers.map((w) => w.name).filter((n) => !this.running.has(n))];
     if (action === 'stop' && this.renewals.has(name)) this.renewals.cancel(name);
     // STALE-CLI: a person's own start, stop, restart, removal or promotion ends a restart-when-idle wait.
     if (action !== 'add' && action !== 'edit' && !req.whenIdle) this.dropRestartWait(name);
@@ -1893,23 +1917,22 @@ export class Engine {
    *  `purge` deletes it instead. The conversation files are never touched. */
   private async remove(p: ProjectRecord, purge = false): Promise<Outcome> {
     this.refresh();
-    const gone = this.projects.filter(
-      (x) => x === p || (!p.role && x.role && x.projectId === p.projectId),
-    );
+    // S1a-1: by name, not by object: a registry save during the stops makes new Worker records
+    // (linkWorkers), and a Worker added meanwhile goes with its project too.
+    const goes = (x: ProjectRecord) => x.name === p.name || (!p.role && !!x.role && x.projectId === p.projectId);
     let terminal = false;
-    for (const x of gone) {
+    for (const x of this.projects.filter(goes)) {
       const h = this.holder(x);
       if (h && h.kind !== 'background') terminal = true;
       if (h?.kind !== 'background') continue;
       const r = await this.stopSession(h);
       if (!r.ok) return r;
     }
-    this.commit(this.projects.filter((x) => !gone.includes(x)));
+    const gone = this.projects.filter(goes);
+    this.commit(this.projects.filter((x) => !goes(x)));
     const notMoved: string[] = [];
     for (const x of gone) {
-      this.tokens.drop(x.name);
-      this.forgive(x.name);
-      this.forgetSession(x.name);
+      this.dropAgent(x.name);
       const id = x.role ? x.assignmentId : x.leadAssignmentId;
       if (!id) continue;
       const tomb = goneName(id);
@@ -1966,7 +1989,7 @@ export class Engine {
   private async promote(w: ProjectRecord, oldLead: OldLead, source: string): Promise<Outcome> {
     this.refresh();
     const lead = this.leadOf(w);
-    const refusal = lead ? this.promoteRefusalLive(w, lead) : koText('worker_lead_missing');
+    const refusal = lead ? await this.promoteRefusalLive(w, lead) : koText('worker_lead_missing');
     if (refusal || !lead) return fail(refusal ?? '');
     const pair = { lead: lead.name, worker: w.name };
     // 2. W's session, then L's, each until gone. (A failed stop restarts what was stopped
@@ -2101,17 +2124,26 @@ export class Engine {
   }
 
   /** §3.2 step 0 with the live sessions: neither open in a terminal, neither working. */
-  private promoteRefusalLive(w: ProjectRecord, lead: ProjectRecord): string | null {
+  private async promoteRefusalLive(w: ProjectRecord, lead: ProjectRecord): Promise<string | null> {
     const before = this.promoteRefusal(w, false);
     if (before) return before;
     for (const p of [w, lead]) {
       const h = this.holder(p);
       if (h && h.kind !== 'background')
         return koText('swap_in_terminal', { name: p.name });
-      if (h && this.busyOf(h, null) === true)
+      // The turn by its transcript (a status left `busy` after it ended does not hold it).
+      if (h && !(await this.stoppable(p, h, this.busyOf(h, null) !== true)))
         return koText('swap_busy', { name: p.name });
     }
     return null;
+  }
+
+  /** An agent taken away (remove, an import's undo): its token ends, its revive counts and what was
+   *  kept per session go. */
+  private dropAgent(name: string): void {
+    this.tokens.drop(name);
+    this.forgive(name);
+    this.forgetSession(name);
   }
 
   /** D3b: what this engine kept per session for `name` (both sessions restart after a swap). */
@@ -2289,6 +2321,7 @@ export class Engine {
     if (!r.ok) {
       // A folder the CLI does not trust yet: only a person answers that question.
       if (r.needsTrust) this.untrusted.add(p.name);
+      if (r.liveUnsure) return { ...fail(r.error, r.detail), code: LIVE_UNSURE };
       return fail(r.error, r.detail);
     }
     this.untrusted.delete(p.name);
@@ -2515,7 +2548,7 @@ export class Engine {
     const notReady = pty.ready?.();
     if (notReady) return fail(notReady);
     if (h.kind !== 'background' || !h.id) return fail(koText('terminal_cannot_stop'));
-    if (!turnEnded(h.status) || (await h.agent.held(h))) return { ...fail(koText('pty_move_busy')), code: MOVE_BUSY };
+    if (!(await this.stoppable(p, h))) return { ...fail(koText('pty_move_busy')), code: MOVE_BUSY };
     const id = h.sessionId;
     if (!fs.existsSync(pty.transcript({ cwd: p.folder, sessionId: id })))
       return fail(koText('pty_move_no_transcript'));
@@ -2669,7 +2702,11 @@ export class Engine {
         this.running.add(name);
         let out: Outcome;
         try {
-          out = await this.enqueue(() => act(this.find(name) ?? p));
+          // S1a-2: never act on a record removed while this waited in the queue.
+          out = await this.enqueue(() => {
+            const q = this.find(name);
+            return q ? act(q) : fail(koText('project_unknown_short'));
+          });
         } catch (err) {
           out = fail(err instanceof Error ? err.message : String(err));
         } finally {
@@ -2752,20 +2789,23 @@ export class Engine {
         return { ok: true, code: RESTART_MOOT };
       // Off (a person stopped it, or it died): nothing to restart; never a start of our own.
       if (!h) return fail(koText('already_off'));
-      // `shell` (a run_in_background shell after the turn) is work here, unlike for a renew; the
-      // sub-agent count before held(), which spawns `claude agents --json`.
-      if (
-        h.kind === 'background' &&
-        (!turnEnded(h.status) ||
-          h.status === 'shell' ||
-          (this.opts.subagents ? this.opts.subagents(p.name) : 0) !== 0 ||
-          (await h.agent.held(h)))
-      )
+      if (h.kind === 'background' && !(await this.stoppable(p, h)))
         return { ...fail(koText('restart_idle_busy')), code: MOVE_BUSY };
       return await this.restartProject(p, source);
     } finally {
       this.swapping.delete(p.name);
     }
+  }
+
+  /**
+   * S1a-3: may `p`'s background session `h` be stopped now without cutting its work (restart,
+   * rename, move to the PTY host, promote): its turn over (`over`), no run_in_background shell
+   * (`shell`), no background sub-agent (a count not known yet waits), no dialog only its terminal
+   * answers. The sub-agent count before held(), which spawns `claude agents --json`. A renew keeps
+   * its own rule on purpose (renewals.ts: a shell does not hold it back).
+   */
+  private async stoppable(p: ProjectRecord, h: Live, over = turnEnded(h.status)): Promise<boolean> {
+    return over && h.status !== 'shell' && (this.opts.subagents ? this.opts.subagents(p.name) : 0) === 0 && !(await h.agent.held(h));
   }
 
   /** Its provider's stop (Claude: `claude stop <exact id>`), then wait until its pid has left. */
@@ -2801,20 +2841,32 @@ export class Engine {
     firstPrompt = true,
   ): Promise<Outcome> {
     const name = p.name;
+    // S1b-5: a hold another action has stays theirs.
+    const took = !this.running.has(name);
     this.running.add(name);
     let out: Outcome;
     try {
-      // The first message tells the session why it is back (the 자동 복구 line).
-      if (firstPrompt) this.opts.writeInbox?.(name, reviveText(cause, shortStamp()), REVIVE_TAG);
-      out = await this.enqueue(() => this.startProject(this.find(name) ?? p, 'revive'));
+      // S1a-2, S1b-5: an action queued before it may have removed the agent or turned it off.
+      out = await this.enqueue(() => {
+        const cur = this.find(name);
+        if (!cur?.wantRunning) return fail(koText(cur ? 'already_off' : 'project_unknown_short'));
+        // The first message tells the session why it is back (the 자동 복구 line); F7: only for a
+        // revive that goes ahead, i.e. what its start would not refuse as unsure (not `liveUnsure`:
+        // that is true for more than the start refuses, and the revive then goes ahead unexplained).
+        if (firstPrompt && !this.agentOf(cur)?.startUnsure?.(cur))
+          this.opts.writeInbox?.(name, reviveText(cause, shortStamp()), REVIVE_TAG);
+        return this.startProject(cur, 'revive');
+      });
     } catch (err) {
       out = fail(err instanceof Error ? err.message : String(err));
     } finally {
-      this.running.delete(name);
+      if (took) this.running.delete(name);
     }
-    this.log(
-      `revive "${name}": ${out.ok ? `ok bg=${out.bgId ?? '-'}` : `failed (${out.error})`}${out.note ? ` (${out.note})` : ''}`,
-    );
+    // S3-1: its provider logs that once per terminal, not once per look.
+    if (out.code !== LIVE_UNSURE)
+      this.log(
+        `revive "${name}": ${out.ok ? `ok bg=${out.bgId ?? '-'}` : `failed (${out.error})`}${out.note ? ` (${out.note})` : ''}`,
+      );
     this.refresh();
     return out;
   }

@@ -226,6 +226,7 @@ export const ko = {
   'import.removed': '등록 취소됨',
   'import.failed': '실패',
   'import.undo': '이번 가져오기 되돌리기',
+  'import.undoLive': '가져온 에이전트가 아직 켜져 있어요. 먼저 끄고 되돌려 주세요',
   'common.close': '닫기',
   'import.folderNotFound': '폴더를 찾지 못했어요',
   'engine.action.add': '추가',

@@ -166,6 +166,140 @@ describe('claude-pty argv and environment', () => {
     expect(kills).toEqual([{ t: 'abcd1234' }]);
   });
 
+  it('S3-1: a start closes only a terminal with no session file; a torn or unknown one refuses, logged once', async () => {
+    const { home, agent, host } = rig('idle');
+    const logs: string[] = [];
+    const a = new ClaudePtyAgent({ ...(agent as unknown as { o: ConstructorParameters<typeof ClaudePtyAgent>[0] }).o, log: (l) => logs.push(l) });
+    const kills: unknown[] = [];
+    (host.client as unknown as { call: (op: string, a: unknown) => Promise<unknown> }).call = (op, x) => {
+      if (op === 'kill') kills.push(x);
+      return Promise.resolve({ ok: true });
+    };
+    const file = path.join(home, '.claude/sessions', `${process.pid}.json`);
+    // Caught mid-rewrite right after a daemon start (nothing remembered), then a shape this build does not know.
+    for (const content of ['{"pid":', JSON.stringify({ pid: process.pid, sessionId: 's-1' })]) {
+      fs.writeFileSync(file, content);
+      expect(a.live()).toEqual([]);
+      expect(await a.start(lead, { token: () => null })).toMatchObject({ ok: false, liveUnsure: true });
+    }
+    expect(kills).toEqual([]);
+    expect(host.spawns).toEqual([]);
+    expect(logs.filter((l) => l.includes('cannot be read'))).toHaveLength(1);
+    // No file at all: never up, closed before the new start.
+    fs.rmSync(file);
+    expect(await a.start(lead, { token: () => null })).toMatchObject({ ok: true });
+    expect(kills).toEqual([{ t: 'abcd1234' }]);
+    expect(host.spawns).toHaveLength(1);
+  });
+
+  it('L1: startUnsure(p) is what start() refuses: a torn file of a live process, not a terminal without a file, not another assignment’s', async () => {
+    const { home, agent, host } = rig('idle');
+    const beta = { ...lead, name: 'beta', leadAssignmentId: 'a_beta' };
+    fs.writeFileSync(
+      ptyhostPaths(home).terminals,
+      JSON.stringify([
+        { id: 'abcd1234', pid: process.pid, cwd: '/work/alpha', startedAt: 1, meta: { assignment: 'a_lead' } },
+        { id: 'beef0000', pid: process.ppid, cwd: '/work/beta', startedAt: 1, meta: { assignment: 'a_beta' } },
+      ]),
+    );
+    const kills: unknown[] = [];
+    (host.client as unknown as { call: (op: string, a: unknown) => Promise<unknown> }).call = (op, x) => {
+      if (op === 'kill') kills.push(x);
+      return Promise.resolve({ ok: true });
+    };
+    const sessions = path.join(home, '.claude/sessions');
+    const file = path.join(sessions, `${process.pid}.json`);
+    fs.writeFileSync(path.join(sessions, `${process.ppid}.json`), '{"pid":'); // another assignment's, torn, alive
+    // Its own file torn while its process lives: refused.
+    fs.writeFileSync(file, '{"pid":');
+    expect(agent.liveUnsure(lead)).toBe(true);
+    expect(agent.startUnsure(lead)).toBe(true);
+    expect(await agent.start(lead, { token: () => null })).toMatchObject({ ok: false, liveUnsure: true });
+    expect(kills).toEqual([]);
+    // No file at all: liveUnsure says so, its start does not refuse (the other assignment's terminal is not its business).
+    fs.rmSync(file);
+    expect(agent.liveUnsure(lead)).toBe(true);
+    expect(agent.startUnsure(lead)).toBe(false);
+    expect(agent.startUnsure(beta)).toBe(true);
+    expect(await agent.start(lead, { token: () => null })).toMatchObject({ ok: true });
+    expect(kills).toEqual([{ t: 'abcd1234' }]);
+  });
+
+  it('S3-1 (F1): a torn file of a Claude that is gone does not hold the terminal: it is closed and started again', async () => {
+    const { home, agent, host } = rig('idle');
+    // A launcher terminal (this process, no file of its own) joined to a Claude pid that has no process.
+    let dead = 4_000_000;
+    while (fs.existsSync(`/proc/${dead}`)) dead--;
+    const sessions = path.join(home, '.claude/sessions');
+    fs.rmSync(path.join(sessions, `${process.pid}.json`));
+    fs.writeFileSync(path.join(sessions, `${dead}.json`), '{"pid":');
+    fs.writeFileSync(path.join(ptyhostPaths(home).dir, 'claude-pids.json'), JSON.stringify({ abcd1234: dead }));
+    const kills: unknown[] = [];
+    (host.client as unknown as { call: (op: string, a: unknown) => Promise<unknown> }).call = (op, x) => {
+      if (op === 'kill') kills.push(x);
+      return Promise.resolve({ ok: true });
+    };
+    expect(await agent.start(lead, { token: () => null })).toMatchObject({ ok: true });
+    expect(kills).toEqual([{ t: 'abcd1234' }]);
+    expect(host.spawns).toHaveLength(1);
+  });
+
+  it('L4: a file that cannot be read (a directory) of a Claude that is gone does not hold the terminal either', async () => {
+    const { home, agent, host } = rig('idle');
+    let dead = 4_000_000;
+    while (fs.existsSync(`/proc/${dead}`)) dead--;
+    const sessions = path.join(home, '.claude/sessions');
+    fs.rmSync(path.join(sessions, `${process.pid}.json`));
+    fs.mkdirSync(path.join(sessions, `${dead}.json`));
+    fs.writeFileSync(path.join(ptyhostPaths(home).dir, 'claude-pids.json'), JSON.stringify({ abcd1234: dead }));
+    const kills: unknown[] = [];
+    (host.client as unknown as { call: (op: string, a: unknown) => Promise<unknown> }).call = (op, x) => {
+      if (op === 'kill') kills.push(x);
+      return Promise.resolve({ ok: true });
+    };
+    expect(agent.startUnsure(lead)).toBe(false);
+    expect(await agent.start(lead, { token: () => null })).toMatchObject({ ok: true });
+    expect(kills).toEqual([{ t: 'abcd1234' }]);
+    expect(host.spawns).toHaveLength(1);
+  });
+
+  it('L4: a file that cannot be read (a directory) of the terminal’s own live process still refuses the start', async () => {
+    const { home, agent, host } = rig('idle');
+    const file = path.join(home, '.claude/sessions', `${process.pid}.json`);
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    expect(await agent.start(lead, { token: () => null })).toMatchObject({ ok: false, liveUnsure: true });
+    expect(agent.startUnsure(lead)).toBe(true);
+    expect(host.spawns).toEqual([]);
+  });
+
+  it.runIf(process.platform === 'linux' && process.getuid?.() !== 0)(
+    'S3-1: a terminal whose Claude is alive is never closed by a start when its file is torn, empty, unreadable or of an unknown shape',
+    async () => {
+      const { home, agent, host } = rig('idle');
+      const kills: unknown[] = [];
+      (host.client as unknown as { call: (op: string, a: unknown) => Promise<unknown> }).call = (op, x) => {
+        if (op === 'kill') kills.push(x);
+        return Promise.resolve({ ok: true });
+      };
+      const file = path.join(home, '.claude/sessions', `${process.pid}.json`);
+      const shapes: Array<[string, () => void]> = [
+        ['empty', () => fs.writeFileSync(file, '')],
+        ['torn', () => fs.writeFileSync(file, '{"pid":')],
+        ['unknown shape', () => fs.writeFileSync(file, JSON.stringify({ pid: process.pid, sessionId: 's-1' }))],
+        ['unreadable', () => (fs.writeFileSync(file, '{}'), fs.chmodSync(file, 0o000))],
+      ];
+      for (const [, write] of shapes) {
+        const fresh = new ClaudePtyAgent({ ...(agent as unknown as { o: ConstructorParameters<typeof ClaudePtyAgent>[0] }).o });
+        write();
+        expect(await fresh.start(lead, { token: () => null })).toMatchObject({ ok: false, liveUnsure: true });
+        fs.chmodSync(file, 0o600);
+      }
+      expect(kills).toEqual([]);
+      expect(host.spawns).toEqual([]);
+    },
+  );
+
   it('TERM-P3: closeAll is false while a terminal of the assignment stays', async () => {
     const { agent } = rig('idle');
     const stuck = new ClaudePtyAgent({ ...(agent as unknown as { o: ConstructorParameters<typeof ClaudePtyAgent>[0] }).o, timing: { pollMs: 10, closeMs: 100 } });
@@ -265,6 +399,21 @@ describe('claude-pty live sessions', () => {
     // Never read whole (a daemon just started): nothing to say it is.
     fs.writeFileSync(file, '');
     expect(agent.live()).toEqual([]);
+  });
+
+  it('S3-5: liveUnsure(p) answers for the terminals of p’s assignment only', () => {
+    const { home, agent } = rig('idle');
+    // A second terminal (another live pid: our parent) whose Claude never wrote its session file.
+    fs.writeFileSync(
+      ptyhostPaths(home).terminals,
+      JSON.stringify([
+        { id: 'abcd1234', pid: process.pid, cwd: '/work/alpha', startedAt: 1, meta: { assignment: 'a_lead' } },
+        { id: 'beef0000', pid: process.ppid, cwd: '/work/beta', startedAt: 1, meta: { assignment: 'a_beta' } },
+      ]),
+    );
+    expect(agent.liveUnsure()).toBe(true);
+    expect(agent.liveUnsure(lead)).toBe(false);
+    expect(agent.liveUnsure({ ...lead, name: 'beta', leadAssignmentId: 'a_beta' })).toBe(true);
   });
 
   it("joins the host's terminal to Claude's session file: held by the engine, its assignment", () => {
