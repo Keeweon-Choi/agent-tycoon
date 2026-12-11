@@ -206,6 +206,9 @@ run_fast() {
   else
     skip test-core "no changed core/src/*.mjs files"
   fi
+  # The command-line tools' own tests (backup, maintenance, project list, exit flush, brand). No step ran them
+  # until T-307; they take half a second, so they run whatever changed.
+  run test-bin node --test agent-tycoon/bin/*.test.mjs
   run no-trace node agent-tycoon/scripts/no-trace.mjs
   if [[ $docs_changed == true ]]; then
     run docs-check node agent-tycoon/scripts/docs-check.mjs --root agent-tycoon
@@ -243,6 +246,7 @@ run_integration() {
   run test-webview npm run -s test:webview
   run test-install node --test agent-tycoon/install/*.test.mjs
   run test-core node --test core/src/*.test.mjs
+  run test-bin node --test agent-tycoon/bin/*.test.mjs
   run test-bundle node --test agent-tycoon/release/bundle/*.test.mjs
   # The export tooling and its tree-wide name test are private: the public export does not have them.
   if [[ -f agent-tycoon/release/release.test.mjs ]]; then

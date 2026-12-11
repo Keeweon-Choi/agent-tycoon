@@ -10,8 +10,10 @@ const { configDirectory, officeDirectory, legacyOfficeDirectory, legacyOfficeSki
 
 const BACKUP_FORMAT = 'agent-tycoon-backup';
 const BACKUP_VERSION = 1;
+const APPROVALS_VERSION = 1;
 const MAX_FILE_SIZE = 32 * 1024 * 1024;
 const MAX_EVENTS_SIZE = 8 * 1024 * 1024;
+const APPROVALS_FILE = 'approvals.json';
 const ALLOW_LIST = Object.freeze([
   'projects.json', 'assignments.json', 'tasks.json', 'groups/**', 'memos.json', 'pins.json',
   'levels.json', 'characters.json', 'characters/**', 'building.json', 'decor.json',
@@ -24,18 +26,24 @@ const ALLOW_LIST = Object.freeze([
   // older one may hold it, and a restore refuses an archive with a path that is not allowed.
   'rules-engine.md',
   'pixel-agents/layout.json', 'spec/<projectId>/{registry,links,acceptance,arch}.json',
+  // approvals.json has pending calls and today's Worker count, neither of which can be restored safely. Its modes
+  // travel in this virtual entry, so a restore can replace just that part (T-301).
+  'delegation-modes.json',
 ]);
 /** The office layout. Its archive name is the one from before the 2026-11 move (the file left
  *  ~/.pixel-agents for the office folder), so archives made before it still restore. */
 const LAYOUT_ENTRY = 'pixel-agents/layout.json';
+/** A modes-only view of approvals.json; it is never a settings-folder file. */
+const DELEGATION_MODES_ENTRY = 'delegation-modes.json';
 
 /** SPT §2.9, §4.1 (NFR-SEC-020): a project's spec sidecar by name, never its match cache
  *  (`match-cache.json.gz`, its temp files) nor the hash key (`<config>/spec.key`, outside spec/). */
 const SPEC_ENTRY = /^spec\/p_[a-z2-7]{10}\/(registry|links|acceptance|arch)\.json$/;
 const SPEC_CACHE = 'match-cache.json.gz';
 
-const CONFIG_FILES = new Set(ALLOW_LIST.filter((name) => !name.endsWith('/**') && !name.startsWith('pixel-agents/') && !name.startsWith('spec/')));
+const CONFIG_FILES = new Set(ALLOW_LIST.filter((name) => !name.endsWith('/**') && !name.startsWith('pixel-agents/') && !name.startsWith('spec/') && name !== DELEGATION_MODES_ENTRY));
 const CONFIG_TREES = ['groups/', 'characters/', 'furniture/'];
+const DELEGATION_MODES = new Set(['reuse', 'off']);
 let temporaryNumber = 0;
 
 function canonicalJson(value) {
@@ -82,17 +90,53 @@ function isAllowedPath(relative) {
   if (typeof relative !== 'string' || !relative || relative.includes('\\') || path.isAbsolute(relative)) return false;
   const normalized = path.posix.normalize(relative);
   if (normalized !== relative || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../')) return false;
-  if (relative === LAYOUT_ENTRY || SPEC_ENTRY.test(relative)) return true;
+  if (relative === LAYOUT_ENTRY || relative === DELEGATION_MODES_ENTRY || SPEC_ENTRY.test(relative)) return true;
   return CONFIG_FILES.has(relative) || CONFIG_TREES.some((prefix) => relative.startsWith(prefix) && relative.length > prefix.length);
 }
 
 function archivePath(home, relative) {
   if (relative === LAYOUT_ENTRY) return path.join(officeDirectory(home), 'layout.json');
+  if (relative === DELEGATION_MODES_ENTRY) return path.join(configDirectory(home), APPROVALS_FILE);
   return path.join(configDirectory(home), ...relative.split('/'));
 }
 
 function regularFile(deps, file) {
   try { return deps.fs.lstatSync(file).isFile(); } catch { return false; }
+}
+
+function plainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/** The part ApprovalStore.load needs before it can use an approvals document. */
+function readableApprovalDocument(deps, file) {
+  if (!regularFile(deps, file)) return null;
+  try {
+    const parsed = JSON.parse(deps.fs.readFileSync(file, 'utf8'));
+    return plainObject(parsed) && parsed.v === APPROVALS_VERSION && Array.isArray(parsed.approvals) ? parsed : null;
+  } catch { return null; }
+}
+
+function delegationModesDocument(modes) {
+  const kept = {};
+  if (plainObject(modes)) {
+    for (const [project, mode] of Object.entries(modes)) {
+      if (project && DELEGATION_MODES.has(mode)) kept[project] = mode;
+    }
+  }
+  return { v: APPROVALS_VERSION, modes: kept };
+}
+
+function readableDelegationModes(deps) {
+  const document = readableApprovalDocument(deps, path.join(configDirectory(deps.home), APPROVALS_FILE));
+  return document ? delegationModesDocument(document.modes) : null;
+}
+
+function validDelegationModesDocument(value) {
+  if (!plainObject(value) || value.v !== APPROVALS_VERSION || !plainObject(value.modes)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 2 && Object.hasOwn(value, 'v') && Object.hasOwn(value, 'modes')
+    && Object.entries(value.modes).every(([project, mode]) => project && DELEGATION_MODES.has(mode));
 }
 
 function filesUnder(deps, base, prefix) {
@@ -188,6 +232,11 @@ function backup(dependencies = {}, options = {}) {
     const data = deps.fs.readFileSync(entry.file);
     files[entry.relative] = { sha256: sha256(data), size: data.length, data: data.toString('base64') };
   }
+  const modes = readableDelegationModes(deps);
+  if (modes) {
+    const data = Buffer.from(JSON.stringify(modes));
+    files[DELEGATION_MODES_ENTRY] = { sha256: sha256(data), size: data.length, data: data.toString('base64') };
+  }
   const archive = {
     format: BACKUP_FORMAT,
     v: BACKUP_VERSION,
@@ -214,6 +263,11 @@ function verifyArchive(deps, archiveFile) {
     const data = Buffer.from(entry.data, 'base64');
     if (data.toString('base64') !== entry.data || data.length !== entry.size || data.length > MAX_FILE_SIZE || (relative === 'events.jsonl' && data.length > MAX_EVENTS_SIZE) || sha256(data) !== entry.sha256)
       throw new Error(`파일 검증에 실패했습니다: ${relative}`);
+    if (relative === DELEGATION_MODES_ENTRY) {
+      let modes;
+      try { modes = JSON.parse(data.toString('utf8')); } catch { throw new Error(`파일 정보가 올바르지 않습니다: ${DELEGATION_MODES_ENTRY}`); }
+      if (!validDelegationModesDocument(modes)) throw new Error(`파일 정보가 올바르지 않습니다: ${DELEGATION_MODES_ENTRY}`);
+    }
   }
   if (typeof parsed.sha256 !== 'string' || sha256(canonicalJson(parsed.files)) !== parsed.sha256) throw new Error('백업 전체 검증에 실패했습니다');
   return files.map(([relative, entry]) => ({ relative, data: Buffer.from(entry.data, 'base64') }));
@@ -281,7 +335,11 @@ async function restore(dependencies = {}, options = {}) {
   if (await deps.daemonRunning()) return { ok: false, error: 'agty 를 멈춘 뒤 다시 하세요' };
   let files;
   try { files = verifyArchive(deps, options.file); } catch (error) { return { ok: false, error: error.message }; }
-  const targets = files.map((entry) => ({ ...entry, target: archivePath(deps.home, entry.relative) }));
+  const targets = files.map((entry) => ({
+    ...entry,
+    target: archivePath(deps.home, entry.relative),
+    savedRelative: entry.relative === DELEGATION_MODES_ENTRY ? APPROVALS_FILE : entry.relative,
+  }));
   try {
     for (const entry of targets) {
       checkSafeDirectory(deps, path.dirname(entry.target));
@@ -292,7 +350,14 @@ async function restore(dependencies = {}, options = {}) {
     ok: true,
     preview: true,
     files: targets.length,
-    lines: [...targets.map((target) => `바꿀 파일: ${target.relative}`), `${targets.length}개 파일을 바꿉니다. 실행하려면 --yes를 붙이세요.`],
+    lines: [...targets.map((target) => {
+      if (target.relative !== DELEGATION_MODES_ENTRY) return `바꿀 파일: ${target.relative}`;
+      // An approvals.json that is there but cannot be read has nothing this restore could keep: it is
+      // written anew, so the line must not promise that the waiting approvals stay.
+      return !target.existed || readableApprovalDocument(deps, target.target)
+        ? 'approvals.json의 위임 모드만 되돌리고 대기 중인 승인과 오늘의 새 Worker 수는 그대로 둡니다'
+        : 'approvals.json을 읽을 수 없어 위임 모드만 담아 새로 만듭니다. 지금 파일은 restore-saved 폴더에 남깁니다';
+    }), `${targets.length}개 파일을 바꿉니다. 실행하려면 --yes를 붙이세요.`],
   };
 
   const savedDirectory = path.join(configDirectory(deps.home), `restore-saved-${timestamp(deps.now, true)}`);
@@ -300,7 +365,7 @@ async function restore(dependencies = {}, options = {}) {
   try {
     ensureSafeDirectory(deps, savedDirectory);
     for (const entry of targets.filter((target) => target.existed)) {
-      const savedFile = path.join(savedDirectory, ...entry.relative.split('/'));
+      const savedFile = path.join(savedDirectory, ...entry.savedRelative.split('/'));
       ensureSafeDirectory(deps, path.dirname(savedFile));
       deps.fs.copyFileSync(entry.target, savedFile);
       deps.fs.chmodSync(savedFile, 0o600);
@@ -312,7 +377,15 @@ async function restore(dependencies = {}, options = {}) {
   try {
     for (const entry of targets) {
       ensureSafeDirectory(deps, path.dirname(entry.target)); // a fresh install (after uninstall --reset) has no groups/ or characters/ yet
-      writeAtomic(deps, entry.target, entry.data, 0o600);
+      let data = entry.data;
+      if (entry.relative === DELEGATION_MODES_ENTRY) {
+        const archived = JSON.parse(entry.data.toString('utf8'));
+        const local = readableApprovalDocument(deps, entry.target);
+        data = Buffer.from(JSON.stringify(local ? { ...local, modes: archived.modes } : {
+          v: APPROVALS_VERSION, approvals: [], modes: archived.modes, newWorkers: [],
+        }));
+      }
+      writeAtomic(deps, entry.target, data, 0o600);
       written.push(entry.target);
     }
   } catch (error) {
@@ -331,7 +404,7 @@ async function restore(dependencies = {}, options = {}) {
 }
 
 module.exports = {
-  ALLOW_LIST, BACKUP_FORMAT, BACKUP_VERSION, MAX_EVENTS_SIZE, MAX_FILE_SIZE,
+  ALLOW_LIST, BACKUP_FORMAT, BACKUP_VERSION, DELEGATION_MODES_ENTRY, MAX_EVENTS_SIZE, MAX_FILE_SIZE,
   allowedFiles, backup, canonicalJson, isAllowedPath, parseBackupArgs, parseRestoreArgs,
   realDeps, restore, verifyArchive,
 };

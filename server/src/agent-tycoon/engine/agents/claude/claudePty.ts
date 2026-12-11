@@ -87,7 +87,7 @@ import { commandArgv } from '../../../spawnJson.js';
 import { versionOf } from '../../agentCapabilities.js';
 import { rulesDirFor, writeCombinedRules } from '../../agentRules.js';
 import { AGENT_TOKEN_ENV } from '../../agentTokens.js';
-import { cleanText, lastPrompt, tail, typedSince } from '../../messenger.js';
+import { cleanText, lastPrompt, marksIn, tail, typedSince } from '../../messenger.js';
 import type { ProjectRecord } from '../../registry.js';
 import { CLAUDE_PTY_PROVIDER } from '../../registry.js';
 import type { AgentProvider, DeliverResult, LiveSession, StartResult, StopResult } from '../types.js';
@@ -263,6 +263,12 @@ export class ClaudePtyAgent implements AgentProvider {
    *  Enter on it instead of pasting a second copy. ponytail: in memory; after a daemon restart such
    *  a folded draft waits as a person's (the messenger reports a long wait, send_input_wait). */
   private readonly unsent = new Map<string, string>();
+  /** T-306: the marks (terminal id + message id) of the pastes answered `unsubmitted`. Gone from the box
+   *  at the next try in a session that works, a person's Enter may have queued that paste (its marks come
+   *  only when the turn takes it): any paste with one of them is `unconfirmed`, never typed again, also
+   *  when the batch changed meanwhile. A text without a mark is never remembered (it comes again as the
+   *  same text). ponytail: in memory; across a daemon restart the messenger's guard on disk does it. */
+  private readonly leftInBox = new Set<string>();
   /** Terminal id -> Claude's own pid, for a launcher that starts Claude as its child. */
   private found: Record<string, number> | null = null;
   /** Last good parse per pid: Claude Code rewrites its session file in place, so a read can land mid-write
@@ -687,12 +693,14 @@ export class ClaudePtyAgent implements AgentProvider {
     // T-88: the mark is looked for in everything written since now, not only the tail (typedSince).
     let from = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
     const key = `${id}\n${clean}`;
+    const marks = marksIn(clean).map((m) => `${id}\n${m}`);
     // T-81: a slash command may open a picker, which takes every key: Enter picks its pointed row.
     const slash = clean.startsWith('/');
     const look = () =>
       this.steady(id, (term) => boxOf(term, clean, this.unsent.get(key)), 'free' as const, (box) => box === 'picker');
     const settled = <R extends DeliverResult>(r: R): R => {
       this.unsent.delete(key);
+      for (const k of marks) this.leftInBox.delete(k);
       return r;
     };
     // T-141: working before our Enter, a turn running is no sign the command went in without a picker.
@@ -710,6 +718,8 @@ export class ClaudePtyAgent implements AgentProvider {
       if (!o.force && box === 'taken') return 'inputBusy' as const;
       // This very paste, left by a try whose Enter did not take: Enter only, never a second paste.
       if (box !== 'ours') {
+        // T-306: left in the box last time and gone now, in a working session: it may be queued.
+        if (busy && marks.some((k) => this.leftInBox.has(k))) return 'unconfirmed' as const;
         // TYPIST-STALE: newlines as LF (Ctrl+J), Claude Code's new line whether or not the paste
         // markers reach it. A Windows ConPTY handed this paste over as keys, so a CR in it was
         // Enter: the header went in as a turn of its own and the body as the next (11-04 21:45).
@@ -771,6 +781,7 @@ export class ClaudePtyAgent implements AgentProvider {
       else await this.host.write(id, '\r');
       return null;
     });
+    if (typed === 'unconfirmed') return settled(typed);
     if (typed) return typed;
     const end = Date.now() + this.t.submitMs;
     // T-141: a slash command into a working session keeps looking for its picker this long (an idle
@@ -818,10 +829,14 @@ export class ClaudePtyAgent implements AgentProvider {
     }
     // Still in the box (whole, or as it showed after our paste): not delivered. The next try finds
     // it there and presses Enter only; that reading stays remembered for that (never a second copy).
-    const last = !now && !working() ? await look() : null;
+    // T-306: in a session that worked before our Enter too, as the Enter retries above: one busy only
+    // with a background sub-agent leaves our paste there, and `unconfirmed` would hold every later
+    // message until that sub-agent ends. A paste it queued leaves the box empty: unconfirmed, below.
+    const last = !now && (!working() || busy) ? await look() : null;
     if (slash && last === 'picker') return settled('pickerOpen');
     if (last === 'ours') {
       this.o.log(`"${p.name}": our paste stayed in its input box after ${enters} Enter(s)`);
+      for (const k of marks) this.leftInBox.add(k);
       return 'unsubmitted';
     }
     // An idle session that stays idle writes the prompt at once: none with our mark is a lost

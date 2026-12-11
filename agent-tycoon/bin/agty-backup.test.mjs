@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 
 const require = createRequire(import.meta.url);
 const backup = require('./agty-backup.js');
+const MODES_ENTRY = backup.DELEGATION_MODES_ENTRY;
 
 const now = () => Date.UTC(2026, 9, 24, 12, 34, 56);
 const allowed = {
@@ -58,6 +59,10 @@ function deps(home, extra = {}) {
 
 function archive(file) { return JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString('utf8')); }
 function writeArchive(file, value) { fs.writeFileSync(file, zlib.gzipSync(Buffer.from(JSON.stringify(value)))); }
+function archiveEntry(data) {
+  const bytes = Buffer.from(data);
+  return { sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length, data: bytes.toString('base64') };
+}
 
 function treeHash(root) {
   const parts = [];
@@ -319,7 +324,7 @@ test('a file whose own name has a backslash is left out and named in skipped, so
   }
 });
 
-test('approvals.json (waiting approvals, the delegation mode) is not backed up, and a restore refuses an archive that names it', async () => {
+test('approvals.json (waiting approvals; modes travel in their own entry) is not backed up, and a restore refuses an archive that names it', async () => {
   const home = seed();
   try {
     const made = backup.backup(deps(home));
@@ -331,5 +336,164 @@ test('approvals.json (waiting approvals, the delegation mode) is not backed up, 
     const before = treeHash(path.join(home, '.config', 'agent-tycoon'));
     assert.equal((await backup.restore(deps(home), { file, yes: true })).ok, false);
     assert.equal(treeHash(path.join(home, '.config', 'agent-tycoon')), before);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('backup carries only valid delegation modes, and restore replaces only those modes', async () => {
+  const source = seed();
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-modes-empty-'));
+  const existing = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-modes-existing-'));
+  const broken = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-modes-broken-'));
+  try {
+    put(source, 'approvals.json', JSON.stringify({
+      v: 1,
+      approvals: [{ id: 'ap-source', input: { title: 'this call must not enter the archive' } }],
+      modes: { alpha: 'off', beta: 'reuse' },
+      newWorkers: [{ project: 'alpha', name: 'worker-a', at: 1 }],
+    }));
+    const made = backup.backup(deps(source));
+    const archived = archive(made.file);
+    assert.deepEqual(JSON.parse(Buffer.from(archived.files[MODES_ENTRY].data, 'base64').toString('utf8')), {
+      v: 1, modes: { alpha: 'off', beta: 'reuse' },
+    });
+    const bytes = zlib.gunzipSync(fs.readFileSync(made.file)).toString('utf8');
+    assert.doesNotMatch(bytes, /ap-source/);
+    assert.doesNotMatch(bytes, /this call must not enter the archive/);
+
+    const fresh = await backup.restore(deps(empty), { file: made.file, yes: true });
+    assert.equal(fresh.ok, true, fresh.error);
+    assert.deepEqual(JSON.parse(fs.readFileSync(get(empty, 'approvals.json'), 'utf8')), {
+      v: 1, approvals: [], modes: { alpha: 'off', beta: 'reuse' }, newWorkers: [],
+    });
+
+    const local = {
+      v: 1,
+      approvals: [{ id: 'ap-local', input: { title: 'keep this' } }],
+      modes: { alpha: 'reuse', localOnly: 'off' },
+      newWorkers: [{ project: 'local', name: 'worker-local', at: 2 }],
+      future: 'kept',
+    };
+    put(existing, 'approvals.json', JSON.stringify(local));
+    const replaced = await backup.restore(deps(existing), { file: made.file, yes: true });
+    assert.equal(replaced.ok, true, replaced.error);
+    assert.deepEqual(JSON.parse(fs.readFileSync(get(existing, 'approvals.json'), 'utf8')), {
+      ...local, modes: { alpha: 'off', beta: 'reuse' },
+    });
+    assert.equal(fs.readFileSync(path.join(replaced.savedDirectory, 'approvals.json'), 'utf8'), JSON.stringify(local));
+
+    put(broken, 'approvals.json', '{broken');
+    // Nothing of an unreadable file can be kept, and the preview says so instead of promising it.
+    const warned = await backup.restore(deps(broken), { file: made.file });
+    assert.ok(warned.lines.includes('approvals.json을 읽을 수 없어 위임 모드만 담아 새로 만듭니다. 지금 파일은 restore-saved 폴더에 남깁니다'));
+    assert.equal(warned.lines.some((line) => line.includes('그대로 둡니다')), false);
+    const repaired = await backup.restore(deps(broken), { file: made.file, yes: true });
+    assert.equal(repaired.ok, true, repaired.error);
+    assert.deepEqual(JSON.parse(fs.readFileSync(get(broken, 'approvals.json'), 'utf8')), {
+      v: 1, approvals: [], modes: { alpha: 'off', beta: 'reuse' }, newWorkers: [],
+    });
+    assert.equal(fs.readFileSync(path.join(repaired.savedDirectory, 'approvals.json'), 'utf8'), '{broken');
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(empty, { recursive: true, force: true });
+    fs.rmSync(existing, { recursive: true, force: true });
+    fs.rmSync(broken, { recursive: true, force: true });
+  }
+});
+
+test('delegation-mode restore preview explains that approvals and today’s count stay', async () => {
+  const source = seed();
+  const destination = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-modes-preview-'));
+  try {
+    put(source, 'approvals.json', JSON.stringify({ v: 1, approvals: [], modes: { alpha: 'off' }, newWorkers: [] }));
+    const made = backup.backup(deps(source));
+    put(destination, 'approvals.json', JSON.stringify({ v: 1, approvals: [], modes: {}, newWorkers: [] }));
+    const before = fs.readFileSync(get(destination, 'approvals.json'), 'utf8');
+    const preview = await backup.restore(deps(destination), { file: made.file, yes: false });
+    assert.ok(preview.lines.includes('approvals.json의 위임 모드만 되돌리고 대기 중인 승인과 오늘의 새 Worker 수는 그대로 둡니다'));
+    assert.equal(preview.lines.includes(`바꿀 파일: ${MODES_ENTRY}`), false);
+    assert.equal(fs.readFileSync(get(destination, 'approvals.json'), 'utf8'), before);
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+});
+
+test('a failed delegation-mode replacement puts approvals.json back from the saved folder', async () => {
+  const source = seed();
+  const destination = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-modes-rollback-'));
+  try {
+    put(source, 'approvals.json', JSON.stringify({ v: 1, approvals: [], modes: { alpha: 'off' }, newWorkers: [] }));
+    const original = archive(backup.backup(deps(source)).file);
+    const files = { [MODES_ENTRY]: original.files[MODES_ENTRY] };
+    const file = path.join(source, 'modes-only.gz');
+    writeArchive(file, { ...original, files, sha256: crypto.createHash('sha256').update(backup.canonicalJson(files)).digest('hex') });
+    const local = '{"v":1,"approvals":[{"id":"ap-local"}],"modes":{"local":"off"},"newWorkers":[]}';
+    const target = put(destination, 'approvals.json', local);
+    let failed = false;
+    const failingFs = Object.create(fs);
+    failingFs.chmodSync = (name, mode) => {
+      if (!failed && name === target) {
+        failed = true;
+        throw new Error('simulated mode write failure');
+      }
+      return fs.chmodSync(name, mode);
+    };
+    const restored = await backup.restore(deps(destination, { fs: failingFs }), { file, yes: true });
+    assert.equal(restored.ok, false);
+    assert.equal(fs.readFileSync(target, 'utf8'), local);
+    assert.equal(fs.readFileSync(path.join(restored.savedDirectory, 'approvals.json'), 'utf8'), local);
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+});
+
+test('verifyArchive refuses malformed delegation-mode entries', () => {
+  const home = seed();
+  try {
+    const original = archive(backup.backup(deps(home)).file);
+    for (const [name, payload] of [
+      ['third key', JSON.stringify({ v: 1, modes: {}, extra: true })],
+      ['auto mode', JSON.stringify({ v: 1, modes: { alpha: 'auto' } })],
+      ['array modes', JSON.stringify({ v: 1, modes: [] })],
+      ['another version', JSON.stringify({ v: 2, modes: {} })],
+      ['empty project name', JSON.stringify({ v: 1, modes: { '': 'off' } })],
+      ['mode that is not a name', JSON.stringify({ v: 1, modes: { alpha: 1 } })],
+      ['broken JSON', '{'],
+    ]) {
+      const files = { ...original.files, [MODES_ENTRY]: archiveEntry(payload) };
+      const file = path.join(home, `${name}.gz`);
+      writeArchive(file, { ...original, files, sha256: crypto.createHash('sha256').update(backup.canonicalJson(files)).digest('hex') });
+      assert.throws(() => backup.verifyArchive(backup.realDeps(deps(home)), file), /delegation-modes\.json/, name);
+    }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('an archive without delegation modes leaves approvals.json byte for byte', async () => {
+  const source = seed();
+  const destination = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-modes-old-'));
+  try {
+    const made = backup.backup(deps(source));
+    const local = '{"v":1,"approvals":[{"id":"ap-local"}],"modes":{"local":"off"},"newWorkers":[]}';
+    put(destination, 'approvals.json', local);
+    const restored = await backup.restore(deps(destination), { file: made.file, yes: true });
+    assert.equal(restored.ok, true, restored.error);
+    assert.equal(fs.readFileSync(get(destination, 'approvals.json'), 'utf8'), local);
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+});
+
+test('backup drops unsupported values from delegation modes', () => {
+  const home = seed();
+  try {
+    put(home, 'approvals.json', JSON.stringify({
+      v: 1, approvals: [], modes: { good: 'reuse', number: 1, automatic: 'auto', object: { mode: 'off' } }, newWorkers: [],
+    }));
+    const parsed = archive(backup.backup(deps(home)).file);
+    assert.deepEqual(JSON.parse(Buffer.from(parsed.files[MODES_ENTRY].data, 'base64').toString('utf8')), {
+      v: 1, modes: { good: 'reuse' },
+    });
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

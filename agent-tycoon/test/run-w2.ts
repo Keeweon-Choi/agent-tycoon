@@ -3,20 +3,23 @@
  * port in config.json), a temp project repository, the engine's fake claude as the Lead and as
  * Claude Worker alpha-w1, the fake codex (agent-tycoon/test/fake-codex) as Codex Worker alpha-c1, on a
  * PATH of our own (never a real claude or codex). Headless Chromium (--disable-gpu).
- * - two Tasks (T-1 for alpha-w1, T-2 for alpha-c1); in the 작업실's Task tab each card gets
- *   "worktree 만들기" (assignee picked, the repository write's confirmation): branch
- *   task/t-<n>-<slug> from main in .worktrees/, recorded with the Task and the assignee;
+ * - three Tasks (T-1 for alpha-w1, T-2 for alpha-c1, T-3 for nobody); the issue tab shows one group at a
+ *   time, so a card is found by pressing the group rows (open issues are in 백로그); in the 작업실's Task tab each card gets
+ *   "워크트리 만들기" (assignee picked, the repository write's confirmation): branch
+ *   feat/t<n>-<slug> from main in .worktrees/, recorded with the Task and the assignee;
+ * - T-304: the form's 담당 select offers a Task's assignee only (and 담당 없음); a Task with no assignee
+ *   offers every agent of the project;
  * - the cards show worktree ↔ assignee (the worktree tab moved to the 개발실, P4);
  * - alpha-w1's next start is in its worktree (the session's cwd), its commit lands there only;
  * - the Lead hands T-2 to alpha-c1 (delegate_task task.id): its Codex run works in T-2's
  *   worktree (the fake commits), the Execution counts that commit (observed);
- * - delegate_task({ worktree: 'new' }) gives T-3 a worktree for alpha-w1 and the message names it;
+ * - delegate_task({ worktree: 'new' }) gives T-4 a worktree for alpha-w1 and the message names it;
  * - `agty worktree list --json` says the same.
  * Screenshots in agent-tycoon/artifacts/w2/ (desktop 1280x800, phone iPhone 13).
  *
- *   nice -n 10 npx tsx agent-tycoon/test/run-w2.ts <port 18256-18259>
+ *   nice -n 10 node_modules/.bin/tsx agent-tycoon/test/run-w2.ts <port 18256-18259>
  */
-import type { Browser, Page } from '@playwright/test';
+import type { Browser, Locator, Page } from '@playwright/test';
 import { devices } from '@playwright/test';
 import type { ChildProcessWithoutNullStreams } from 'child_process';
 import { spawn, spawnSync } from 'child_process';
@@ -24,6 +27,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { configDirectory } from '../../server/src/agent-tycoon/configPath.js';
 import type { CodexRecord } from '../../server/src/agent-tycoon/engine/codex.js';
 import { codexDir } from '../../server/src/agent-tycoon/engine/codex.js';
 import { makeTempRepo } from '../../server/src/agent-tycoon/engine/git/testRepo.js';
@@ -41,7 +45,6 @@ import {
   sparePort,
   startDaemon,
 } from '../../server/src/agent-tycoon/testHome.js';
-import { configDirectory } from '../../server/src/agent-tycoon/configPath.js';
 
 const port = sparePort();
 const OUT = path.join(REPO_ROOT, 'agent-tycoon/artifacts/w2');
@@ -166,7 +169,7 @@ async function main() {
     const typed = () => {
       const file = path.join(home, 'fake-claude-typed.log');
       return fs.existsSync(file)
-        ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { id: string; text: string })
+        ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { name: string; text: string })
         : [];
     };
     await daemon.loginUrl();
@@ -179,6 +182,9 @@ async function main() {
     const t1 = json(cli('task', 'add', 'Login page', '--project', 'alpha', '--assignee', 'alpha-w1'));
     const t2 = json(cli('task', 'add', 'API docs', '--project', 'alpha', '--assignee', 'alpha-c1'));
     check(t1.task?.id === 'T-1' && t2.task?.id === 'T-2', 'two Tasks: T-1 for alpha-w1, T-2 for alpha-c1');
+
+    // T-304: a Task without an assignee, for the form's list of who can get its worktree.
+    check(json(cli('task', 'add', 'Loose end', '--project', 'alpha')).task?.id === 'T-3', 'a third Task without an assignee: T-3');
 
     browser = await launchBrowser();
     const newPage = async (opts: Parameters<Browser['newContext']>[0]) => {
@@ -196,32 +202,54 @@ async function main() {
     const wb = desk.locator('[data-hud-window="office"]');
     await openWorkbenchTab(desk, '이슈', { project: 'alpha' });
     const card = (id: string) => wb.locator(`[data-testid="task-card"][data-task-id="${id}"]`);
-    await card('T-1').waitFor({ timeout: 20_000 });
+    // The issue tab shows one group at a time (this week by default; open issues are in 백로그): press the
+    // group rows until the card shows.
+    const showCard = async (scope: Locator, id: string, tap: boolean) => {
+      const target = scope.locator(`[data-testid="task-card"][data-task-id="${id}"]`);
+      await scope.locator('[data-testid="issue-groups"][aria-busy="false"]').waitFor({ timeout: 20_000 });
+      const rows = scope.getByTestId('issue-group');
+      for (let i = 0, n = await rows.count(); i < n && !(await target.isVisible()); i++)
+        await (tap ? rows.nth(i).tap() : rows.nth(i).click());
+      await target.waitFor({ timeout: 20_000 });
+    };
+    await showCard(wb, 'T-1', false);
 
-    // "worktree 만들기" on each card, from the screen.
+    // "워크트리 만들기" on each card, from the screen.
     const make = async (id: string, assignee: string, name: string) => {
       await card(id).locator('button[aria-expanded]').first().click();
-      await card(id).getByRole('button', { name: 'worktree 만들기', exact: true }).click();
-      const form = card(id).getByRole('form', { name: 'worktree 만들기' });
+      await card(id).getByRole('button', { name: '워크트리 만들기', exact: true }).click();
+      const form = card(id).getByRole('form', { name: '워크트리 만들기' });
       check((await form.getByLabel('담당').inputValue()) === assignee, `${id}'s form starts with its assignee ${assignee}`);
+      // T-304: a Task with an assignee offers "nobody" and that assignee, no other agent.
+      const options = (await form.getByLabel('담당').locator('option').allInnerTexts()).map((o) => o.trim());
+      check(JSON.stringify(options) === JSON.stringify(['담당 없음', assignee]), `${id}'s 담당 select offers only 담당 없음 and ${assignee}: ${JSON.stringify(options)}`);
       await form.getByLabel('담당').selectOption(assignee);
       if (id === 'T-1') await shot(desk, 'task-worktree-form');
-      await form.getByRole('button', { name: 'worktree 만들기', exact: true }).click();
+      await form.getByRole('button', { name: '워크트리 만들기', exact: true }).click();
       const dialog = desk.getByRole('alertdialog');
       await dialog.waitFor();
       if (id === 'T-1') await shot(desk, 'task-worktree-confirm');
-      await dialog.getByRole('button', { name: 'worktree 만들기', exact: true }).click();
+      await dialog.getByRole('button', { name: '워크트리 만들기', exact: true }).click();
       await card(id).getByTestId('task-worktree').waitFor({ timeout: 20_000 });
       const chip = await card(id).getByTestId('task-worktree').innerText();
       check(chip.includes(name) && chip.includes(assignee), `${id}'s card: ${chip}`);
     };
-    await make('T-1', 'alpha-w1', 't-1-login-page');
-    await make('T-2', 'alpha-c1', 't-2-api-docs');
+    await make('T-1', 'alpha-w1', 'feat-t1-login-page');
+    await make('T-2', 'alpha-c1', 'feat-t2-api-docs');
+    // T-304: a Task without an assignee offers every agent of the project (its Lead first).
+    await showCard(wb, 'T-3', false);
+    await card('T-3').locator('button[aria-expanded]').first().click();
+    await card('T-3').getByRole('button', { name: '워크트리 만들기', exact: true }).click();
+    const loose = await card('T-3').getByRole('form', { name: '워크트리 만들기' }).getByLabel('담당').locator('option').allInnerTexts();
+    check(
+      JSON.stringify(loose.map((o) => o.trim()).sort()) === JSON.stringify(['alpha', 'alpha-c1', 'alpha-w1', '담당 없음'].sort()),
+      `T-3 (no assignee) offers 담당 없음 and every agent of alpha: ${JSON.stringify(loose)}`,
+    );
     const [w1, w2] = records();
     const tree = (task: string) => path.join(folder, '.worktrees', task);
     check(
-      w1.taskId === 'T-1' && w1.branch === 'task/t-1-login-page' && w1.base === 'main' && w1.path === tree('t-1-login-page') && w1.createdBy === 'user' &&
-        w2.taskId === 'T-2' && w2.branch === 'task/t-2-api-docs',
+      w1.taskId === 'T-1' && w1.branch === 'feat/t1-login-page' && w1.base === 'main' && w1.path === tree('feat-t1-login-page') && w1.createdBy === 'user' &&
+        w2.taskId === 'T-2' && w2.branch === 'feat/t2-api-docs',
       `worktrees.json: ${w1.task} (T-1) and ${w2.task} (T-2), from main, made by the user`,
     );
     const ids = (json(cli('worker', 'list')).workers as Array<{ name: string }>).map((w) => w.name);
@@ -232,20 +260,21 @@ async function main() {
     await card('T-1').locator('button[aria-expanded]').first().click();
     await card('T-1').getByTestId('task-worktree-detail').waitFor();
     const detail = await card('T-1').getByTestId('task-worktree-detail').innerText();
-    check(detail.includes(w1.path) && detail.includes('task/t-1-login-page ← main') && detail.includes('담당 alpha-w1'), 'T-1’s open card: its worktree folder, branch ← base, assignee');
+    check(detail.includes(w1.path) && detail.includes('feat/t1-login-page ← main') && detail.includes('담당 alpha-w1'), 'T-1’s open card: its worktree folder, branch ← base, assignee');
     await shot(desk, 'tasks-with-worktrees');
 
     // alpha-w1's next start is in its worktree; its work lands there only.
     check(json(cli('worker', 'start', 'alpha-w1')).ok === true, 'agty worker start alpha-w1');
     await eventually('alpha-w1 live', () => !!session('alpha-w1'));
     check(session('alpha-w1')!.cwd === w1.path, `alpha-w1's session runs in ${w1.path}`);
-    check(engineCalls(home).some((c) => c.argv[0] === '--bg' && c.argv[2] === 'alpha-w1' && c.cwd === w1.path), 'the fake claude was started there');
+    check(engineCalls(home).some((c) => c.argv[c.argv.indexOf('-n') + 1] === 'alpha-w1' && c.cwd === w1.path), 'the fake claude (a terminal session) was started there');
     fs.writeFileSync(path.join(w1.path, 'login.txt'), 'login\n');
     repo.git(['add', 'login.txt'], w1.path);
     repo.git(['commit', '-q', '-m', 'login page'], w1.path);
-    check(!fs.existsSync(path.join(folder, 'login.txt')) && repo.git(['rev-list', '--count', 'main..task/t-1-login-page']).trim() === '1', 'alpha-w1’s commit is on task/t-1-login-page only');
+    check(!fs.existsSync(path.join(folder, 'login.txt')) && repo.git(['rev-list', '--count', 'main..feat/t1-login-page']).trim() === '1', 'alpha-w1’s commit is on feat/t1-login-page only');
 
     // The Lead hands T-2 to the Codex Worker: its run works in T-2's worktree.
+    // The Lead is a background job (`claude --bg`), its token in its --settings env; the Workers are terminals.
     const argv = engineCalls(home).filter((c) => c.argv[0] === '--bg' && c.argv[2] === 'alpha').at(-1)!.argv;
     const token = (JSON.parse(argv[argv.indexOf('--settings') + 1]) as { env: Record<string, string> }).env.AGTY_AGENT_TOKEN;
     const mcpConfig = JSON.parse(fs.readFileSync(path.join(cfg, 'mcp-config.json'), 'utf8')) as { mcpServers: Record<string, { command: string; args: string[] }> };
@@ -264,7 +293,7 @@ async function main() {
     await eventually('the Codex run ended', () => runs().some((r) => r.task === 'T-2' && r.state === 'done'), 60_000);
     const run = runs().find((r) => r.task === 'T-2')!;
     check(run.dir === w2.path && run.worktree === w2.path && run.branch === w2.branch && run.commits === 1, `alpha-c1's run worked in ${w2.path} on ${run.branch} (1 commit)`);
-    check(repo.git(['rev-list', '--count', 'main..task/t-2-api-docs']).trim() === '1' && records().length === 2, 'the fake codex’s commit is on task/t-2-api-docs; no other worktree was made');
+    check(repo.git(['rev-list', '--count', 'main..feat/t2-api-docs']).trim() === '1' && records().length === 2, 'the fake codex’s commit is on feat/t2-api-docs; no other worktree was made');
     const execution = () =>
       (JSON.parse(fs.readFileSync(tasksPath(home), 'utf8')) as { tasks: Array<{ id: string; executions?: Array<Record<string, any>> }> }).tasks
         .find((x) => x.id === 'T-2')
@@ -276,7 +305,7 @@ async function main() {
     const d3 = await lead.call('delegate_task', { idempotencyKey: 'w2-t3', task: { title: 'Settings page', worktree: 'new' }, target: { agentId: aw1.id } });
     check(d3.status === 'accepted', `delegate_task worktree 'new' to alpha-w1: ${JSON.stringify(d3)}`);
     const w3 = records().find((r) => r.taskId === d3.taskId)!;
-    check(w3?.branch === `task/${String(d3.taskId).toLowerCase()}-settings-page` && w3.assignmentId === roster.assignee.assignmentId && w3.createdBy === 'agent:alpha', `${String(d3.taskId)}'s worktree ${w3?.task}, given to alpha-w1, made by agent:alpha`);
+    check(w3?.branch === `feat/${String(d3.taskId).toLowerCase().replace('-', '')}-settings-page` && w3.assignmentId === roster.assignee.assignmentId && w3.createdBy === 'agent:alpha', `${String(d3.taskId)}'s worktree ${w3?.task}, given to alpha-w1, made by agent:alpha`);
     await eventually('the Task reached alpha-w1', () => typed().some((x) => x.text.includes(`Task ${String(d3.taskId)}`) && x.text.includes(w3.path)), 30_000);
     check(session('alpha-w1')!.cwd === w1.path, 'alpha-w1 (running) was not moved; the message names the new worktree');
 
@@ -293,6 +322,7 @@ async function main() {
     const phone = await newPage({ ...devices['iPhone 13'] });
     await openWorkbenchTab(phone, '이슈', { project: 'alpha', tap: true });
     const dock = phone.locator('[aria-label="현황판 화면"]');
+    await showCard(dock, 'T-1', true);
     const pcard = dock.locator('[data-testid="task-card"][data-task-id="T-1"]');
     await pcard.getByTestId('task-worktree').waitFor({ timeout: 20_000 });
     await pcard.locator('button[aria-expanded]').first().tap();

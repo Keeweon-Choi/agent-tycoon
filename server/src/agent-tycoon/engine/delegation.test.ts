@@ -168,6 +168,12 @@ const toW1 = (title = 'API 테스트 작성', extra: Record<string, unknown> = {
   target: { agentId: W1 },
   ...extra,
 });
+const byId = (id: string, target: string | null, extra: Record<string, unknown> = {}) => ({
+  idempotencyKey: key(),
+  task: { id },
+  ...(target && { target: { agentId: target } }),
+  ...extra,
+});
 const fresh = (extra: Record<string, unknown> = {}, title = `새 일 ${k}`) => ({
   idempotencyKey: key(),
   task: { title },
@@ -868,12 +874,6 @@ describe('audit 11-13 (E1)', () => {
 });
 
 describe('T-285: a to-do that is already with an agent is not handed out again by accident', () => {
-  const byId = (id: string, target: string | null, extra: Record<string, unknown> = {}) => ({
-    idempotencyKey: key(),
-    task: { id },
-    ...(target && { target: { agentId: target } }),
-    ...extra,
-  });
   const given = async (w: ReturnType<typeof world>) => (await w.call('alpha', toW1())) as { taskId: string; executionId: string };
 
   it('the same id and target with a second key: duplicate, one delivery in all', async () => {
@@ -1041,5 +1041,44 @@ describe('T-285: a to-do that is already with an agent is not handed out again b
     w.tasks.update(first.taskId, { assignee: { assignmentId: W1, name: 'alpha-a' } }, 'user');
     expect(await w.call('alpha', byId(first.taskId, W1))).toMatchObject({ status: 'accepted', agentId: W1 });
     expect(w.sent.filter((x) => x.to === 'alpha-a' && x.from !== null)).toHaveLength(2);
+  });
+});
+
+describe('T-302: one hand-out of a Task at a time', () => {
+  const onBoard = (w: ReturnType<typeof world>, title: string) =>
+    w.tasks.add({ project: 'alpha', title, status: 'todo', assignee: { assignmentId: W1, name: 'alpha-a' } }, 'cli').task as { id: string };
+
+  it('two targets at once: one delivery and rejected/task_busy for the other', async () => {
+    const w = world({ sendMs: 20 });
+    const t = onBoard(w, '겹친 전달');
+    const [delivered, busy] = await Promise.all([w.call('alpha', byId(t.id, W1)), w.call('alpha', byId(t.id, W2))]);
+    expect(delivered).toMatchObject({ status: 'accepted', taskId: t.id, agentId: W1 });
+    expect(busy).toMatchObject({ status: 'rejected', code: 'task_busy', taskId: t.id });
+    expect(w.sent).toHaveLength(1);
+    expect(w.tasks.get(t.id)!.assignee?.assignmentId).toBe(W1);
+    expect(w.tasks.get(t.id)!.executions).toHaveLength(1);
+  });
+
+  it('reassign: true does not bypass task_busy', async () => {
+    const w = world({ sendMs: 20 });
+    const t = onBoard(w, '겹친 재배정');
+    const [delivered, busy] = await Promise.all([
+      w.call('alpha', byId(t.id, W1)),
+      w.call('alpha', byId(t.id, W2, { reassign: true })),
+    ]);
+    expect(delivered).toMatchObject({ status: 'accepted', taskId: t.id, agentId: W1 });
+    expect(busy).toMatchObject({ status: 'rejected', code: 'task_busy', taskId: t.id });
+    expect(w.sent).toHaveLength(1);
+  });
+
+  it('gives the id back after a completed delivery or a rejected attempt', async () => {
+    const w = world();
+    const delivered = onBoard(w, '전달 뒤 확인');
+    expect(await w.call('alpha', byId(delivered.id, W1))).toMatchObject({ status: 'accepted', taskId: delivered.id });
+    expect(await w.call('alpha', byId(delivered.id, W2))).toMatchObject({ status: 'rejected', code: 'task_assigned', taskId: delivered.id });
+
+    const retried = onBoard(w, '거절 뒤 재시도');
+    expect(await w.call('alpha', byId(retried.id, 'a_missing'))).toMatchObject({ status: 'rejected', code: 'unknown_agent' });
+    expect(await w.call('alpha', byId(retried.id, W1))).toMatchObject({ status: 'accepted', taskId: retried.id, agentId: W1 });
   });
 });

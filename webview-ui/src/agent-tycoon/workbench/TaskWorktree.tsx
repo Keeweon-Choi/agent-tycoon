@@ -12,7 +12,7 @@ import { t } from '../../i18n/index.js';
 import { openDevRoom } from '../devroom/devroomStore.js';
 import { repoAsk } from '../repo/repoStore.js';
 import { worktreeOfTask } from '../repo/repoText.js';
-import { TaskWorktreeScope } from './taskWorktreeScope.js';
+import { TaskWorktreeScope, worktreeCandidates } from './taskWorktreeScope.js';
 import { openReview } from './workbenchStore.js';
 
 const control = 'bg-bg border border-border px-4 py-2 text-xs min-w-0 max-w-full';
@@ -84,7 +84,7 @@ export function TaskWorktreeDetail({ task }: { task: BoardTask }) {
         {t('tasks.worktree.assignee')}
         <select aria-label={t('tasks.worktree.assignee')} className={control} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
           <option value="">{t('tasks.worktree.nobody')}</option>
-          {scope.names.map((n) => (
+          {worktreeCandidates(scope.names, task.assignee?.name).map((n) => (
             <option key={n} value={n}>
               {n}
             </option>

@@ -102,6 +102,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: node --test agent-tycoon/install/*.test.mjs
 
+      - name: Tool Tests
+        if: ${{ !cancelled() }}
+        run: node --test agent-tycoon/bin/*.test.mjs
+
       # The public export drops agent-tycoon/docs (release/exclude.txt: internal design, requirements and
       # work plans), so these two checks run only in a tree that has the documents, and say so otherwise.
       - name: Docs checks (skipped without agent-tycoon/docs)

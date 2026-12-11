@@ -24,7 +24,7 @@
  * (by assignment id), and the project chat scrolls back into the old Lead's turns.
  * Screenshots in agent-tycoon/artifacts/d3b/.
  *
- *   nice -n 10 taskset -c 0-3 npx tsx agent-tycoon/test/run-lead-workers.ts <port 18256-18259>
+ *   nice -n 10 taskset -c 0-3 node_modules/.bin/tsx agent-tycoon/test/run-lead-workers.ts <port 18256-18259>
  */
 import type { Browser, Page } from '@playwright/test';
 import { devices } from '@playwright/test';
@@ -39,7 +39,6 @@ import { joinRegistry } from '../../server/src/agent-tycoon/engine/registry.js';
 import { transcriptPath } from '../../server/src/agent-tycoon/providers/claudeProvider.js';
 import {
   assertPortFree,
-  engineCalls,
   killFakeSessions,
   launchBrowser,
   makeEngineHome,
@@ -142,7 +141,8 @@ async function main() {
         timeout: 60_000,
       });
     const json = (r: ReturnType<typeof cli>) => JSON.parse(r.stdout || '{}') as Record<string, unknown>;
-    type Session = { name: string; jobId: string; cwd: string; sessionId: string };
+    // A job (the Lead, a `claude --bg` session) has a jobId; a Worker is a terminal session (`claude -n NAME`) without one.
+    type Session = { name: string; jobId?: string; cwd: string; sessionId: string; pid: number };
     const session = (name: string): Session | null => {
       const dir = path.join(home, '.claude/sessions');
       for (const file of fs.readdirSync(dir)) {
@@ -166,7 +166,7 @@ async function main() {
     for (const w of ['alpha-a', 'alpha-b']) check(json(cli('worker', 'start', w)).ok === true, `agty worker start ${w}`);
     await eventually('three sessions', () => AGENTS.every((n) => session(n)));
     const sessions = AGENTS.map((n) => session(n)!);
-    check(new Set(sessions.map((s) => s.sessionId)).size === 3 && new Set(sessions.map((s) => s.jobId)).size === 3, 'three separate sessions (ids and jobs)');
+    check(new Set(sessions.map((s) => s.sessionId)).size === 3 && !!session('alpha')!.jobId, 'three separate sessions (ids); the Lead is a job, the Workers are terminal sessions');
     check(session('alpha-b')!.cwd === tree && session('alpha-a')!.cwd === folder, 'each session in its own folder (alpha-b in the worktree)');
     const listed = json(cli('worker', 'list')).workers as Array<{ name: string; project: string; live: boolean }>;
     check(
@@ -186,13 +186,14 @@ async function main() {
       const message = role === 'user' ? { role, content: text } : { role, content: [{ type: 'text', text }] };
       fs.appendFileSync(file, `${JSON.stringify({ type: role, uuid, timestamp: new Date().toISOString(), message })}\n`);
     };
-    const typed = () => {
+    // The typed log has two shapes: a job's {id, text} and a terminal session's {name, sessionId, text}.
+    // `who` is the agent's name at the time of the call (a job id looked up in the session files).
+    const rawTyped = () => {
       const file = path.join(home, 'fake-claude-typed.log');
       return fs.existsSync(file)
-        ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { id: string; text: string })
+        ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { id?: string; name?: string; text: string })
         : [];
     };
-    const typedTo = (name: string) => typed().filter((t) => t.id === session(name)!.jobId);
     const nameOfJob = (jobId: string): string | null => {
       const dir = path.join(home, '.claude/sessions');
       for (const file of fs.readdirSync(dir)) {
@@ -205,11 +206,14 @@ async function main() {
       }
       return null;
     };
+    const typed = () => rawTyped().map((t) => ({ who: t.name ?? (t.id ? nameOfJob(t.id) : null), text: t.text }));
+    const typedTo = (name: string) => typed().filter((t) => t.who === name);
     let seen = 0;
     replier = setInterval(() => {
-      const all = typed();
+      // Only a job's input: a terminal session's fake writes its own transcript (and answers `ok: …`).
+      const all = rawTyped();
       for (const item of all.slice(seen)) {
-        const name = nameOfJob(item.id);
+        const name = item.id ? nameOfJob(item.id) : null;
         if (!name) continue;
         say(name, 'user', item.text.replaceAll('\r', '\n'));
         say(name, 'assistant', `${name}: 받았어요`);
@@ -271,15 +275,15 @@ async function main() {
     };
     await sendDm('alpha', '프로젝트에게 보내는 글');
     check(
-      typed().filter((t) => t.text.includes('프로젝트에게 보내는 글')).every((t) => t.id === session('alpha')!.jobId),
+      typed().filter((t) => t.text.includes('프로젝트에게 보내는 글')).every((t) => t.who === 'alpha'),
       'the project conversation reaches the Lead’s session',
     );
     await sendDm('alpha-b', 'Worker b 에게만');
     check(
-      typed().filter((t) => t.text.includes('Worker b 에게만')).map((t) => t.id).join() === session('alpha-b')!.jobId,
+      typed().filter((t) => t.text.includes('Worker b 에게만')).map((t) => t.who).join() === 'alpha-b',
       'a Worker DM reaches only that Worker’s session',
     );
-    await conv('alpha-b').getByText('alpha-b: 받았어요').waitFor({ timeout: 20_000 });
+    await conv('alpha-b').getByText(/^ok: /).first().waitFor({ timeout: 20_000 });
     await page.screenshot({ path: path.join(OUT, 'worker-dm.png') });
 
     // A room with the Lead and both Workers: a mention reaches only the mentioned Worker.
@@ -305,8 +309,10 @@ async function main() {
     await eventually('the mention typed', () => typed().length > before);
     await wait(1_500); // and nobody else
     const fresh = typed().slice(before);
-    check(fresh.length === 1 && fresh[0].id === session('alpha-a')!.jobId && fresh[0].text.includes("단톡방 '팀방'"), 'a room mention @alpha-a reaches only alpha-a');
-    await room.getByText('alpha-a: 받았어요').waitFor({ timeout: 20_000 });
+    check(fresh.length === 1 && fresh[0].who === 'alpha-a' && fresh[0].text.includes("단톡방 '팀방'"), 'a room mention @alpha-a reaches only alpha-a');
+    // A room folds the reply under the message ("답글 1개"): open it, then read the Worker's turn.
+    await room.getByTestId('thread-fold').first().click();
+    await room.getByText(/^ok: /).first().waitFor({ timeout: 20_000 });
     await page.screenshot({ path: path.join(OUT, 'room-mention.png') });
 
     // `agty send <project>` reaches the Lead.
@@ -314,7 +320,7 @@ async function main() {
     const sent = json(cli('send', 'alpha', 'CLI 에서 프로젝트에게'));
     check(sent.ok === true, 'agty send alpha');
     await eventually('the CLI message typed', () => typedTo('alpha').length > leadBefore);
-    check(typed().filter((t) => t.text.includes('CLI 에서 프로젝트에게')).every((t) => t.id === session('alpha')!.jobId), 'agty send <project> reaches the Lead’s session');
+    check(typed().filter((t) => t.text.includes('CLI 에서 프로젝트에게')).every((t) => t.who === 'alpha'), 'agty send <project> reaches the Lead’s session');
 
     const phone = await browser.newContext({ ...devices['iPhone 13'] });
     const phonePage: Page = await phone.newPage();
@@ -591,11 +597,11 @@ async function main() {
     let stopWatch = watchSwap();
     await dialog.getByRole('button', { name: 'Lead 로 바꾸기', exact: true }).click();
     await eventually('the swap', () => assignmentId('alpha') === ids0.a && !!session('alpha-a') && !!session('alpha') && session('alpha')!.sessionId !== leadSid0, 60_000);
-    await eventually('the new Lead typed into', () => typed().slice(typedBefore).some((x) => x.id === session('alpha')!.jobId), 30_000);
+    await eventually('the new Lead typed into', () => typed().slice(typedBefore).some((x) => x.who === 'alpha'), 30_000);
     let watched = stopWatch();
     check(watched.leads === 1 && watched.sessions <= 1 && watched.samples > 10, `EX-7a (worker): at most one Lead of alpha on disk and one live "alpha" session in ${watched.samples} samples`);
     check(assignmentId('alpha-a') === ids0.lead && liveNamed('alpha') === 1 && liveNamed('alpha-a') === 1, 'EX-7a (worker): alpha is alpha-a’s assignment, the old Lead goes on as Worker alpha-a');
-    const firstToNew = typed().slice(typedBefore).find((x) => x.id === session('alpha')!.jobId)!;
+    const firstToNew = typed().slice(typedBefore).find((x) => x.who === 'alpha')!;
     // T-293: behind the engine's marked line (the delivery's own id); when a message that waited comes
     // after it, that line opens a part of its own with the sentence saying how many files follow.
     check(/^\[agty · 보냄 · [^\r\n]*\] ⟨m:[a-z2-7]{8}⟩[\r\n]+(?:받은 편지함에서 기다리던 글 \d+건이에요\.[\r\n]+)?\[agty Lead 교체/.test(firstToNew.text) && firstToNew.text.includes('열린 Task'), 'EX-7a: the new Lead’s first message is the swap prompt (open Tasks listed)');
@@ -603,7 +609,7 @@ async function main() {
     const toNew = typedTo('alpha').length;
     check(json(cli('send', 'alpha', 'EX-7a 뒤 CLI 에서 프로젝트에게')).ok === true, 'agty send alpha after the swap');
     await eventually('the CLI message typed', () => typedTo('alpha').length > toNew, 30_000);
-    check(typed().filter((x) => x.text.includes('EX-7a 뒤 CLI 에서')).every((x) => x.id === session('alpha')!.jobId), 'EX-7a: agty send alpha reaches the new Lead');
+    check(typed().filter((x) => x.text.includes('EX-7a 뒤 CLI 에서')).every((x) => x.who === 'alpha'), 'EX-7a: agty send alpha reaches the new Lead');
     await eventually('the agents tab after the swap', () => true);
     await wb.locator('[data-testid="workbench-agent"][data-name="alpha"]').getByText('Lead').first().waitFor();
     await d3.waitForTimeout(1_000);
@@ -620,8 +626,8 @@ async function main() {
     await leadCard.getByRole('button', { name: '끄기', exact: true }).click();
     await d3.getByRole('alertdialog').getByRole('button', { name: '끄기', exact: true }).click();
     await eventually('the Lead stopped', () => liveNamed('alpha') === 0, 30_000);
-    const bCall = engineCalls(home).filter((c) => c.argv[0] === '--bg' && c.argv.includes('alpha-b')).at(-1)!;
-    const bToken = (JSON.parse(bCall.argv[bCall.argv.indexOf('--settings') + 1]) as { env: Record<string, string> }).env.AGTY_AGENT_TOKEN;
+    // alpha-b is a terminal session: its token is a variable of its process, not in an argv. ponytail: Linux (/proc).
+    const bToken = fs.readFileSync(`/proc/${session('alpha-b')!.pid}/environ`, 'utf8').split('\0').find((v) => v.startsWith('AGTY_AGENT_TOKEN='))!.slice('AGTY_AGENT_TOKEN='.length);
     const asWorker = spawnSync(process.execPath, [path.join(REPO_ROOT, 'agent-tycoon/bin/agty'), 'task', 'done', 'login'], {
       env: { ...process.env, HOME: home, AGTY_OUTPUT: 'json', AGTY_AGENT_TOKEN: bToken },
       encoding: 'utf8',
@@ -657,8 +663,8 @@ async function main() {
       later.ok === true && watched.sessions <= 1 && liveNamed('alpha') === 1 && watched.samples > 3,
       `D3b: a later start of the old Lead as Worker alpha-b: one live "alpha" session in ${watched.samples} samples, alpha-b under its own name`,
     );
-    await eventually('the second new Lead typed into', () => typed().slice(typedBefore2).some((x) => x.id === session('alpha')!.jobId), 30_000);
-    const second = typed().slice(typedBefore2).find((x) => x.id === session('alpha')!.jobId)!.text.replaceAll('\r', '\n');
+    await eventually('the second new Lead typed into', () => typed().slice(typedBefore2).some((x) => x.who === 'alpha'), 30_000);
+    const second = typed().slice(typedBefore2).find((x) => x.who === 'alpha')!.text.replaceAll('\r', '\n');
     check(/최근 끝난 Task \(24시간, \d+개\):\s+#login 알파 로그인 고치기 · done · 담당 alpha /.test(second), 'EX-7b: the new Lead’s first prompt lists the Task the Worker finished (its assignee under the name it answers to now)');
     console.log(`--- first prompt (EX-7b) ---\n${second}\n---`);
     const shown = json(cli('task', 'show', 'login', '--json')).task as { status: string; assignee: { assignmentId: string; name: string }; history: unknown[] };
@@ -693,7 +699,13 @@ async function main() {
     await browser?.close();
     await daemon.stop();
     killFakeSessions(home);
-    fs.rmSync(home, { recursive: true, force: true });
+    // The terminal host (agty-ptyhost) outlives the daemon and still writes under ptyhost/: a failure here
+    // must not hide the error that got us out.
+    try {
+      fs.rmSync(home, { recursive: true, force: true });
+    } catch (error) {
+      console.warn(`could not remove ${home}: ${String(error)}`);
+    }
   }
 }
 

@@ -265,6 +265,8 @@ export interface MessengerEngine {
   /** A renew is between its turn's end and the new conversation, or a Lead swap holds the
    *  name (D3b): hold its messages. */
   renewing(name: string): boolean;
+  /** T-303: a try at `name` in flight until `run` settles: an action that stops the session waits for it. */
+  trying?(name: string, run: Promise<unknown>): void;
   /** Asked just before an attach: the session waits on something only someone at
    *  its terminal can answer (`claude agents`: blocked). Its messages are held,
    *  with no attach, and checked again after the retry pause. */
@@ -293,6 +295,8 @@ export function cleanText(raw: string): string {
 
 /** C2: a message id, 8 random lowercase base32 characters (40 bits). */
 export const MESSAGE_ID = /^[a-z2-7]{8}$/;
+/** The ids of the marks a paste carries: those header() wrote (body text holds none: defang). */
+export const marksIn = (text: string): string[] => [...text.matchAll(/ ⟨m:([a-z2-7]{8})⟩/g)].map((x) => x[1]);
 /** T-231: a sub-agent's id (workView.ts AGENT_FILE). */
 const RUN_AGENT = /^[A-Za-z0-9_-]{1,64}$/;
 /** A Task id as tasks.ts makes and takes them. */
@@ -1626,7 +1630,14 @@ export class Messenger {
 
   /** typeIn, unless the session waits on its terminal (held): then no attach, and the
    *  usual pause before the next look. */
-  private async attempt(s: { id: string; transcript?: string }, items: QueuedSend[]): Promise<TypeResult> {
+  private attempt(s: { id: string; transcript?: string }, items: QueuedSend[]): Promise<TypeResult> {
+    // T-303: told in the same synchronous step as the look that picked it (renewing()), until its verdict.
+    const run = this.tryOnce(s, items);
+    this.opts.engine.trying?.(items[0].to, run);
+    return run;
+  }
+
+  private async tryOnce(s: { id: string; transcript?: string }, items: QueuedSend[]): Promise<TypeResult> {
     const item = items[0];
     const to = item.to;
     const id = s.id;
@@ -1653,6 +1664,8 @@ export class Messenger {
     }
     this.heldNow.delete(to);
     this.heldAlerted.delete(to);
+    // T-303: an action that stops the session (renewing()) began during that look: nothing typed, no miss.
+    if (this.opts.engine.renewing(to)) return 'notReady';
     // TYPIST-STALE: the prompt the transcript ends with before this try (boxPrompt).
     const before = s.transcript ? (lastPrompt(tail(s.transcript))?.key ?? '') : undefined;
     // T-226: on disk before the paste: a daemon stopped while it waits for the verdict leaves it too.
@@ -1680,8 +1693,10 @@ export class Messenger {
     }
     const r = await this.typeIn(id, items, queued);
     // Typed: its file goes. Unconfirmed: Claude may hold it (await). Anything else was not submitted: at
-    // most its text is in the input box, which the next try's box check finds.
-    if (guard && r !== 'typed' && r !== 'unconfirmed' && r !== 'pickerOpen') this.markAwaiting(items);
+    // most its text is in the input box, which the next try's box check finds. T-306: unsubmitted keeps
+    // the guard on disk: a person may enter that paste, and a daemon started in the pause knows of no
+    // paste in the box (the provider's memory is gone), so it looks for the mark as for an unconfirmed one.
+    if (guard && r !== 'typed' && r !== 'unconfirmed' && r !== 'pickerOpen' && r !== 'unsubmitted') this.markAwaiting(items);
     if (r === 'inputBusy' && before !== undefined) this.boxPrompt.set(to, before);
     return r;
   }
@@ -2031,17 +2046,18 @@ export class Messenger {
         };
         if (typedBefore(first)) continue;
         // TG-04: on the idle path, plain agent/engine messages waiting next to each other: one paste.
+        // T-306: a retry goes again exactly as it was tried (joins): the box may hold that paste.
         const batch = [first];
         if (first === line[0] && mergeable(first.item)) {
           let bytes = Buffer.byteLength(messageOf(first.item));
           for (const p of line.slice(1)) {
             bytes += Buffer.byteLength(messageOf(p.item)) + 2;
-            if (!mergeable(p.item) || bytes > TEXT_MAX) break;
+            if (!mergeable(p.item) || !joins(first.item, p.item) || bytes > TEXT_MAX) break;
             batch.push(p);
           }
           // K1: the waiting FYIs go along (after the turn's own first message).
           for (const p of beforeHold().filter((x) => fyi(x.item) && mergeable(x.item))) {
-            if (typedBefore(p)) continue;
+            if (!joins(first.item, p.item) || typedBefore(p)) continue;
             bytes += Buffer.byteLength(messageOf(p.item)) + 2;
             if (bytes > TEXT_MAX) break;
             batch.push(p);
@@ -2069,7 +2085,7 @@ export class Messenger {
             ...this.riders(
               to,
               Buffer.byteLength(pasteOf(batch.map((p) => p.item))),
-              (p) => (ownerDirect(first.item) && !joins(first.item, p.item)) || typedBefore(p),
+              (p) => !joins(first.item, p.item) || typedBefore(p),
             ),
           );
         const r = await this.attempt(s, batch.map((p) => p.item));

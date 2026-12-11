@@ -384,6 +384,8 @@ export class Delegator {
   private readonly running = new Map<string, Promise<Result>>();
   // In-flight reservations, given back when a call ends.
   private readonly openKeys = new Set<string>();
+  // Existing Tasks being handed out, given back when their call ends.
+  private readonly handingOut = new Set<string>();
   private readonly starting = new Map<string, number>();
   private readonly newWorkers = new Map<string, number>();
   private readonly delegations = new Map<string, number>();
@@ -422,8 +424,15 @@ export class Delegator {
     const k = `${me.name}\0${c.key}`;
     const dup = this.checkDuplicate(me, c, s, k, !!opt.rerun);
     if (dup) return dup instanceof Promise ? dup : Promise.resolve(dup);
+    if (s.task && this.handingOut.has(s.task.id))
+      return Promise.resolve(rejected(
+        'task_busy',
+        `task ${s.task.id} is being handed out by another delegate_task call right now; nothing was sent. Read the Task's status when that call has answered`,
+        { taskId: s.task.id },
+      ));
     const open = this.openKey(me, c, s);
     this.openKeys.add(open);
+    if (s.task) this.handingOut.add(s.task.id);
     const run = this.decide(me, roster, raw, c, s, opt).catch((err: unknown) =>
       rejected('daemon_error', err instanceof Error ? err.message : String(err)),
     );
@@ -431,6 +440,7 @@ export class Delegator {
     return run.then((result) => {
       this.running.delete(k);
       this.openKeys.delete(open);
+      if (s.task) this.handingOut.delete(s.task.id);
       // A refusal is not remembered (a retry may pass), except the user's "no".
       if (!isRejected(result) || result.code === 'denied') this.remember(k, result);
       return result;

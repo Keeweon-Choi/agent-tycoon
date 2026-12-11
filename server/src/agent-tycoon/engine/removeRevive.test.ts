@@ -14,6 +14,8 @@ import { CLAUDE_CAPABILITIES } from './agents/claude/claude.js';
 import type { AgentProvider, LiveSession, StartResult } from './agents/types.js';
 import type { EngineOptions } from './engine.js';
 import { Engine } from './engine.js';
+import { EngineEvents, eventsPath } from './events.js';
+import { Messenger } from './messenger.js';
 import type { ProjectRecord } from './registry.js';
 import { CLAUDE_PTY_PROVIDER, loadRegistry, registryPath, saveRegistry, sessionName } from './registry.js';
 
@@ -39,7 +41,17 @@ class Agent implements AgentProvider {
   liveUnsure = (p?: ProjectRecord) => (p ? this.unsure.has(p.name) : this.unsure.size > 0);
   onChange = () => () => undefined;
   nameMatches = (name: string | null | undefined, base: string) => name === base;
-  held = () => Promise.resolve(false);
+  /** T-303: set, each held() look takes 20 ms and runs this meanwhile (`n`: the look's number). */
+  onHeld: ((s: LiveSession, n: number) => void) | null = null;
+  private looks = 0;
+  held = async (s: LiveSession) => {
+    const n = ++this.looks;
+    if (this.onHeld) {
+      await sleep(20);
+      this.onHeld(s, n);
+    }
+    return false;
+  };
   transcript = (s: Pick<LiveSession, 'cwd' | 'sessionId'>) => path.join(s.cwd, `${s.sessionId}.fake`);
   start(p: ProjectRecord, o?: { resume?: string; token?: () => string | null }): Promise<StartResult> {
     if (this.refuseUnsure) return Promise.resolve({ ok: false as const, error: 'unsure', liveUnsure: true as const });
@@ -139,6 +151,7 @@ function rig(over: Partial<EngineOptions> = {}) {
     running: Set<string>;
     patch(name: string, fields: Partial<ProjectRecord>): void;
     reviveOne(p: ProjectRecord, cause: 'died'): Promise<{ ok: boolean; error?: string }>;
+    restartIfIdle(p: ProjectRecord, source: string): Promise<{ ok: boolean; code?: string }>;
     whenFree(name: string, run: { stop: boolean }, act: (p: ProjectRecord) => { ok: boolean }): Promise<{ ok: boolean } | null>;
   };
   /** `name`'s session ends by itself; the adoption wait passes. */
@@ -149,7 +162,7 @@ function rig(over: Partial<EngineOptions> = {}) {
   };
   const r0 = { agent };
   const stored = (name: string) => loadRegistry(registryPath(home)).projects.find((p) => p.name === name);
-  return { home, e, agent, logs, inbox, events, act, onDisk, watch, saveDuringStop, holdQueue, priv, dies, stored };
+  return { home, e, agent, pty, logs, inbox, events, act, onDisk, watch, saveDuringStop, holdQueue, priv, dies, stored };
 }
 
 describe('S1a-1: remove() takes what it removes from the registry as it is when it commits', () => {
@@ -506,5 +519,108 @@ describe('F7: two races the review ran', () => {
     expect(r.agent.names()).toEqual(['alpha']);
     expect(r.inbox).toHaveLength(1);
     expect(r.inbox[0]).toMatch(/^alpha: /);
+  });
+});
+
+describe('T-303: a turn that starts while the look before a stop runs (held()) is not cut', () => {
+  const T = { pollMs: 20, appearMs: 2_000, goneMs: 2_000, reviveGapMs: 10, safetyMs: 60_000, debounceMs: 50, watchMs: 0, renewWaitMs: 150, renewPollMs: 20 };
+  /** alpha and alpha-a on, their turns over; `name`'s turn starts during the `nth` held() look. */
+  async function turnStartsIn(name: string, nth: number) {
+    const r = rig({ timing: T });
+    for (const n of ['alpha', 'alpha-a']) expect((await r.act('start', n)).ok).toBe(true);
+    const ids = r.agent.sessions.map((s) => s.id);
+    r.agent.onHeld = (_s, n) => {
+      if (n === nth) r.agent.sessions.find((x) => x.name === name)!.status = 'busy';
+    };
+    const untouched = () => expect(r.agent.sessions.map((s) => s.id)).toEqual(ids);
+    return { ...r, untouched };
+  }
+
+  it('rename: the queued step’s look (the second one) is taken again after held()', async () => {
+    const r = await turnStartsIn('alpha-a', 2);
+    expect(r.e.rename('alpha-a', 'alpha-z', 'cli')).toMatchObject({ ok: true });
+    await r.e.renameRun;
+    expect(r.e.names()).toContain('alpha-a');
+    r.untouched();
+  });
+
+  it('promote: the Worker’s turn starts while it is looked at', async () => {
+    const r = await turnStartsIn('alpha-a', 1);
+    expect(await r.act('promote', 'alpha-a')).toMatchObject({ ok: false });
+    expect(r.e.names()).toEqual(['alpha', 'beta', 'alpha-a']);
+    r.untouched();
+  });
+
+  it('move to the PTY host', async () => {
+    const r = await turnStartsIn('alpha', 1);
+    expect(await r.act('edit', 'alpha', { provider: CLAUDE_PTY_PROVIDER })).toMatchObject({ ok: false });
+    expect(r.pty.names()).toEqual([]);
+    r.untouched();
+  });
+
+  it('move: a message sent while the move looks waits, and reaches the moved session (the hold comes first)', async () => {
+    const r = rig({ timing: T });
+    expect((await r.act('start', 'alpha')).ok).toBe(true);
+    const typed: string[] = [];
+    const m = new Messenger({
+      home: r.home,
+      engine: r.e,
+      typist: { type: (id) => (typed.push(id), Promise.resolve('typed' as const)) },
+      events: new EngineEvents(eventsPath(r.home)),
+      timing: { tickMs: 20, retryMs: 50 },
+      log: () => undefined,
+    });
+    m.start();
+    cleanup.push(() => m.dispose());
+    let sent: Promise<{ ok: boolean }> | undefined;
+    let looks = 0;
+    // The move's look takes 200 ms; the message comes as it begins, and its own look is quick.
+    r.agent.held = async () => {
+      if (++looks === 1) {
+        sent = m.send({ to: 'alpha', text: 'are you there', ifIdle: false, from: null, source: 'engine' });
+        await sleep(200);
+      }
+      return false;
+    };
+    let typedAtStop = -1;
+    r.agent.onStop = (s) => ((typedAtStop = typed.length), r.agent.gone(s));
+    expect(await r.act('edit', 'alpha', { provider: CLAUDE_PTY_PROVIDER })).toMatchObject({ ok: true });
+    expect(await sent).toMatchObject({ ok: true });
+    expect(typedAtStop).toBe(0);
+    for (let i = 0; i < 50 && !typed.length; i++) await sleep(20);
+    expect(typed).toEqual([r.pty.sessions[0].id]);
+  });
+
+  it('restart when idle', async () => {
+    const r = await turnStartsIn('alpha', 1);
+    expect(await r.priv.restartIfIdle(r.stored('alpha')!, 'cli')).toMatchObject({ ok: false, code: 'move_busy' });
+    r.untouched();
+  });
+
+  it('restart when idle: another process holds the conversation after the look (a revive meanwhile): left alone', async () => {
+    const r = rig({ timing: T });
+    expect((await r.act('start', 'alpha')).ok).toBe(true);
+    const x = r.agent.sessions.find((s) => s.name === 'alpha')!;
+    const pid = x.pid + 1000;
+    r.agent.onHeld = (_s, n) => {
+      if (n === 1) r.agent.sessions = [{ ...x, id: 'bg99', pid }];
+    };
+    expect(await r.priv.restartIfIdle(r.stored('alpha')!, 'cli')).toMatchObject({ ok: false, code: 'move_busy' });
+    expect(r.agent.sessions.map((s) => s.pid)).toEqual([pid]);
+    expect(r.agent.starts).toBe(1);
+  });
+});
+
+describe('T-303 question 2: the watch and a terminal of the agent with no readable session', () => {
+  // The watch leaves an agent whose provider has a terminal but cannot read its session. A start
+  // could close a Claude that is alive but has not written its session file yet; people and daemon
+  // startup can make that choice, but the watch does not.
+  it('the watch leaves it, also when a start would not refuse it', async () => {
+    const r = rig();
+    r.priv.patch('alpha', { wantRunning: true, alwaysOn: true });
+    r.agent.unsure.add('alpha');
+    for (let i = 0; i < 3; i++) await r.watch();
+    expect(r.agent.starts).toBe(0);
+    expect(r.agent.names()).toEqual([]);
   });
 });

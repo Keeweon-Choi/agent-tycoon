@@ -132,8 +132,13 @@ describe('STALE-CLI: 재시작 waits for the turn and the background sub-agents 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     const { home, claudePath } = makeEngineHome();
     const folder = path.join(home, 'work', 'alpha');
+    const beta = path.join(home, 'work', 'beta');
     fs.mkdirSync(folder, { recursive: true });
-    saveRegistry(registryPath(home), [{ projectId: 'p_aaaaaaaaaa', name: 'alpha', folder, wantRunning: false }]);
+    fs.mkdirSync(beta, { recursive: true });
+    saveRegistry(registryPath(home), [
+      { projectId: 'p_aaaaaaaaaa', name: 'alpha', folder, wantRunning: false },
+      { projectId: 'p_bbbbbbbbbb', name: 'beta', folder: beta, wantRunning: false },
+    ]);
     const agent = new Agent();
     const subs: { n: number | null } = { n: 0 };
     const e = new Engine({
@@ -349,5 +354,121 @@ describe('STALE-CLI: 재시작 waits for the turn and the background sub-agents 
     expect(now).not.toBe(old);
     expect(typed.map(([id]) => id)).toEqual([now]);
     expect(typed[0][1]).toContain('are you there');
+  });
+
+  /** T-303: a Messenger whose Typist pastes, then presses Enter only when `enter()` is called (the
+   *  turn starts then); `paste`: the ids it pasted into. */
+  function slowTypist(r: Awaited<ReturnType<typeof rig>>, { setBusy = true, never = false } = {}) {
+    const pasted: string[] = [];
+    let enter: () => void = () => undefined;
+    const m = new Messenger({
+      home: r.home,
+      engine: r.e,
+      typist: {
+        type: async (id) => {
+          pasted.push(id);
+          if (never) await new Promise<never>(() => undefined);
+          await new Promise<void>((res) => (enter = res));
+          if (setBusy) r.agent.setStatus('busy');
+          return 'typed' as const;
+        },
+      },
+      events: new EngineEvents(eventsPath(r.home)),
+      timing: { tickMs: 20, retryMs: 50 },
+      log: () => undefined,
+    });
+    m.start();
+    cleanup.push(() => m.dispose());
+    return { m, pasted, enter: () => enter() };
+  }
+  const message = { to: 'alpha', text: 'are you there', ifIdle: false, from: null, source: 'engine' } as const;
+
+  it('T-303: a message of ours being typed when the restart looks: waited for, its turn not cut', async () => {
+    const r = await rig();
+    const t = slowTypist(r);
+    const old = r.agent.sessions[0].id!;
+    const sent = t.m.send(message);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(t.pasted).toEqual([old]); // in the box, Enter not pressed yet
+    const pressed = r.act({ whenIdle: 'wait' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(r.agent.calls).toEqual([]); // not stopped under the paste
+    t.enter();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await sent).toMatchObject({ ok: true, delivered: 'pane' });
+    expect(await pressed).toMatchObject({ ok: true, note: expect.stringContaining('최대 30분') }); // its turn runs: waits
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(r.agent.calls).toEqual([]);
+    r.agent.setStatus('idle');
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(r.restarted()).toBe(true);
+    expect(t.pasted).toEqual([old]); // typed once
+  });
+
+  it('T-303: a message of ours that looked (held()) just before the restart did is not typed into the old session', async () => {
+    const r = await rig();
+    const t = slowTypist(r);
+    const old = r.agent.sessions[0].id!;
+    let open!: () => void;
+    r.agent.gate = new Promise<void>((res) => (open = res));
+    void t.m.send(message); // its held() look waits on the gate
+    await vi.advanceTimersByTimeAsync(50);
+    const pressed = r.act({ whenIdle: 'wait' });
+    await vi.advanceTimersByTimeAsync(50);
+    open();
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await pressed).toMatchObject({ ok: true });
+    expect(r.restarted()).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    t.enter();
+    await vi.advanceTimersByTimeAsync(500);
+    const now = r.agent.sessions[0].id!;
+    expect(now).not.toBe(old);
+    expect(t.pasted).toEqual([now]);
+  });
+
+  it('T-303: a message of ours that went in while the restart waited holds it, also before the status says busy', async () => {
+    const r = await rig();
+    const t = slowTypist(r, { setBusy: false });
+    const old = r.agent.sessions[0].id!;
+    void t.m.send(message);
+    await vi.advanceTimersByTimeAsync(50);
+    const pressed = r.act({ whenIdle: 'wait' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(r.agent.calls).toEqual([]);
+    t.enter();
+    await vi.advanceTimersByTimeAsync(300);
+    r.agent.setStatus('busy');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await pressed).toMatchObject({ ok: true, note: expect.stringContaining('최대 30분') });
+    expect(r.agent.calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(r.agent.calls).toEqual([]);
+    r.agent.setStatus('idle');
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(r.restarted()).toBe(true);
+    expect(t.pasted).toEqual([old]);
+  });
+
+  it("T-303: a try at the agent that never ends: the restart's wait leaves the other agents' actions alone", async () => {
+    const r = await rig();
+    expect(await r.e.run({ type: 'engineAction', requestId: 'b1', action: 'start', name: 'beta' }, true, 'linux')).toMatchObject({ ok: true });
+    r.agent.calls.length = 0;
+    const t = slowTypist(r, { never: true });
+    const old = r.agent.sessions.find((s) => s.name === 'alpha')!.id!;
+    void t.m.send(message);
+    await vi.advanceTimersByTimeAsync(50);
+    const pressed = r.act({ whenIdle: 'wait' });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await pressed).toMatchObject({ ok: true, note: expect.stringContaining('최대 30분') });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const t1 = Date.now();
+    let stopped = false;
+    void r.e.run({ type: 'engineAction', requestId: 'b2', action: 'stop', name: 'beta' }, true, 'linux').then(() => (stopped = true));
+    while (!stopped && Date.now() - t1 < 40_000) await vi.advanceTimersByTimeAsync(100);
+    expect(stopped).toBe(true);
+    expect(Date.now() - t1).toBeLessThan(1_000);
+    expect(r.agent.sessions.map((s) => s.id)).toContain(old);
   });
 });

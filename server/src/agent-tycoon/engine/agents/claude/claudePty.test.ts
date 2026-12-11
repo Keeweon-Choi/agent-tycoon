@@ -95,7 +95,7 @@ function rig(
     JSON.stringify([{ id: 'abcd1234', pid, cwd: '/work/alpha', startedAt: 1, meta: { assignment: 'a_lead' } }]),
   );
   const host = fakeHost();
-  const agent = new ClaudePtyAgent({
+  const options: ConstructorParameters<typeof ClaudePtyAgent>[0] = {
     claudePath: '/usr/bin/claude',
     home,
     env: {},
@@ -106,7 +106,8 @@ function rig(
     client: client ?? host.client,
     timing: { enterMs: 50, submitMs: 300, retryMs: 80, pollMs: 10, pickerMs: 20, slashMs: 150, ...timing },
     platform,
-  });
+  };
+  const agent = new ClaudePtyAgent(options);
   const transcript = transcriptPath('/work/alpha', 's-1', home);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   fs.writeFileSync(transcript, '');
@@ -116,7 +117,9 @@ function rig(
       transcript,
       `${JSON.stringify({ type: 'user', uuid: `u-${Math.random()}`, origin: { kind: 'human' }, message: { role: 'user', content: text } })}\n`,
     );
-  return { home, agent, host, writeSession, submit };
+  /** The provider of a daemon started again on this home: it remembers nothing. */
+  const restarted = () => new ClaudePtyAgent(options);
+  return { home, agent, host, writeSession, submit, restarted };
 }
 
 describe('claude-pty argv and environment', () => {
@@ -926,6 +929,229 @@ describe('TYPIST-STALE: a typed message is submitted once, whole, or it says so 
     expect(await agent.deliver(lead, REVIVE, {})).toBe('typed');
     expect(h.writes).toEqual(['\r']); // the draft in the box, not a second copy of it
     expect(h.submitted).toEqual([REVIVE]);
+  });
+
+  /** T-306: the messenger over this fake Claude Code, wired as Engine.deliver does; the session says
+   *  `busy` all along (a background sub-agent, and maybe its main turn). */
+  function busyMessenger(
+    r: ReturnType<typeof rig>,
+    o: {
+      retryMs?: number;
+      ownerBusyMs?: number;
+      log?: (line: string) => void;
+      /** Holds every message (as an engine action does): what is sent meanwhile goes as one paste. */
+      hold?: () => boolean;
+      /** The provider of a daemon started again (rig's `restarted`). */
+      agent?: ClaudePtyAgent;
+    } = {},
+  ) {
+    const transcript = transcriptPath('/work/alpha', 's-1', r.home);
+    const agent = o.agent ?? r.agent;
+    const engine: MessengerEngine = {
+      names: () => ['alpha', 'beta'],
+      sessionOf: () => ({ id: 'abcd1234', status: 'busy', transcript }),
+      renewing: () => o.hold?.() ?? false,
+      held: () => agent.held(agent.live()[0]),
+      deliver: (_name, text, d) => agent.deliver(lead, text, { ...(d.messageId && { messageId: d.messageId }) }),
+    };
+    const m = new Messenger({
+      home: r.home,
+      engine,
+      typist: { type: () => Promise.resolve('failed' as const) },
+      events: new EngineEvents(eventsPath(r.home)),
+      timing: { tickMs: 20, retryMs: o.retryMs ?? 40, ...(o.ownerBusyMs !== undefined && { ownerBusyMs: o.ownerBusyMs }) },
+      midTurnInput: () => true,
+      log: o.log ?? (() => undefined),
+    });
+    m.start();
+    const record = (x: object) => fs.appendFileSync(transcript, `${JSON.stringify(x)}\n`);
+    /** The main turn is over (its turn_duration). */
+    const turnEnds = () => record({ type: 'system', subtype: 'turn_duration', durationMs: 1 });
+    return { m, record, turnEnds };
+  }
+  const pastes = (h: ReturnType<typeof conptyHost>) => h.writes.filter((w) => w.startsWith('\x1b[200~'));
+
+  it("T-306: the owner's message left in the box of a session busy only with a background sub-agent goes in at the retry (Enter only), and the one behind it follows", async () => {
+    const h = conptyHost({ markers: true, swallow: 3 }); // the first Enter and both retries lost
+    const r = rig('busy', 'linux', h.client);
+    const { m, turnEnds } = busyMessenger(r);
+    // The main turn is over, and so is the turn each prompt that goes in opens.
+    turnEnds();
+    h.onSubmit((t) => {
+      r.submit(t);
+      turnEnds();
+    });
+    const send = (text: string) => m.send({ to: 'alpha', text, ifIdle: false, from: null, source: 'messenger:mac' });
+    const boss = (body: string) => expect.stringMatching(new RegExp(`^\\[사장 · 메신저 · [^\\n]+\\] ⟨m:[a-z2-7]{8}⟩\\n${body}$`));
+    try {
+      expect(await send('첫 말')).toMatchObject({ ok: true, delivered: 'queued' });
+      expect(await send('둘째 말')).toMatchObject({ ok: true, delivered: 'queued' });
+      await vi.waitFor(() => expect(m.queuedFor('alpha')).toEqual([]), { timeout: 3_000 });
+      expect(h.submitted).toEqual([boss('첫 말'), boss('둘째 말')]);
+      // Never typed twice: the retry pressed Enter on our paste in the box, one paste per message.
+      expect(pastes(h)).toHaveLength(2);
+    } finally {
+      m.dispose();
+    }
+  });
+
+  it('T-306 guard: a busy session that queued our paste (the box empty, no mark yet) stays unconfirmed, never unsubmitted (a retry would paste it again)', async () => {
+    const h = conptyHost({ markers: true });
+    const { agent } = rig('busy', 'linux', h.client);
+    expect(await agent.deliver(lead, MSG, { messageId: 'vtujnxny' })).toBe('unconfirmed');
+    expect(h.submitted).toEqual([MSG]);
+  });
+
+  for (const turn of ['running', 'over'] as const)
+    it(`T-306 review F1: our paste left in the box of a busy session (main turn ${turn}), a person presses Enter on it in the pause: the retry never pastes it again`, async () => {
+      const h = conptyHost({ markers: true, swallow: 3 });
+      const r = rig('busy', 'linux', h.client);
+      // The owner reads that it sat unsubmitted and presses Enter in the terminal before the retry.
+      const enter = (line: string) => {
+        if (line.includes('left unsubmitted')) setTimeout(() => void h.client.write('abcd1234', '\r'), 50);
+      };
+      const { m, record, turnEnds } = busyMessenger(r, { retryMs: 600, ownerBusyMs: 0, log: enter });
+      if (turn === 'over') turnEnds();
+      // A running main turn queues what is entered (only an enqueue record, which counts as no mark);
+      // a session busy only with a background sub-agent takes it at once.
+      h.onSubmit((t) => {
+        if (turn === 'running') return record({ type: 'queue-operation', operation: 'enqueue', content: t });
+        r.submit(t);
+        turnEnds();
+      });
+      try {
+        await m.send({ to: 'alpha', text: '첫 말', ifIdle: false, from: null, source: 'messenger:mac' });
+        // Running: the retry leaves it awaiting its mark (typed). Over: the retry finds the mark, it is gone.
+        await vi.waitFor(() => expect(m.queuedFor('alpha').filter((q) => !q.typed)).toEqual([]), { timeout: 3_000 });
+        expect(h.submitted).toHaveLength(1);
+        expect(pastes(h)).toHaveLength(1);
+      } finally {
+        m.dispose();
+      }
+    });
+
+  for (const late of ['message', 'notice', 'room notice'] as const)
+    it(`T-306 review F2: an agent's message left in the box of a busy session goes in alone at the retry, though a ${late} came in the pause (no box that never matches)`, async () => {
+      const h = conptyHost({ markers: true, swallow: 3 });
+      const r = rig('busy', 'linux', h.client);
+      const second = {
+        to: 'alpha',
+        text: 'second from beta',
+        ifIdle: false,
+        from: 'beta',
+        source: 'cli',
+        ...(late !== 'message' && { notice: 'fyi' as const }),
+        ...(late === 'room notice' && { group: { roomId: 'room0001', roomName: 'dev', messageId: 'post0001' } }),
+      };
+      const { m, turnEnds } = busyMessenger(r, {
+        log: (line) => {
+          if (line.includes('left unsubmitted')) void m.send(second);
+        },
+      });
+      turnEnds();
+      h.onSubmit((t) => {
+        r.submit(t);
+        turnEnds();
+      });
+      try {
+        await m.send({ to: 'alpha', text: 'first from beta', ifIdle: false, from: 'beta', source: 'cli' });
+        await vi.waitFor(() => expect(h.submitted.length).toBeGreaterThan(0), { timeout: 3_000 });
+        expect(h.submitted[0]).toContain('first from beta');
+        expect(h.submitted[0]).not.toContain('second from beta');
+        // A message goes next by itself; a notice never starts a paste (K1): it waits for the next one.
+        if (late === 'message') {
+          await vi.waitFor(() => expect(h.submitted).toHaveLength(2), { timeout: 3_000 });
+          expect(h.submitted[1]).toContain('second from beta');
+        }
+        expect(pastes(h)).toHaveLength(h.submitted.length);
+      } finally {
+        m.dispose();
+      }
+    });
+
+  it("T-306 review D1: two of the owner's messages left in the box as one paste, a person presses Enter on it in the pause and one of the two is cancelled: the other is never pasted again", async () => {
+    const h = conptyHost({ markers: true, swallow: 3 });
+    const r = rig('busy', 'linux', h.client);
+    let hold = true; // both wait for the first try, so they go as one paste
+    let second = '';
+    let cancelled = false;
+    const { m, record } = busyMessenger(r, {
+      retryMs: 600,
+      ownerBusyMs: 0,
+      hold: () => hold,
+      log: (line) => {
+        if (!line.includes('left unsubmitted')) return;
+        setTimeout(() => void h.client.write('abcd1234', '\r'), 50);
+        setTimeout(() => {
+          cancelled = m.cancel('alpha', second).ok;
+        }, 120);
+      },
+    });
+    // The main turn runs: what a person enters is queued (an enqueue record, which counts as no mark).
+    h.onSubmit((t) => record({ type: 'queue-operation', operation: 'enqueue', content: t }));
+    const send = (text: string) => m.send({ to: 'alpha', text, ifIdle: false, from: null, source: 'messenger:mac' });
+    try {
+      await send('first words');
+      const sent = await send('second words');
+      if (!sent.ok || !sent.id) throw new Error('the second message was not queued');
+      second = sent.id;
+      hold = false;
+      await vi.waitFor(() => expect(cancelled).toBe(true), { timeout: 3_000 });
+      // The retry's paste is the first message alone, another text than the one left: awaiting its mark all the same.
+      await vi.waitFor(() => expect(m.queuedFor('alpha').filter((q) => !q.typed && !q.cancelled)).toEqual([]), {
+        timeout: 3_000,
+      });
+      expect(h.submitted).toHaveLength(1);
+      expect(pastes(h)).toHaveLength(1);
+    } finally {
+      m.dispose();
+    }
+  });
+
+  it('T-306 review D2: a text without a mark that was left in the box and given up is typed when the same text comes again (nothing is remembered for it)', async () => {
+    const h = conptyHost({ markers: true, swallow: 99 });
+    const r = rig('idle', 'linux', h.client);
+    const text = 'please compact now';
+    expect(await r.agent.deliver(lead, text, {})).toBe('unsubmitted');
+    h.setBox(''); // a person cleared the box, and the messenger gave the item up
+    h.setSwallow(0);
+    r.writeSession('busy');
+    const before = pastes(h).length;
+    expect(await r.agent.deliver(lead, text, {})).toBe('typed');
+    expect(pastes(h)).toHaveLength(before + 1);
+  });
+
+  it('T-306 review D3: our paste left in the box, a person presses Enter on it while the main turn runs, the daemon restarts in the pause: the new daemon looks for the mark and never pastes it again', async () => {
+    const h = conptyHost({ markers: true, swallow: 3 });
+    const r = rig('busy', 'linux', h.client);
+    let entered = false;
+    const first = busyMessenger(r, {
+      retryMs: 600,
+      ownerBusyMs: 0,
+      log: (line) => {
+        if (!line.includes('left unsubmitted')) return;
+        setTimeout(() => {
+          void h.client.write('abcd1234', '\r');
+          entered = true;
+        }, 50);
+      },
+    });
+    h.onSubmit((t) => first.record({ type: 'queue-operation', operation: 'enqueue', content: t }));
+    await first.m.send({ to: 'alpha', text: 'first words', ifIdle: false, from: null, source: 'messenger:mac' });
+    await vi.waitFor(() => expect(entered).toBe(true), { timeout: 3_000 });
+    first.m.dispose(); // the daemon stops in the pause, before its retry
+    const logs: string[] = [];
+    const second = busyMessenger(r, { ownerBusyMs: 0, agent: r.restarted(), log: (line) => logs.push(line) });
+    try {
+      await vi.waitFor(() => expect(logs.some((l) => l.includes('typed before this start'))).toBe(true), {
+        timeout: 3_000,
+      });
+      await new Promise((done) => setTimeout(done, 300)); // ticks enough for a paste, were one coming
+      expect(pastes(h)).toHaveLength(1);
+      expect(h.submitted).toHaveLength(1);
+    } finally {
+      second.m.dispose();
+    }
   });
 
   it('a message of ours Up recalled into the box is never submitted again (negative: the earlier-paste Enter did)', async () => {

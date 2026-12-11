@@ -153,6 +153,8 @@ export const ENGINE_TIMING = {
   appearMs: 30_000,
   /** A stopped one leaves it within this. */
   goneMs: 30_000,
+  /** T-303: how long a stop waits for a message of ours being typed into that session (then: busy). */
+  deliveryWaitMs: 30_000,
   pollMs: 250,
   reviveGapMs: 2_000,
   safetyMs: 30_000,
@@ -918,6 +920,24 @@ export class Engine {
    *  re-addressing routes them by its cut-off). */
   renewing(name: string): boolean {
     return this.renewals.has(name) || this.swapping.has(name);
+  }
+
+  /** T-303: the messenger's tries at `name` in flight (from its held() look to its verdict). */
+  private readonly tries = new Map<string, number>();
+  /** T-303: a try at `name` that went in (its turn starts, whatever the status says yet). */
+  private readonly wentIn = new Set<string>();
+  trying(name: string, run: Promise<unknown>): void {
+    const step = (d: number) => {
+      const n = (this.tries.get(name) ?? 0) + d;
+      if (n > 0) this.tries.set(name, n);
+      else this.tries.delete(name);
+    };
+    const off = () => step(-1);
+    step(1);
+    run.then((r) => {
+      if (r === 'typed' || r === 'unconfirmed' || r === 'pickerOpen') this.wentIn.add(name);
+      off();
+    }, off);
   }
 
   /** K1 (B2): a v1 renew's first message: the safety lines, the handoff as written, then the work
@@ -2132,7 +2152,7 @@ export class Engine {
       if (h && h.kind !== 'background')
         return koText('swap_in_terminal', { name: p.name });
       // The turn by its transcript (a status left `busy` after it ended does not hold it).
-      if (h && !(await this.stoppable(p, h, this.busyOf(h, null) !== true)))
+      if (h && !(await this.stoppable(p, h, (x) => this.busyOf(x, null) !== true)))
         return koText('swap_busy', { name: p.name });
     }
     return null;
@@ -2529,8 +2549,10 @@ export class Engine {
    * session of the host with that id is found idle. Anything short of that puts the record back as
    * it was and starts the old session again (the same restart as 다시 켜기), and says why.
    * Messages wait meanwhile (renewing(): the move holds the name as a Lead swap does).
-   * ponytail: a message the Typist typed just before the idle check can be cut by the stop; it is
-   * in the transcript, so the resumed conversation has it but not the reply it was getting.
+   * ponytail (T-303): a message of ours on its way in is waited for, and one that went in during
+   * that wait holds the stop (stoppable). One that went in just before the action began, while its
+   * session's status does not show the turn yet, can still be cut (the resumed conversation has it,
+   * not the reply); a person's keystroke in that moment too.
    */
   private async moveToPty(p: ProjectRecord, source: string): Promise<Outcome> {
     const pty = this.agents.get(CLAUDE_PTY_PROVIDER);
@@ -2548,12 +2570,13 @@ export class Engine {
     const notReady = pty.ready?.();
     if (notReady) return fail(notReady);
     if (h.kind !== 'background' || !h.id) return fail(koText('terminal_cannot_stop'));
-    if (!(await this.stoppable(p, h))) return { ...fail(koText('pty_move_busy')), code: MOVE_BUSY };
     const id = h.sessionId;
     if (!fs.existsSync(pty.transcript({ cwd: p.folder, sessionId: id })))
       return fail(koText('pty_move_no_transcript'));
+    // T-303: held before the look, so no message of ours starts a turn between the look and the stop.
     this.swapping.add(p.name);
     try {
+      if (!(await this.stoppable(p, h))) return { ...fail(koText('pty_move_busy')), code: MOVE_BUSY };
       this.log(`move "${p.name}": stopping its background session ${h.id} (conversation ${id.slice(0, 8)})`);
       const stopped = await this.stopSession(h);
       if (!stopped.ok)
@@ -2684,7 +2707,8 @@ export class Engine {
 
   /**
    * The wait for a busy agent (move-all, STALE-CLI's restart-when-idle): `act` runs in the action
-   * queue whenever nothing else holds the agent, again every moveAllPollMs while it answers
+   * queue whenever nothing else holds the agent and no message of ours is on its way in (T-303: its
+   * look would wait for that one inside the queue), again every moveAllPollMs while it answers
    * MOVE_BUSY, for at most moveAllWaitMs (then WAIT_TIMEOUT). Null: `run` was stopped (or the
    * engine disposed) while it waited.
    */
@@ -2698,7 +2722,7 @@ export class Engine {
       if (run.stop || this.disposed) return null;
       const p = this.find(name);
       if (!p) return fail(koText('project_unknown_short'));
-      if (!(this.running.has(name) || this.renewals.has(name) || this.watcher.adopting(name))) {
+      if (!(this.running.has(name) || this.renewals.has(name) || this.watcher.adopting(name) || this.tries.has(name))) {
         this.running.add(name);
         let out: Outcome;
         try {
@@ -2801,11 +2825,32 @@ export class Engine {
    * S1a-3: may `p`'s background session `h` be stopped now without cutting its work (restart,
    * rename, move to the PTY host, promote): its turn over (`over`), no run_in_background shell
    * (`shell`), no background sub-agent (a count not known yet waits), no dialog only its terminal
-   * answers. The sub-agent count before held(), which spawns `claude agents --json`. A renew keeps
-   * its own rule on purpose (renewals.ts: a shell does not hold it back).
+   * answers. The sub-agent count before held(), which spawns `claude agents --json`. T-303: all of it
+   * again after held(), on the live list read anew (the same session): a turn started during that
+   * look is not cut by the caller's stop. A message of ours on its way in (trying) is waited for
+   * first: its turn shows only once it went in, and one that went in holds the stop whatever the
+   * status says yet (wentIn). The callers hold the name in `swapping` (renewing()), so the messenger
+   * starts no other meanwhile. A renew keeps its own rule on purpose (renewals.ts: a shell does not
+   * hold it back).
+   * ponytail: that wait (deliveryWaitMs at most) runs inside the action queue, so a pressed action
+   * holds the other agents' actions that long; whenFree keeps its later looks out of the queue while
+   * a try is in flight. Upgrade: answer busy at once and let every caller retry.
    */
-  private async stoppable(p: ProjectRecord, h: Live, over = turnEnded(h.status)): Promise<boolean> {
-    return over && h.status !== 'shell' && (this.opts.subagents ? this.opts.subagents(p.name) : 0) === 0 && !(await h.agent.held(h));
+  private async stoppable(p: ProjectRecord, h: Live, over = (x: Live) => turnEnded(x.status)): Promise<boolean> {
+    const quiet = (x: Live | null): x is Live =>
+      !!x && x.pid === h.pid && x.sessionId === h.sessionId && over(x) && x.status !== 'shell' &&
+      (this.opts.subagents ? this.opts.subagents(p.name) : 0) === 0;
+    let cur: Live | null = h;
+    if (this.tries.has(p.name)) {
+      this.wentIn.delete(p.name);
+      if (!(await this.waitFor(() => (this.tries.has(p.name) ? null : true), this.t.deliveryWaitMs))) return false;
+      // Ours went in: its turn runs even while the status does not say so yet.
+      if (this.wentIn.delete(p.name)) return false;
+      cur = this.holder(p); // waitFor read the live list anew
+    }
+    if (!quiet(cur) || (await cur.agent.held(cur))) return false;
+    this.live = this.readLive();
+    return quiet(this.holder(p));
   }
 
   /** Its provider's stop (Claude: `claude stop <exact id>`), then wait until its pid has left. */
