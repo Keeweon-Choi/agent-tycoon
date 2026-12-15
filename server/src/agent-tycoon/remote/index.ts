@@ -30,6 +30,7 @@ import { auditLog } from '../audit.js';
 import { isDirectRequest, isFunnelRequest, isLocalRequest, isPublicListener, isPublicRequest, publicSockets } from '../auth.js';
 import { sameOriginRequest } from '../authRoutes.js';
 import { agtyHooks } from '../hooks.js';
+import { writeTextAtomic } from '../jsonFile.js';
 import { STEPUP_REQUIRED } from '../shell/gate.js';
 import { acmeDirectory, acmeIssuer, type Certificate, duckDns } from './acme.js';
 import { customPreferred, type CustomRecord, customSelfTest, parseCustomUrl, readCustom, writeCustom } from './custom.js';
@@ -181,10 +182,7 @@ export function keptExposures(
 /** The ledger file: 0600, written whole through a temp file and a rename. */
 function writeLedger(configDir: string, ledger: unknown): void {
   const file = path.join(configDir, 'exposure.json');
-  fs.mkdirSync(configDir, { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeTextAtomic(file, `${JSON.stringify(ledger, null, 2)}\n`);
 }
 
 /** /proc/<pid>/<file>, null when there is none (gone, or not Linux). */

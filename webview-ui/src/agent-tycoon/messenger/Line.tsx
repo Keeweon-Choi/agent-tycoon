@@ -603,8 +603,10 @@ export function Line({
   }, [open, typed.skipped]);
   if (item.kind === 'tool') {
     return (
-      // On the bubbles' left line: past the sender's face column.
-      <details className={`${FACE_GUTTER_LEFT} ${AGENT_GUTTER_RIGHT} text-xs text-text-muted`}>
+      // On the bubbles' left line: past the sender's face column. Command lines are log rows, not
+      // buttons: data-touch-compact keeps them out of the phone's 44 px rule (touchTargets.css), which
+      // stood each one-line summary in a 44 px box (owner 12-16: the lines sat far apart).
+      <details data-touch-compact className={`${FACE_GUTTER_LEFT} ${AGENT_GUTTER_RIGHT} text-xs text-text-muted`}>
         <summary className="cursor-pointer truncate">{toolLineLabel(item, ezContext())}</summary>
         <p className="pl-16 break-all">{item.text}</p>
       </details>
@@ -613,7 +615,7 @@ export function Line({
   if (item.kind === 'result') {
     // A tool's output (the work view only), trimmed on the server.
     return (
-      <details className={`${FACE_GUTTER_LEFT} ${AGENT_GUTTER_RIGHT} text-2xs text-text-muted pl-16`}>
+      <details data-touch-compact className={`${FACE_GUTTER_LEFT} ${AGENT_GUTTER_RIGHT} text-2xs text-text-muted pl-16`}>
         <summary className="cursor-pointer">{t('messenger.result')}</summary>
         <pre className="[font-family:inherit] whitespace-pre-wrap break-all">{item.text}</pre>
       </details>
@@ -624,6 +626,7 @@ export function Line({
     // One of the lead's command lines, folded like the others: the notice's text inside.
     return (
       <details
+        data-touch-compact
         className={`${FACE_GUTTER_LEFT} ${AGENT_GUTTER_RIGHT} text-xs ${shell.code ? 'text-danger' : 'text-text-muted'}`}
         data-testid="shell-done"
         data-failed={shell.code ? 'true' : undefined}

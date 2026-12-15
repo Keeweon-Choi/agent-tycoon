@@ -17,6 +17,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 
 import { configDirectory } from '../configPath.js';
+import { writeTextAtomic } from '../jsonFile.js';
 import { bodyText, type Extracted } from './extract.js';
 import { type Hasher, keyedHasher, type Mat, type Sketch, textMat } from './identity.js';
 import { specDirectory } from './store.js';
@@ -59,11 +60,7 @@ export function hasherFor(home: string): Hasher {
   }
   const key = crypto.randomBytes(KEY_BYTES);
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${key.toString('hex')}\n`, { mode: 0o600 });
-    fs.chmodSync(tmp, 0o600);
-    fs.renameSync(tmp, file);
+    writeTextAtomic(file, `${key.toString('hex')}\n`);
   } catch (err) {
     console.warn(`[Agent Tycoon] spec hash key not saved: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -99,10 +96,7 @@ export function writeCache(file: string, cache: MatchCache): void {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, zlib.gzipSync(JSON.stringify(cache)), { mode: 0o600 });
-  fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, file);
+  writeTextAtomic(file, zlib.gzipSync(JSON.stringify(cache)));
 }
 
 export function deleteCache(file: string): void {

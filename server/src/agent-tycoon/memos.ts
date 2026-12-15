@@ -1,8 +1,6 @@
 /** The memos on the office's whiteboards (T-0065), by furniture uid, in ~/.config/agent-tycoon/memos.json. */
-import * as fs from 'fs';
-
 import type { WhiteboardMemos } from '../../../core/src/messages.js';
-import { readJson, writeJsonAtomic } from './jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from './jsonFile.js';
 
 export const MEMO_MAX = 600;
 
@@ -26,12 +24,7 @@ export class MemoStore {
     try {
       raw = readJson(file);
     } catch {
-      const aside = `${file}.corrupt-${Date.now()}`;
-      try {
-        fs.renameSync(file, aside);
-      } catch {
-        /* file disappeared */
-      }
+      const aside = moveAside(file);
       console.warn(`[agty] memos: invalid JSON moved to ${aside}`);
       return;
     }

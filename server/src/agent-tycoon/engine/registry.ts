@@ -48,6 +48,7 @@ import { koText, refused } from '../../../../core/src/agent-tycoon/serverText.js
 import { CLI_NAME } from '../cliName.js';
 import { configDirectory } from '../configPath.js';
 import { findFolder } from '../folders.js';
+import { writeTextAtomic } from '../jsonFile.js';
 
 export interface ProjectRecord {
   /** Stable, opaque project identity. Never changes when the project is renamed. */
@@ -562,13 +563,6 @@ export function splitRegistry(records: LeadRecord[]): RegistryPair {
   };
 }
 
-function writeAtomic(file: string, data: string | Buffer): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
-
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
 /** D3b: the two files' texts for `records` (every id set), exactly as a save writes them. */
@@ -657,7 +651,7 @@ export function saveRegistry(
   for (const [i, [f, text]] of steps.entries()) {
     if (onDisk.get(f) === text) continue;
     try {
-      writeAtomic(f, text);
+      writeTextAtomic(f, text);
     } catch (err) {
       // projects.json, the truth, is written: the save is done, and the
       // orphans this leaves are tolerated (throwing would keep memory on the
@@ -745,14 +739,14 @@ export function migrateRegistry(
   try {
     if (loaded.version === 0) {
       const v0 = keepCopy(file, '.v0');
-      writeAtomic(file, json({ v: 1, projects: projects.map((p) => pick(p, KEYS)) }));
+      writeTextAtomic(file, json({ v: 1, projects: projects.map((p) => pick(p, KEYS)) }));
       log(`projects.json: migrated to v1 (original kept as ${v0})`);
     }
     kept = keepCopy(file, '.v1');
     const afile = assignmentsPath(file);
-    writeAtomic(afile, json({ v: 1, assignments: pair.assignments }));
+    writeTextAtomic(afile, json({ v: 1, assignments: pair.assignments }));
     try {
-      writeAtomic(file, json({ v: PROJECTS_VERSION, projects: pair.projects }));
+      writeTextAtomic(file, json({ v: PROJECTS_VERSION, projects: pair.projects }));
     } catch (err) {
       fs.rmSync(afile, { force: true }); // the old file stays the only truth
       throw err;

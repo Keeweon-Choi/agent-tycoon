@@ -16,11 +16,27 @@ export function readJson(file: string): unknown {
   }
 }
 
-/** 0600, write-then-rename; `indent` 0 writes it on one line (a big machine-only file). */
-export function writeJsonAtomic(file: string, data: unknown, indent = 2): void {
+/** 0600, write-then-rename. */
+export function writeTextAtomic(file: string, text: string | Uint8Array): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, indent)}\n`, { mode: 0o600 });
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
   fs.chmodSync(tmp, 0o600); // a leftover tmp keeps its old mode
   fs.renameSync(tmp, file);
+}
+
+/** 0600, write-then-rename; `indent` 0 writes it on one line (a big machine-only file). */
+export function writeJsonAtomic(file: string, data: unknown, indent = 2): void {
+  writeTextAtomic(file, `${JSON.stringify(data, null, indent)}\n`);
+}
+
+/** Moves an unreadable file aside, returning its new name when the rename succeeds. */
+export function moveAside(file: string): string | null {
+  const aside = `${file}.corrupt-${Date.now()}`;
+  try {
+    fs.renameSync(file, aside);
+    return aside;
+  } catch {
+    return null;
+  }
 }

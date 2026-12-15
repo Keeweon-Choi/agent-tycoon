@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createAgentState } from '../../agentState.js';
 import { BACKGROUND_WAITING_MAX_MS } from '../../constants.js';
+import { newSpawnMarks } from '../../transcriptParser.js';
 import { liveBackgroundAgents, renewSubagents } from './backgroundAgents.js';
 
 const launched = (id: string) =>
@@ -16,8 +17,46 @@ const done = (id: string) =>
   JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><tool-use-id>${id}</tool-use-id></task-notification>` });
 const foreground = (id: string) =>
   JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'the answer' }] } });
+const turn = (version: string, pendingBackgroundAgentCount?: number) =>
+  JSON.stringify({ type: 'system', subtype: 'turn_duration', version, ...(pendingBackgroundAgentCount === undefined ? {} : { pendingBackgroundAgentCount }) });
+const waitingNotice = (id: string) =>
+  JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><tool-use-id>${id}</tool-use-id><summary>Agent "x" is waiting on its own background work</summary></task-notification>` });
+const resumeResult = (id: string) =>
+  JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: '{"success":true,"resumedAgentId":"x"}' }] } });
+const readLines = (lines: string[], marks = newSpawnMarks(), assumed: string[] = []) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'agty-bg-rule-')), 's.jsonl');
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  return { file, ids: liveBackgroundAgents(file, Number.MAX_SAFE_INTEGER, new Map(), assumed, marks), marks };
+};
 
 describe('K1 (G6): background sub-agents a transcript says still run', () => {
+  it('an end before launch prevents revival, while a wait before launch keeps an uncounted live spawn', () => {
+    expect(readLines([done('t1'), launched('t1')]).ids).toEqual([]);
+    const waiting = readLines([waitingNotice('t1'), launched('t1')]);
+    expect(waiting.ids).toEqual(['t1']);
+    expect([...waiting.marks.running]).toEqual([]);
+  });
+
+  it('an ended spawn resumes, unless the resume call itself was already ended', () => {
+    expect(readLines([launched('t1'), done('t1'), resumeResult('m1')]).ids).toEqual(['t1']);
+    expect(readLines([launched('t1'), done('t1'), done('m1'), resumeResult('m1')]).ids).toEqual([]);
+  });
+
+  it('settles only followed running ids after the same CLI version showed a count', () => {
+    const lines = [launched('t1'), turn('9.9.9', 1), turn('9.9.9')];
+    expect(readLines(lines).ids).toEqual([]);
+    expect(liveBackgroundAgents(readLines(lines).file)).toEqual(['t1']);
+    expect(readLines([launched('t1'), turn('9.9.9')]).ids).toEqual(['t1']);
+    expect(readLines([launched('t1'), turn('9.9.9', 1), turn('10.0.0')]).ids).toEqual(['t1']);
+    expect(readLines([launched('t1'), turn('9.9.9', 1), waitingNotice('t1'), turn('9.9.9')]).ids).toEqual(['t1']);
+    expect(readLines([turn('9.9.9', 1), turn('9.9.9')], newSpawnMarks(), ['restored']).ids).toEqual(['restored']);
+  });
+
+  it('an unpaired waiting notification makes followed runs unknown to the count', () => {
+    const read = readLines([launched('t1'), turn('9.9.9', 1), waitingNotice('other'), turn('9.9.9')]);
+    expect(read.ids).toEqual(['t1']);
+    expect([...read.marks.running]).toEqual([]);
+  });
   it('a launch without its completion runs; a completed one and a foreground one do not', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'agty-bg-')), 's.jsonl');
     fs.writeFileSync(file, [launched('t1'), launched('t2'), foreground('t3'), 'not json', done('t1')].join('\n') + '\n');

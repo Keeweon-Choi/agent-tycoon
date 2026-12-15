@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { normalizeHostname, timingSafeStringEqual } from '../../wsAuth.js';
+import { writeTextAtomic } from '../jsonFile.js';
 import { issueChallenge } from './healthChallenge.js';
 import { isCgnatIpv4, isPrivateIpv4 } from './net.js';
 
@@ -138,10 +139,7 @@ export function readCustom(configDir: string): CustomRecord | null {
 export function writeCustom(configDir: string, record: CustomRecord | null): void {
   const file = customFile(configDir);
   if (!record) return fs.rmSync(file, { force: true });
-  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeTextAtomic(file, `${JSON.stringify(record, null, 2)}\n`);
 }
 
 /** In use for invitations: on and its last self-test passed. */

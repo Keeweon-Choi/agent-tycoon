@@ -27,6 +27,8 @@ export const SIDE_QUESTION_TIMEOUT_MS = 120_000;
 export const SIDE_QUESTION_REASON_MAX = 200;
 /** spawnJson: a child that ignored the timeout's SIGTERM is killed (SIGKILL) this long after it, so it cannot block the process-wide queue. */
 export const SPAWN_JSON_KILL_GRACE_MS = 3_000;
+/** Early end and waiting marks apply only within a small parallel tool batch. */
+export const SPAWN_EARLY_MAX = 32;
 /** An on-demand Codex turn only refreshes its locally-written rate-limit log. */
 export const CODEX_USAGE_PROBE_TIMEOUT_MS = 60_000;
 /** Let an on-demand probe close gracefully before the daemon escalates its timeout. */

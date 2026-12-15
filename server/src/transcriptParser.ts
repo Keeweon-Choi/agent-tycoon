@@ -5,7 +5,7 @@ import { toolPath } from './agent-tycoon/toolPath.js';
 import { toolDescription } from './agent-tycoon/transcriptView.js';
 import { rememberToolDesc } from './agentState.js';
 import type { AgentStateStore } from './agentStateStore.js';
-import { TEXT_IDLE_DELAY_MS, TOOL_DONE_DELAY_MS } from './constants.js';
+import { SPAWN_EARLY_MAX, TEXT_IDLE_DELAY_MS, TOOL_DONE_DELAY_MS } from './constants.js';
 import { updateContextUsage } from './contextUsage.js';
 import { readEnv } from './env.js';
 import { applyPermissionMode } from './permissionMode.js';
@@ -20,7 +20,7 @@ import {
   startPermissionTimer,
   startWaitingTimer,
 } from './timerManager.js';
-import type { AgentState } from './types.js';
+import type { AgentState, SpawnMarks } from './types.js';
 
 const debug = readEnv('DEBUG') !== '0';
 
@@ -84,9 +84,9 @@ export function getHookProvider(): HookProvider | null {
  *  reacts by scanning the lead's subagents/ sidecars and classifying each
  *  spawn by its sidecar name: named -> teammate character, unnamed -> shadow-
  *  watched sub-agent (fileWatcher.scanForBackgroundAgentFiles). */
-let backgroundAgentDetectedCallback: ((leadAgentId: number) => void) | null = null;
+let backgroundAgentDetectedCallback: ((leadAgentId: number, resumedTask?: string) => void) | null = null;
 
-export function setBackgroundAgentDetectedCallback(cb: (leadAgentId: number) => void): void {
+export function setBackgroundAgentDetectedCallback(cb: (leadAgentId: number, resumedTask?: string) => void): void {
   backgroundAgentDetectedCallback = cb;
 }
 
@@ -151,6 +151,20 @@ export function processTranscriptLine(
 ): void {
   const agent = agents.get(agentId);
   if (!agent) return;
+  const completeBackgroundAgent = (completedToolId: string): void => {
+    agent.backgroundAgentToolIds.delete(completedToolId);
+    agent.activeSubagentToolIds.delete(completedToolId);
+    agent.activeSubagentToolNames.delete(completedToolId);
+    agents.broadcast({ type: 'subagentClear', id: agentId, parentToolId: completedToolId });
+    agent.activeToolIds.delete(completedToolId);
+    agent.activeToolStatuses.delete(completedToolId);
+    agent.activeToolNames.delete(completedToolId);
+    backgroundAgentCompletedCallback?.(agentId, completedToolId);
+    if (!agent.hookDelivered) {
+      const toolId = completedToolId;
+      setTimeout(() => agents.broadcast({ type: 'agentToolDone', id: agentId, toolId }), TOOL_DONE_DELAY_MS);
+    }
+  };
   agent.lastDataAt = Date.now();
   agent.linesProcessed++;
   const unparsed = unparsedType(line);
@@ -341,7 +355,18 @@ export function processTranscriptLine(
               const completedToolName = agent.activeToolNames.get(completedToolId);
               // SendMessage can resume a finished background spawn: its
               // transcript runs again with no new spawn tool_use to parse.
-              if (completedToolName === 'SendMessage') backgroundAgentDetectedCallback?.(agentId);
+              if (completedToolName === 'SendMessage') {
+                const marks = (agent.spawnMarks ??= newSpawnMarks());
+                const resumed = resumedTask(block.content);
+                const alreadyEnded = marks.early.delete(completedToolId);
+                let rearm: string | undefined;
+                if (resumed && !alreadyEnded) {
+                  const liveId = agent.backgroundTaskIds?.get(resumed) ?? sidecarSpawnToolId(agent, resumed);
+                  if (liveId && agent.backgroundAgentToolIds.has(liveId)) marks.running.add(liveId);
+                  else rearm = resumed;
+                }
+                backgroundAgentDetectedCallback?.(agentId, rearm);
+              }
 
               // Teammate spawn result (newer harnesses: every Agent spawn is a
               // background teammate of an implicit team; the lead's own records
@@ -395,15 +420,18 @@ export function processTranscriptLine(
               }
 
               // Detect background agent launches — keep the tool alive until queue-operation
+              const marks = (agent.spawnMarks ??= newSpawnMarks());
               if (
                 !teammateSpawn &&
                 isSubagentTool(completedToolName) &&
-                isAsyncAgentResult(block)
+                isAsyncAgentResult(block) &&
+                !marks.early.delete(completedToolId)
               ) {
                 console.log(
                   `[Agent Tycoon] Agent ${agentId} background agent launched: ${completedToolId}`,
                 );
                 agent.backgroundAgentToolIds.add(completedToolId);
+                if (!marks.waiting.delete(completedToolId)) marks.running.add(completedToolId);
                 const taskId = launchTaskId(block);
                 if (taskId) (agent.backgroundTaskIds ??= new Map()).set(taskId, completedToolId);
                 // Current harnesses OMIT run_in_background from the tool_use
@@ -439,6 +467,7 @@ export function processTranscriptLine(
                 // A spawn recovered as background that was really a
                 // foreground one ends here, not with a queue-operation.
                 agent.backgroundAgentToolIds.delete(completedToolId);
+                marks.running.delete(completedToolId);
                 agent.activeSubagentToolIds.delete(completedToolId);
                 agent.activeSubagentToolNames.delete(completedToolId);
                 agents.broadcast({
@@ -504,34 +533,13 @@ export function processTranscriptLine(
           agent.backgroundAgentToolIds,
           (agent.backgroundTaskIds ??= new Map()),
           (taskId) => sidecarSpawnToolId(agent, taskId),
+          (agent.spawnMarks ??= newSpawnMarks()),
         );
         for (const completedToolId of ended) {
           console.log(
             `[Agent Tycoon] Agent ${agentId} background agent done: ${completedToolId}`,
           );
-          agent.backgroundAgentToolIds.delete(completedToolId);
-          agent.activeSubagentToolIds.delete(completedToolId);
-          agent.activeSubagentToolNames.delete(completedToolId);
-          agents.broadcast({
-            type: 'subagentClear',
-            id: agentId,
-            parentToolId: completedToolId,
-          });
-          agent.activeToolIds.delete(completedToolId);
-          agent.activeToolStatuses.delete(completedToolId);
-          agent.activeToolNames.delete(completedToolId);
-          // Remove the spawn's teammate character or stop its shadow watch.
-          backgroundAgentCompletedCallback?.(agentId, completedToolId);
-          if (!agent.hookDelivered) {
-            const toolId = completedToolId;
-            setTimeout(() => {
-              agents.broadcast({
-                type: 'agentToolDone',
-                id: agentId,
-                toolId,
-              });
-            }, TOOL_DONE_DELAY_MS);
-          }
+          completeBackgroundAgent(completedToolId);
         }
       }
     } else if (record.type === 'system' && record.subtype === 'turn_duration') {
@@ -592,6 +600,17 @@ export function processTranscriptLine(
         agent.activeSubagentToolNames.clear();
         if (!agent.hookDelivered) {
           agents.broadcast({ type: 'agentToolsClear', id: agentId });
+        }
+      }
+
+      if (agent.leadAgentId === undefined && record.isSidechain !== true) {
+        const marks = (agent.spawnMarks ??= newSpawnMarks());
+        for (const toolId of settledByCount(record, marks)) {
+          console.log(`[Agent Tycoon] Agent ${agentId} background agent no longer pending by Claude Code's count: ${toolId}`);
+          completeBackgroundAgent(toolId);
+        }
+        if (marks.pending !== undefined && marks.pending > agent.backgroundAgentToolIds.size) {
+          console.log(`[Agent Tycoon] Agent ${agentId}: Claude Code counts ${marks.pending} pending background agents, ${agent.backgroundAgentToolIds.size} followed`);
         }
       }
 
@@ -832,6 +851,7 @@ export function endedSpawns(
   live: ReadonlySet<string>,
   spawnOf: Map<string, string>,
   byTask?: (taskId: string) => string | undefined,
+  marks?: SpawnMarks,
 ): string[] {
   // The notice's own fields come before `<result>`: the sub-agent's result may quote anything.
   const head = content.split('<result>', 1)[0];
@@ -839,9 +859,76 @@ export function endedSpawns(
   const notice = head.includes('<task-notification>');
   const taskId = notice ? NOTICE_TASK.exec(head)?.[1] : undefined;
   if (taskId && toolId && live.has(toolId)) spawnOf.set(taskId, toolId);
-  if (NOTICE_SUMMARY.exec(head)?.[1].endsWith(WAITING_SUMMARY)) return [];
   const ids = [toolId, taskId && spawnOf.get(taskId), taskId && byTask?.(taskId)];
-  return [...new Set(ids.filter((id): id is string => !!id && live.has(id)))];
+  const paired = [...new Set(ids.filter((id): id is string => !!id && live.has(id)))];
+  if (NOTICE_SUMMARY.exec(head)?.[1].endsWith(WAITING_SUMMARY)) {
+    if (marks) {
+      if (notice && paired.length === 0) {
+        marks.running.clear();
+        if (toolId) marks.waiting.add(toolId);
+        if (marks.waiting.size > SPAWN_EARLY_MAX) marks.waiting.delete(marks.waiting.values().next().value!);
+      }
+      else for (const id of paired) marks.running.delete(id);
+    }
+    return [];
+  }
+  if (marks) {
+    for (const id of paired) marks.running.delete(id);
+    if (notice && toolId && paired.length === 0) {
+      // ponytail: the launch record follows its notice within the same parallel batch.
+      marks.early.add(toolId);
+      if (marks.early.size > SPAWN_EARLY_MAX) marks.early.delete(marks.early.values().next().value!);
+    }
+  }
+  return paired;
+}
+
+export function newSpawnMarks(): SpawnMarks {
+  return { running: new Set(), early: new Set(), waiting: new Set() };
+}
+
+/** The text items of a tool result, either a plain string or text blocks. */
+export function textItems(content: unknown): string[] {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((i) => (typeof (i as { text?: unknown })?.text === 'string' ? [(i as { text: string }).text] : []));
+}
+
+/** The task id of a successful SendMessage resume result. */
+export const RESUME_RESULT_FIELD = 'resumedAgentId';
+export function resumedTask(content: unknown): string | undefined {
+  for (const t of textItems(content)) {
+    if (!t.includes(RESUME_RESULT_FIELD)) continue;
+    try {
+      const o = JSON.parse(t.trim()) as { success?: unknown; resumedAgentId?: unknown } | null;
+      if (o?.success === true && typeof o.resumedAgentId === 'string') return o.resumedAgentId;
+    } catch {
+      /* some other tool output */
+    }
+  }
+  return undefined;
+}
+
+/** Settle followed running spawns when a version that reported counts now reports zero. */
+export function settledByCount(
+  rec: { pendingBackgroundAgentCount?: unknown; version?: unknown },
+  marks: SpawnMarks,
+): string[] {
+  const n = rec.pendingBackgroundAgentCount;
+  const v = rec.version;
+  if (typeof n === 'number' && n > 0 && typeof v === 'string') {
+    marks.countedBy = v;
+    marks.pending = n;
+    return [];
+  }
+  if (typeof v !== 'string' || v !== marks.countedBy) {
+    marks.pending = undefined;
+    return [];
+  }
+  marks.pending = 0;
+  const ended = [...marks.running];
+  marks.running.clear();
+  return ended;
 }
 
 const ASYNC_LAUNCH_TEXT = 'Async agent launched successfully.';

@@ -6,12 +6,11 @@
  *   {v: 1, projects: {<name>: {docs: {on: [...], off: [...]}, shortIds: bool, hidden: [...]}}}
  * 0600, written through a temp file and a rename (jsonFile.ts).
  */
-import * as fs from 'fs';
 import * as path from 'path';
 
 import type { TrackingProjectSettings } from '../../../../core/src/messages.js';
 import { configDirectory } from '../configPath.js';
-import { readJson, writeJsonAtomic } from '../jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from '../jsonFile.js';
 
 export const TRACKING_VERSION = 1;
 /** Paths or globs a project may turn on. */
@@ -74,11 +73,7 @@ export class TrackingSettingsStore {
       raw = readJson(file);
     } catch {
       // Unreadable: kept aside (it is our own file), the defaults hold until the next change.
-      try {
-        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-      } catch {
-        /* gone already */
-      }
+      moveAside(file);
       return;
     }
     const projects = (raw as { projects?: unknown } | null)?.projects;

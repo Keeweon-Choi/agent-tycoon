@@ -1,13 +1,11 @@
 /** The isometric office's background setting (BACKGROUND), kept in ~/.config/agent-tycoon/background.json. */
-import * as fs from 'fs';
-
 import {
   type BackgroundSettings,
   DEFAULT_BACKGROUND,
   parseBackground,
 } from '../../../core/src/agent-tycoon/background.js';
 import type { OfficeBackground } from '../../../core/src/messages.js';
-import { readJson, writeJsonAtomic } from './jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from './jsonFile.js';
 
 export class BackgroundStore {
   private settings: BackgroundSettings = { ...DEFAULT_BACKGROUND };
@@ -21,11 +19,7 @@ export class BackgroundStore {
         this.saved = true;
       }
     } catch {
-      try {
-        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-      } catch {
-        /* file disappeared */
-      }
+      moveAside(file);
     }
   }
 

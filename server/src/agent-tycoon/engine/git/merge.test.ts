@@ -50,6 +50,38 @@ describe.skipIf(!GIT_AVAILABLE)('W3 mergeBranches', () => {
     expect(await mergeBranches(r.run, r.folder, 'feat', 'dev')).toMatchObject({ ok: true, kind: 'already' });
   });
 
+  it('S6-2: the target is checked out in a worktree whose folder was removed by hand: merged as a branch nobody has checked out', async () => {
+    const r = setup();
+    const wt = path.join(r.root, 'wt-dev');
+    r.git(['worktree', 'add', '-q', wt, 'dev']);
+    fs.rmSync(wt, { recursive: true, force: true });
+    expect(r.git(['worktree', 'list', '--porcelain']).split('\n').some((line) => line.startsWith('prunable'))).toBe(true);
+    const feat = r.git(['rev-parse', 'feat']).trim();
+    expect(await mergeBranches(r.run, r.folder, 'feat', 'dev')).toEqual({ ok: true, kind: 'ff', sha: feat });
+    expect(r.git(['rev-parse', 'dev']).trim()).toBe(feat);
+  });
+
+  it('S6-2: the same, when both sides moved: a merge commit on the target', async () => {
+    const r = setup();
+    const wt = path.join(r.root, 'wt-dev');
+    r.git(['worktree', 'add', '-q', wt, 'dev']);
+    fs.writeFileSync(path.join(wt, 'dev.txt'), 'dev\n');
+    r.git(['add', 'dev.txt'], wt);
+    r.git(['commit', '-qm', 'dev'], wt);
+    const oldDev = r.git(['rev-parse', 'dev']).trim();
+    const main = r.git(['rev-parse', 'main']).trim();
+    fs.rmSync(wt, { recursive: true, force: true });
+    expect(r.git(['worktree', 'list', '--porcelain']).split('\n').some((line) => line.startsWith('prunable'))).toBe(true);
+
+    expect(await mergeBranches(r.run, r.folder, 'feat', 'dev')).toMatchObject({ ok: true, kind: 'merge' });
+    expect(r.git(['merge-base', '--is-ancestor', 'feat', 'dev'])).toBe('');
+    expect(r.git(['merge-base', '--is-ancestor', oldDev, 'dev'])).toBe('');
+    expect(r.git(['rev-parse', 'main']).trim()).toBe(main);
+    expect(fs.readFileSync(path.join(r.folder, 'a.txt'), 'utf-8')).toBe('one\n');
+    expect(fs.readFileSync(path.join(r.folder, 'sub/b.txt'), 'utf-8')).toBe('b\n');
+    expect(r.git(['status', '--porcelain'])).toBe('');
+  });
+
   it('a merge commit when both moved; the checked-out target follows in its checkout', async () => {
     const r = setup();
     r.write('c.txt', 'main\n');

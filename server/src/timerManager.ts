@@ -80,6 +80,7 @@ export function forgetSpawns(agent: AgentState, agentId: number, agents: AgentSt
   }
   agent.backgroundAgentToolIds.clear();
   agent.backgroundTaskIds = undefined;
+  agent.spawnMarks = undefined;
   agent.teammateSpawnToolIds = undefined;
   agent.spawnSidecars = undefined;
 }

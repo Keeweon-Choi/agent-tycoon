@@ -25,7 +25,7 @@ import * as fs from 'fs';
 
 import { ACTIVE_STAFF_NAMES } from '../../../core/src/agent-tycoon/staffNames.js';
 import type { ContextLimitBasis } from '../../../core/src/messages.js';
-import { readJson, writeJsonAtomic } from './jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from './jsonFile.js';
 
 /** Ended bindings kept per project (a replay older than this binds anew). */
 export const ROSTER_ENDED_KEPT = 200;
@@ -147,12 +147,7 @@ export class RosterStore {
     try {
       raw = readJson(file);
     } catch {
-      const aside = `${file}.corrupt-${Date.now()}`;
-      try {
-        fs.renameSync(file, aside);
-      } catch {
-        /* file disappeared */
-      }
+      const aside = moveAside(file);
       console.warn(`[agty] roster: invalid JSON moved to ${aside}`);
     }
     const projects = (raw as { v?: number; projects?: unknown } | null)?.projects;

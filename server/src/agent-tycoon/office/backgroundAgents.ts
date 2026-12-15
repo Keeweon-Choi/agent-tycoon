@@ -3,7 +3,7 @@
  * "Async agent launched successfully."; it runs until a `queue-operation` enqueue notifies it:
  * by the tool use id it names, or by its `<task-id>` (the `agentId:` line of the launch result), which
  * is the only name a "stopped" notice has (the Lead's session was restarted under it). A SendMessage
- * result `"resumedAgentId":"<task id>"` runs the spawn again until its next notice, and that notice
+ * result naming the resumed task runs the spawn again until its next notice, and that notice
  * names the SendMessage call, not the spawn, so only the task id pairs it. Which notice ends which
  * spawn (a waiting one ends none) is `endedSpawns`, shared with the live parser. The office follows an
  * engine agent's transcript from where it was when it bound it (CharacterBinder), so after a daemon
@@ -14,35 +14,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { BACKGROUND_SCAN_BYTES, BACKGROUND_WAITING_MAX_MS } from '../../constants.js';
-import { endedSpawns, isAsyncAgentResult, launchTaskId } from '../../transcriptParser.js';
-import type { AgentState } from '../../types.js';
-
-/** The text items of a tool_result's content (a plain string or an array of text items). */
-function textItems(content: unknown): string[] {
-  if (typeof content === 'string') return [content];
-  if (!Array.isArray(content)) return [];
-  return content.flatMap((i) => (typeof (i as { text?: unknown })?.text === 'string' ? [(i as { text: string }).text] : []));
-}
-
-/** The task id a SendMessage result resumed: only a result that is nothing but that JSON object counts. */
-function resumedTask(content: unknown): string | undefined {
-  for (const t of textItems(content)) {
-    if (!t.includes('resumedAgentId')) continue;
-    try {
-      const o = JSON.parse(t.trim()) as { success?: unknown; resumedAgentId?: unknown } | null;
-      if (o?.success === true && typeof o.resumedAgentId === 'string') return o.resumedAgentId;
-    } catch {
-      /* some other tool output: ignored */
-    }
-  }
-  return undefined;
-}
+import { endedSpawns, isAsyncAgentResult, launchTaskId, newSpawnMarks, RESUME_RESULT_FIELD, resumedTask, settledByCount } from '../../transcriptParser.js';
+import type { AgentState, SpawnMarks } from '../../types.js';
 
 /** A notice's text as Claude Code writes it: queued (`queue-operation` enqueue, a Lead's own queue) or
  *  delivered into the conversation (an `attachment` queued_command, or a user record, both from
  *  `origin.kind: task-notification`). A sub-agent's transcript has only the delivered form. */
 type NoticeRecord = {
   type?: unknown;
+  isSidechain?: unknown;
+  subtype?: unknown;
+  version?: unknown;
+  pendingBackgroundAgentCount?: unknown;
   operation?: unknown;
   content?: unknown;
   origin?: { kind?: unknown };
@@ -66,8 +49,10 @@ export function liveBackgroundAgents(
   max = BACKGROUND_SCAN_BYTES,
   spawnOf = new Map<string, string>(),
   assumed: Iterable<string> = [],
+  marks?: SpawnMarks,
 ): string[] {
   const live = new Set<string>(assumed);
+  const current = marks ?? newSpawnMarks();
   let text: string;
   try {
     const fd = fs.openSync(file, 'r');
@@ -87,19 +72,23 @@ export function liveBackgroundAgents(
   // A Lead's delivered copy of a notice it enqueued is the same notice (the same text): read once.
   const enqueued = new Set<string>();
   for (const line of text.split('\n')) {
-    if (!['Async agent launched', '<tool-use-id>', '<task-id>', 'resumedAgentId'].some((k) => line.includes(k))) continue;
+    if (!['Async agent launched', '<tool-use-id>', '<task-id>', RESUME_RESULT_FIELD, ...(marks ? ['turn_duration'] : [])].some((k) => line.includes(k))) continue;
     let rec: NoticeRecord;
     try {
       rec = JSON.parse(line) as NoticeRecord;
     } catch {
       continue; // malformed: ignored
     }
+    if (marks && rec.type === 'system' && rec.subtype === 'turn_duration' && rec.isSidechain !== true) {
+      for (const id of settledByCount(rec, current)) live.delete(id);
+      continue;
+    }
     const queued = rec.type === 'queue-operation' && rec.operation === 'enqueue' && typeof rec.content === 'string' ? rec.content : undefined;
     const notice = queued ?? deliveredNotice(rec);
     if (notice !== undefined) {
       if (queued !== undefined) enqueued.add(queued);
       else if (enqueued.has(notice)) continue;
-      for (const id of endedSpawns(notice, live, spawnOf)) live.delete(id);
+      for (const id of endedSpawns(notice, live, spawnOf, undefined, current)) live.delete(id);
       continue;
     }
     // T-277: launches and resumes only from the conversation's own user records. An `api-request-blob`
@@ -110,17 +99,22 @@ export function liveBackgroundAgents(
     for (const b of blocks as Array<Record<string, unknown>>) {
       if (b?.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue;
       if (isAsyncAgentResult(b)) {
+        if (current.early.delete(b.tool_use_id)) continue;
         live.add(b.tool_use_id);
+        if (!current.waiting.delete(b.tool_use_id)) current.running.add(b.tool_use_id);
         const task = launchTaskId(b);
         if (task) spawnOf.set(task, b.tool_use_id);
         continue;
       }
       const resumed = resumedTask(b.content);
       if (!resumed) continue;
+      if (current.early.delete(b.tool_use_id)) continue;
       // A resume whose launch is before the scan window runs under the SendMessage call's id:
       // its notices name that id or its task id, and both pair with it.
       if (!spawnOf.has(resumed)) spawnOf.set(resumed, b.tool_use_id);
-      live.add(spawnOf.get(resumed)!);
+      const id = spawnOf.get(resumed)!;
+      live.add(id);
+      current.running.add(id);
     }
   }
   return [...live];

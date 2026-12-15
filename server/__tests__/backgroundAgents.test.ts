@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { StateAdapter } from '../../core/src/adapter.js';
 import { LevelStore } from '../src/agent-tycoon/levels.js';
+import { liveBackgroundAgents } from '../src/agent-tycoon/office/backgroundAgents.js';
 import { RosterStore } from '../src/agent-tycoon/roster.js';
 import { TempStaff } from '../src/agent-tycoon/tempStaff.js';
 import { AgentRuntime } from '../src/agentRuntime.js';
@@ -26,6 +27,7 @@ import { claudeProvider } from '../src/providers/hook/claude/claude.js';
 import { claudeTeamProvider } from '../src/providers/hook/claude/claudeTeamProvider.js';
 import { SubagentWatch } from '../src/subagentWatch.js';
 import {
+  newSpawnMarks,
   processTranscriptLine,
   setBackgroundAgentCompletedCallback,
   setBackgroundAgentDetectedCallback,
@@ -1202,6 +1204,119 @@ describe('background spawns (teams OFF) classified by sidecar name', () => {
     spawnAndLaunch();
     expect([...agents.values()].some((a) => a.leadAgentId === 1)).toBe(false);
     expect(watch.isWatching(path.join(subagentsDir, 'agent-old.jsonl'))).toBe(false);
+  });
+});
+
+describe('Lead spawn rule parity', () => {
+  const task = (id: string) => `task-${id}`;
+  const use = (id: string, name = 'Agent') => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: {} }] } });
+  const launch = (id: string) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: `Async agent launched successfully.\nagentId: ${task(id)}` }] } });
+  const notice = (id: string, waiting = false) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><task-id>${task(id)}</task-id><tool-use-id>${id}</tool-use-id><summary>Agent "x" ${waiting ? 'is waiting on its own background work' : 'finished'}</summary></task-notification>` });
+  const turn = (version = '9.9.9', pendingBackgroundAgentCount?: number) => JSON.stringify({ type: 'system', subtype: 'turn_duration', version, ...(pendingBackgroundAgentCount === undefined ? {} : { pendingBackgroundAgentCount }) });
+  const sendResult = (id: string, resumed: string) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: JSON.stringify({ success: true, resumedAgentId: task(resumed) }) }] } });
+  const waits = new Map<number, ReturnType<typeof setTimeout>>();
+  const permissions = new Map<number, ReturnType<typeof setTimeout>>();
+  let dir: string;
+  let store: AgentStateStore;
+  let lead: AgentState;
+  let broadcasts: Array<Record<string, unknown>>;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-spawn-rule-'));
+    setHookProvider(claudeProvider);
+    setFileWatcherHookProvider(claudeProvider);
+    setTeamProvider(claudeTeamProvider);
+    store = new AgentStateStore();
+    lead = createLeadAgent(dir);
+    store.set(1, lead);
+    broadcasts = [];
+    store.on('broadcast', (message) => broadcasts.push(message as Record<string, unknown>));
+    setBackgroundAgentDetectedCallback(() => {});
+    setBackgroundAgentCompletedCallback(() => {});
+  });
+  afterEach(() => {
+    setBackgroundAgentDetectedCallback(() => {});
+    setBackgroundAgentCompletedCallback(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const feed = (store: AgentStateStore, ...lines: string[]) => {
+    for (const line of lines) processTranscriptLine(1, line, store, waits, permissions);
+  };
+
+  it('clears an early ended launch, but keeps an early waiting launch outside running', () => {
+    feed(store, use('a'), notice('a'), launch('a'));
+    expect([...lead.backgroundAgentToolIds]).toEqual([]);
+    expect([...lead.activeToolIds]).toEqual([]);
+    feed(store, use('b'), notice('b', true), launch('b'));
+    expect([...lead.backgroundAgentToolIds]).toEqual(['b']);
+    expect([...lead.spawnMarks!.running]).toEqual([]);
+  });
+
+  it('re-arms an explicitly resumed old finished sidecar and passes its task to the callback', () => {
+    const sidecar = path.join(dir, LEAD_SESSION, 'subagents');
+    fs.mkdirSync(sidecar, { recursive: true });
+    const file = path.join(sidecar, `agent-${task('a')}.jsonl`);
+    fs.writeFileSync(file, '');
+    fs.writeFileSync(path.join(sidecar, `agent-${task('a')}.meta.json`), JSON.stringify({ agentType: 'general-purpose', toolUseId: 'a', finished: true }));
+    fs.utimesSync(file, 1, 1);
+    const detected: Array<string | undefined> = [];
+    setBackgroundAgentDetectedCallback((id, resumed) => {
+      detected.push(resumed);
+      recoverBackgroundAgents(id, store, Date.now(), resumed);
+    });
+    feed(store, use('a'), launch('a'), notice('a'), use('m', 'SendMessage'), sendResult('m', 'a'));
+    expect(detected.at(-1)).toBe(task('a'));
+    expect([...lead.backgroundAgentToolIds]).toEqual(['a']);
+    expect([...lead.spawnMarks!.running]).toEqual(['a']);
+  });
+
+  it('does not resume a SendMessage call whose end arrived first', () => {
+    const detected: Array<string | undefined> = [];
+    setBackgroundAgentDetectedCallback((_id, resumed) => detected.push(resumed));
+    feed(store, use('a'), launch('a'), notice('a'), use('m', 'SendMessage'), notice('m'), sendResult('m', 'a'));
+    expect([...lead.backgroundAgentToolIds]).toEqual([]);
+    expect(detected.at(-1)).toBeUndefined();
+  });
+
+  it('ends a followed run when this CLI version omits its previously shown count', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    feed(store, use('a'), launch('a'), turn('9.9.9', 1), turn());
+    expect([...lead.backgroundAgentToolIds]).toEqual([]);
+    expect(broadcasts).toContainEqual({ type: 'subagentClear', id: 1, parentToolId: 'a' });
+    expect(log).toHaveBeenCalledWith("[Agent Tycoon] Agent 1 background agent no longer pending by Claude Code's count: a");
+    log.mockRestore();
+  });
+
+  it('keeps unknown and waiting runs, and ignores a count from another version', () => {
+    lead.backgroundAgentToolIds.add('restored');
+    feed(store, use('a'), launch('a'), turn('9.9.9'), turn('9.9.9', 2), notice('a', true), turn('9.9.9'));
+    expect([...lead.backgroundAgentToolIds]).toEqual(['restored', 'a']);
+    feed(store, use('b'), launch('b'), turn('10.0.0'));
+    expect(lead.backgroundAgentToolIds.has('b')).toBe(true);
+  });
+
+  it('clears running on an unpaired wait before a zero-count turn', () => {
+    feed(store, use('a'), launch('a'), turn('9.9.9', 1), notice('other', true), turn());
+    expect([...lead.backgroundAgentToolIds]).toEqual(['a']);
+    expect([...lead.spawnMarks!.running]).toEqual([]);
+  });
+
+  it('matches the re-read after every turn end of a mixed Lead transcript', () => {
+    const lines = [
+      use('a'), use('b'), launch('a'), launch('b'), turn('9.9.9', 2),
+      notice('a'), notice('b', true), turn(),
+      use('m', 'SendMessage'), sendResult('m', 'b'), turn('9.9.9', 1),
+      notice('c'), use('c'), launch('c'), turn('9.9.9', 1),
+      notice('b'), turn(), turn(),
+    ];
+    const prefix: string[] = [];
+    for (const line of lines) {
+      prefix.push(line);
+      feed(store, line);
+      if (!line.includes('turn_duration')) continue;
+      fs.writeFileSync(lead.jsonlFile, prefix.join('\n') + '\n');
+      // The resumed b was waiting and remains live, so recovery needs no sidecar.
+      expect(new Set(lead.backgroundAgentToolIds)).toEqual(new Set(liveBackgroundAgents(lead.jsonlFile, Number.MAX_SAFE_INTEGER, new Map(), [], newSpawnMarks())));
+    }
   });
 });
 

@@ -18,6 +18,7 @@ import * as path from 'node:path';
 import type { ChatAttachment } from '../../../../core/src/messages.js';
 import { normalizeProjectPath } from '../../../../core/src/normalizeProjectPath.js';
 import { excludeLine } from '../engine/codex.js';
+import { parseWorktreeList } from '../engine/git/worktrees.js';
 import {
   attachMax,
   IMAGE_TYPES,
@@ -66,10 +67,7 @@ function worktrees(dir: string): string[] {
     timeout: 5_000,
   });
   if (g.status !== 0) return [];
-  return g.stdout
-    .split('\n')
-    .filter((l) => l.startsWith('worktree '))
-    .map((l) => l.slice('worktree '.length));
+  return parseWorktreeList(g.stdout).map((entry) => entry.path);
 }
 
 /**

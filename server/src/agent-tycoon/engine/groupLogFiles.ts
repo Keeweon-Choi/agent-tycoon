@@ -10,6 +10,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 
 import { GROUP_LOG_GZIP_AFTER_MONTHS } from '../../constants.js';
+import { writeTextAtomic } from '../jsonFile.js';
 
 export const monthOf = (at: number): string => new Date(at).toISOString().slice(0, 7);
 
@@ -50,12 +51,6 @@ export function readSegment(file: string): string | null {
   } catch {
     return null;
   }
-}
-
-function writeFileAtomic(file: string, data: string | Buffer): void {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
 }
 
 /** A record's own time (a post's `at`), or null (a delivery record, a line that is no record). */
@@ -106,7 +101,7 @@ export function splitLegacyLog(dir: string, room: string): void {
     } catch {
       /* none yet */
     }
-    writeFileAtomic(file, `${[...own, ...kept].join('\n')}\n`);
+    writeTextAtomic(file, `${[...own, ...kept].join('\n')}\n`);
   }
   fs.unlinkSync(legacy); // last: until here a rerun starts over from the whole file
 }
@@ -121,7 +116,7 @@ function gzipMonth(file: string): void {
   } catch {
     /* no .gz yet */
   }
-  writeFileAtomic(gz, zlib.gzipSync(old.endsWith(text) ? old : old + text));
+  writeTextAtomic(gz, zlib.gzipSync(old.endsWith(text) ? old : old + text));
   fs.unlinkSync(file);
 }
 

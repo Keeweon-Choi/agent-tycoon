@@ -81,7 +81,7 @@ import { readLeadHistory } from './engine/leadSwap.js';
 import { PROJECT_ID_RE, SESSION_ID_RE } from './engine/registry.js';
 import { readRenewHistory } from './engine/renewals.js';
 import { appendTaskArchive, readTaskArchive } from './engine/tasks.js';
-import { readJson, writeJsonAtomic } from './jsonFile.js';
+import { readJson, writeJsonAtomic, writeTextAtomic } from './jsonFile.js';
 import { levelOf } from './levels.js';
 import { transcriptPath } from './providers/claudeProvider.js';
 import { cacheFile, deleteCache } from './spec/cache.js';
@@ -148,12 +148,6 @@ const holds = (file: string, test: (j: Json) => boolean): boolean => {
   const j = readObj(file);
   return !!j && test(j);
 };
-
-function writeAtomic(file: string, data: string | Buffer): void {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
 
 const list = (dir: string): string[] => {
   try {
@@ -226,7 +220,7 @@ function readdressRoomLogs(home: string, from: string, to: string, dry = false):
     if (!changed) continue;
     found = true;
     if (dry) return true;
-    writeAtomic(file, gz ? zlib.gzipSync(lines.join('\n')) : lines.join('\n'));
+    writeTextAtomic(file, gz ? zlib.gzipSync(lines.join('\n')) : lines.join('\n'));
   }
   return found;
 }

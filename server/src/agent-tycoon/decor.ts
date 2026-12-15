@@ -2,7 +2,7 @@
 import * as fs from 'fs';
 
 import type { FurnitureAsset } from '../../../core/src/assets/manifestUtils.js';
-import { writeJsonAtomic } from './jsonFile.js';
+import { moveAside, writeJsonAtomic } from './jsonFile.js';
 import type { RoomRect } from './layout.js';
 import {
   currentLabel,
@@ -556,12 +556,7 @@ export class DecorStore {
         console.warn(`[agty] decor: ${file} is not a version this build reads; left untouched`);
       }
     } catch {
-      const aside = `${file}.corrupt-${Date.now()}`;
-      try {
-        fs.renameSync(file, aside);
-      } catch {
-        /* file disappeared */
-      }
+      const aside = moveAside(file);
       console.warn(`[agty] decor: invalid JSON moved to ${aside}`);
     }
   }

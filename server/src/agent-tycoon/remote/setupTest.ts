@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
+import { writeTextAtomic } from '../jsonFile.js';
 
 export interface RemoteTestResult {
   ok: boolean;
@@ -100,11 +101,8 @@ function errorWhy(error: unknown): string {
 }
 
 export function saveRemoteTest(configDir: string, result: RemoteTestResult): void {
-  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const target = path.join(configDir, 'remote-test.json');
-  const tmp = `${target}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, target);
+  writeTextAtomic(target, `${JSON.stringify(result, null, 2)}\n`);
 }
 
 export function readRemoteTest(configDir: string): RemoteTestResult | null {

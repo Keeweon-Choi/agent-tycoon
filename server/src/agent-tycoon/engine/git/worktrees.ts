@@ -28,7 +28,7 @@ import * as path from 'path';
 
 import { koText, refused } from '../../../../../core/src/agent-tycoon/serverText.js';
 import type { RepoWorktree } from '../../../../../core/src/messages.js';
-import { readJson, writeJsonAtomic } from '../../jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from '../../jsonFile.js';
 import { checkBranchName, folderOfBranch, MAX_BRANCH_NAME, taskBranch, uniqueBranch } from './branchName.js';
 import type { GitRunner } from './gitRun.js';
 import { READ_ENV, RepoError, usesRepoFilters } from './gitRun.js';
@@ -106,11 +106,7 @@ function loadRecords(file: string): WorktreeRecord[] {
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err;
     console.warn(`[agty repo] ${path.basename(file)} is not valid; moved aside, starting empty`);
-    try {
-      fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-    } catch {
-      /* gone already */
-    }
+    moveAside(file);
     return [];
   }
 }
@@ -189,8 +185,16 @@ async function embeddedRepos(run: GitRunner, wt: string): Promise<string[]> {
 }
 
 /** `git worktree list --porcelain`'s entries: the folder, its branch (null: detached), bare, prunable. */
-export function parseWorktreeList(text: string): Array<{ path: string; branch: string | null; bare: boolean; prunable: boolean }> {
-  const out: Array<{ path: string; branch: string | null; bare: boolean; prunable: boolean }> = [];
+export interface WorktreeListEntry {
+  path: string;
+  branch: string | null;
+  bare: boolean;
+  prunable: boolean;
+}
+
+/** Parse the repository's registered worktrees; callers decide which entries count for their purpose. */
+export function parseWorktreeList(text: string): WorktreeListEntry[] {
+  const out: WorktreeListEntry[] = [];
   for (const block of text.split('\n\n')) {
     const lines = block.split('\n');
     const head = lines.find((l) => l.startsWith('worktree '));
@@ -206,14 +210,18 @@ export function parseWorktreeList(text: string): Array<{ path: string; branch: s
   return out;
 }
 
+/** Return the repository's registered worktrees, or null when git cannot list them; callers choose which entries count. */
+export async function listWorktrees(run: GitRunner, top: string): Promise<WorktreeListEntry[] | null> {
+  const r = await run(top, ['worktree', 'list', '--porcelain'], { env: READ_ENV });
+  return r.code === 0 ? parseWorktreeList(r.stdout.toString('utf-8')) : null;
+}
+
 /** The real paths of the repository's worktrees (`git worktree list --porcelain`). */
 async function registeredWorktrees(run: GitRunner, top: string): Promise<Set<string>> {
-  const r = await run(top, ['worktree', 'list', '--porcelain'], { env: READ_ENV });
   const out = new Set<string>();
-  if (r.code !== 0) return out;
-  for (const line of r.stdout.toString('utf-8').split('\n')) {
-    if (line.startsWith('worktree ')) out.add(realOrSame(line.slice('worktree '.length)));
-  }
+  const entries = await listWorktrees(run, top);
+  if (!entries) return out;
+  for (const entry of entries) out.add(realOrSame(entry.path));
   return out;
 }
 
@@ -724,9 +732,8 @@ export class Worktrees {
   async external(project: ProjectFolder): Promise<RepoWorktree[]> {
     const { run } = this.o;
     const top = await repoRoot(run, project.folder);
-    const r = await run(top, ['worktree', 'list', '--porcelain'], { env: READ_ENV });
-    if (r.code !== 0) return [];
-    const entries = parseWorktreeList(r.stdout.toString('utf-8'));
+    const entries = await listWorktrees(run, top);
+    if (!entries) return [];
     const registered = new Set(entries.map((e) => realOrSame(e.path)));
     const ours = new Set(
       readRecords(this.o.file)

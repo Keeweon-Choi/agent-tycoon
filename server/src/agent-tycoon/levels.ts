@@ -4,10 +4,8 @@
  * a finished job or Codex task. A 환생 is a renew that really started the new
  * conversation. Nothing is guessed or back-filled, so a character starts at Lv 1.
  */
-import * as fs from 'fs';
-
 import type { OfficeLevel, OwnerCounts, OwnerStats } from '../../../core/src/messages.js';
-import { readJson, writeJsonAtomic } from './jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from './jsonFile.js';
 
 export const XP_TURN = 10;
 export const XP_TOOL = 2;
@@ -136,12 +134,7 @@ export class LevelStore {
       raw = readJson(file);
     } catch {
       // Like memos.json and pins.json: keep the bytes aside, then start empty.
-      const aside = `${file}.corrupt-${Date.now()}`;
-      try {
-        fs.renameSync(file, aside);
-      } catch {
-        /* file disappeared */
-      }
+      const aside = moveAside(file);
       console.warn(`[agty] levels: invalid JSON moved to ${aside}`);
       return;
     }

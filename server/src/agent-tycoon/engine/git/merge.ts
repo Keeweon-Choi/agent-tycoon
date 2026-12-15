@@ -25,7 +25,7 @@ import { koText } from '../../../../../core/src/agent-tycoon/serverText.js';
 import type { GitRunner } from './gitRun.js';
 import { READ_ENV, RepoError, usesRepoFilters } from './gitRun.js';
 import { gitMessage, readStatus } from './repoRead.js';
-import { protectedBranches, WORKTREES_DIR } from './worktrees.js';
+import { listWorktrees, protectedBranches, WORKTREES_DIR } from './worktrees.js';
 
 const MERGE_TIMEOUT_MS = 120_000;
 const CONFLICTS_MAX = 50;
@@ -113,14 +113,10 @@ async function rebasing(run: GitRunner, top: string, branch: string): Promise<bo
 
 /** The checkout (path) that has `branch` checked out, if any. */
 async function checkoutOf(run: GitRunner, top: string, branch: string): Promise<string | null> {
-  const r = await run(top, ['worktree', 'list', '--porcelain'], { env: READ_ENV });
-  if (r.code !== 0) throw new RepoError(koText('git_worktrees_unreadable'));
-  let at: string | null = null;
-  for (const line of text(r.stdout).split('\n')) {
-    if (line.startsWith('worktree ')) at = line.slice('worktree '.length);
-    else if (line === `branch refs/heads/${branch}`) return at;
-  }
-  return null;
+  const entries = await listWorktrees(run, top);
+  if (!entries) throw new RepoError(koText('git_worktrees_unreadable'));
+  // ponytail: a worktree on a drive that is not mounted reads as prunable too; its files are then behind its branch when it comes back. Refuse instead if someone keeps worktrees on removable drives.
+  return entries.find((entry) => entry.branch === branch && !entry.prunable)?.path ?? null;
 }
 
 /**

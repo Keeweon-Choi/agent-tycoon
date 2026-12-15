@@ -11,7 +11,7 @@ import type { ProjectFolder } from './repoRead.js';
 import type { TempRepo } from './testRepo.js';
 import { GIT_AVAILABLE, makeTempRepo, recording } from './testRepo.js';
 import type { WorktreeRecord } from './worktrees.js';
-import { readRecords, TASK_PATTERN, Worktrees } from './worktrees.js';
+import { listWorktrees, readRecords, TASK_PATTERN, Worktrees } from './worktrees.js';
 
 // Every test here runs real git processes (a dozen or more each, the diff test a 2.5 MB diff); on a
 // starved CPU (the deploy gate: two nice'd cores) that outlasts the 10 s default while nothing is wrong.
@@ -283,6 +283,39 @@ describe.skipIf(!GIT_AVAILABLE)('worktree status (temp repos)', () => {
       merged: false,
     });
     expect(r.git(['branch', '--list', 'task/x'])).toContain('task/x');
+  });
+
+  it('a nested recorded folder removed by hand remains listed at its recorded path', async () => {
+    const { wt, project, dir } = setup();
+    const integ = await wt.create(project, 'integ');
+    const codex = await wt.create({ name: project.name, folder: dir('integ') }, 'codex');
+    fs.rmSync(codex.path, { recursive: true, force: true });
+    expect(await wt.list(project)).toEqual([
+      {
+        task: 'integ',
+        path: integ.path,
+        branch: integ.branch,
+        base: integ.base,
+        created: integ.created,
+        exists: true,
+        ahead: 0,
+        behind: 0,
+        dirty: 0,
+        merged: true,
+      },
+      {
+        task: 'codex',
+        path: codex.path,
+        branch: codex.branch,
+        base: codex.base,
+        created: codex.created,
+        exists: false,
+        ahead: 0,
+        behind: 0,
+        dirty: 0,
+        merged: true,
+      },
+    ]);
   });
 
   it('one made from inside another worktree (main → integ → codex): its own folder and base, found and removed', async () => {
@@ -961,6 +994,23 @@ describe.skipIf(!GIT_AVAILABLE)('W2 fix 3: no worktree without its record', () =
 });
 
 describe.skipIf(!GIT_AVAILABLE)('external worktrees (DEVROOM-SIDEBAR, temp repos)', () => {
+  it('lists porcelain entries with their branch, bare and prunable states', async () => {
+    const { r } = setup();
+    const branch = path.join(r.root, 'branch');
+    const detached = path.join(r.root, 'detached');
+    const removed = path.join(r.root, 'removed');
+    r.git(['worktree', 'add', '-q', branch, '-b', 'dev']);
+    r.git(['worktree', 'add', '-q', '--detach', detached]);
+    r.git(['worktree', 'add', '-q', removed, '-b', 'gone']);
+    fs.rmSync(removed, { recursive: true, force: true });
+    expect(await listWorktrees(r.run, r.folder)).toEqual([
+      { path: r.folder, branch: 'main', bare: false, prunable: false },
+      { path: branch, branch: 'dev', bare: false, prunable: false },
+      { path: detached, branch: null, bare: false, prunable: false },
+      { path: removed, branch: 'gone', bare: false, prunable: true },
+    ]);
+  });
+
   it('lists the worktrees git has and the engine did not make, read against the main branch', async () => {
     const { r, wt, project, dir } = setup();
     await wt.create(project, 'ours');

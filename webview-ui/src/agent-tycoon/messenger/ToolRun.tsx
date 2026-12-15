@@ -23,6 +23,7 @@ export function ToolRun({
   return (
     <>
       <details
+        data-touch-compact
         open={shown}
         onToggle={(e) => setOpen(e.currentTarget.open)}
         className={`${FACE_GUTTER_LEFT} ${AGENT_GUTTER_RIGHT} text-xs text-text-muted`}

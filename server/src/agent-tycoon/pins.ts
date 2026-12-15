@@ -1,8 +1,6 @@
 /** The conversations pinned to the top of the messenger (U-30), in ~/.config/agent-tycoon/pins.json. */
-import * as fs from 'fs';
-
 import type { PinnedConversations } from '../../../core/src/messages.js';
-import { readJson, writeJsonAtomic } from './jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from './jsonFile.js';
 
 export const PIN_MAX = 200;
 const KEY_MAX = 200;
@@ -21,11 +19,7 @@ export class PinStore {
       const raw = (readJson(file) as { keys?: unknown } | null)?.keys;
       if (Array.isArray(raw)) this.keys = raw.filter((k): k is string => typeof k === 'string');
     } catch {
-      try {
-        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-      } catch {
-        /* file disappeared */
-      }
+      moveAside(file);
     }
   }
 

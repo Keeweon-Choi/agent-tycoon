@@ -65,7 +65,7 @@ import {
   clearPermission,
   forgetSpawns,
 } from './timerManager.js';
-import { getHookProvider, processTranscriptLine } from './transcriptParser.js';
+import { getHookProvider, newSpawnMarks, processTranscriptLine } from './transcriptParser.js';
 import type { AgentState } from './types.js';
 
 /** Dismissal tracker instance. Set once at startup via setDismissalTracker().
@@ -592,6 +592,7 @@ export function recoverBackgroundAgents(
   leadId: number,
   agents: AgentStateStore,
   now = Date.now(),
+  resumedTask?: string,
 ): boolean {
   if (!teamProvider) return false;
   const lead = agents.get(leadId);
@@ -604,7 +605,8 @@ export function recoverBackgroundAgents(
       (e) =>
         e.toolUseId &&
         !lead.backgroundAgentToolIds.has(e.toolUseId) &&
-        isRunningSpawn(e.jsonlPath, e.finished, now),
+        ((resumedTask !== undefined && path.basename(e.jsonlPath) === `agent-${resumedTask}.jsonl`) ||
+          isRunningSpawn(e.jsonlPath, e.finished, now)),
     );
   if (running.length === 0) return false;
   // T-237: the Lead's own transcript is the authority on an end it already holds (before the point this
@@ -625,6 +627,9 @@ export function recoverBackgroundAgents(
       hookProvider?.formatToolStatus(toolName, { description: entry.description }) ??
       `Subtask: ${entry.description ?? ''}`;
     lead.backgroundAgentToolIds.add(toolId);
+    if (resumedTask !== undefined && path.basename(entry.jsonlPath) === `agent-${resumedTask}.jsonl`) {
+      (lead.spawnMarks ??= newSpawnMarks()).running.add(toolId);
+    }
     lead.activeToolIds.add(toolId);
     lead.activeToolStatuses.set(toolId, status);
     lead.activeToolNames.set(toolId, toolName);

@@ -14,6 +14,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { type Coded, koText, type Refused, refused } from '../../../core/src/agent-tycoon/serverText.js';
+import { moveAside, writeTextAtomic } from './jsonFile.js';
 
 /** The 1-9 keys reach every floor. */
 export const MAX_FLOORS = 9;
@@ -239,22 +240,15 @@ export function loadBuilding(file: string): BuildingData {
   }
   const b = parseBuilding(text);
   if (b) return b;
-  const aside = `${file}.corrupt-${Date.now()}`;
-  try {
-    fs.renameSync(file, aside);
-  } catch {
-    /* gone already */
-  }
+  const aside = moveAside(file);
   console.warn(`[agty] ${path.basename(file)} is not a building; moved to ${aside}, one floor`);
   return defaultBuilding();
 }
 
 export function saveBuilding(file: string, b: BuildingData): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(b, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    writeTextAtomic(file, `${JSON.stringify(b, null, 2)}\n`);
   } catch (err) {
     fs.rmSync(tmp, { force: true });
     throw err;

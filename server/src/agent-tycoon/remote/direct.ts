@@ -29,6 +29,7 @@ import * as tls from 'tls';
 
 import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
 import { directSockets } from '../auth.js';
+import { writeTextAtomic } from '../jsonFile.js';
 import type { AlpnChallenges, Certificate, DuckDns, Issuer } from './acme.js';
 import { classifyNat, isPublicIpv4, type NatVerdict, relayCommands } from './net.js';
 import type { Gateway, PortMapping } from './upnp.js';
@@ -288,10 +289,7 @@ export class DirectConnector {
   }
 
   private save(): void {
-    fs.mkdirSync(this.deps.dir, { recursive: true, mode: 0o700 });
-    const tmp = this.file(`state.json.${process.pid}.tmp`);
-    fs.writeFileSync(tmp, `${JSON.stringify(this.state, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, this.file('state.json'));
+    writeTextAtomic(this.file('state.json'), `${JSON.stringify(this.state, null, 2)}\n`);
   }
 
   private readCertificate(slot: 'name' | 'ip' = 'name'): { key: string; cert: string } | null {
@@ -318,15 +316,12 @@ export class DirectConnector {
   }
 
   private writeCertificate(slot: 'name' | 'ip', certificate: Certificate): void {
-    fs.mkdirSync(this.deps.dir, { recursive: true, mode: 0o700 });
     const prefix = slot === 'ip' ? 'ip-cert' : 'cert';
     for (const [name, body] of [
       [`${prefix}.key`, certificate.key],
       [`${prefix}.pem`, certificate.cert],
     ]) {
-      const tmp = this.file(`${name}.${process.pid}.tmp`);
-      fs.writeFileSync(tmp, body, { mode: 0o600 });
-      fs.renameSync(tmp, this.file(name));
+      writeTextAtomic(this.file(name), body);
     }
   }
 

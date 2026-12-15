@@ -49,7 +49,7 @@ import {
   CODEX_USAGE_PROBE_TIMEOUT_MS,
 } from '../constants.js';
 import { PALETTE_COUNT } from '../constants.js';
-import { getHookProvider } from '../transcriptParser.js';
+import { getHookProvider, newSpawnMarks } from '../transcriptParser.js';
 import { findClaude, findUvx } from './agentCli.js';
 import { AgentLatest } from './agentLatest.js';
 import { specReads } from './agentSpecReads.js';
@@ -1195,7 +1195,12 @@ export class Office {
     if (!a?.jsonlFile) return null;
     if (this.spawnsRead.get(a.id) !== a.jsonlFile) {
       const tasks = (a.backgroundTaskIds ??= new Map());
-      for (const t of liveBackgroundAgents(a.jsonlFile, undefined, tasks)) a.backgroundAgentToolIds.add(t);
+      const m = newSpawnMarks();
+      for (const t of liveBackgroundAgents(a.jsonlFile, undefined, tasks, [], m)) a.backgroundAgentToolIds.add(t);
+      const marks = (a.spawnMarks ??= newSpawnMarks());
+      for (const t of m.running) marks.running.add(t);
+      marks.countedBy ??= m.countedBy;
+      marks.pending ??= m.pending;
       this.spawnsRead.set(a.id, a.jsonlFile);
     }
     if (a.backgroundAgentToolIds.size === 0) return [];

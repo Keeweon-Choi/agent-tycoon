@@ -108,8 +108,8 @@ export class AgentRuntime {
     // -> teammate character, unnamed -> shadow-watched sub-agent), remove when
     // the completion queue-operation lands on the lead.
     // A resumed spawn (SendMessage) has no launch to parse: recover it first.
-    setBackgroundAgentDetectedCallback((leadId) => {
-      recoverBackgroundAgents(leadId, this.store);
+    setBackgroundAgentDetectedCallback((leadId, resumedTask) => {
+      recoverBackgroundAgents(leadId, this.store, Date.now(), resumedTask);
       scanForBackgroundAgentFiles(
         leadId,
         this.store,

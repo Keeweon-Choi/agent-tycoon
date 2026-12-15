@@ -1,6 +1,20 @@
 import type { CompactionRecord, ContextLimitBasis } from '../../core/src/messages.js';
 import type { CompactPoint } from './contextUsage.js';
 
+/** What the spawn rule remembers beside the live set, one per transcript. */
+export interface SpawnMarks {
+  /** Live launches or resumes covered by Claude Code's own count. */
+  running: Set<string>;
+  /** Tool use ids named by an end notice before their launch or resume. */
+  early: Set<string>;
+  /** Waiting notices read before their launch; the later launch is live but not running. */
+  waiting: Set<string>;
+  /** The CLI version that has written a pending count in this transcript. */
+  countedBy?: string;
+  /** Newest turn-end count, or undefined until this version has shown the field. */
+  pending?: number;
+}
+
 export interface AgentState {
   id: number;
   sessionId: string;
@@ -27,6 +41,7 @@ export interface AgentState {
   /** Task id (a notice's `<task-id>`) -> the background spawn tool id it pairs with, so a notice
    *  without `<tool-use-id>` still ends its spawn (endedSpawns). Transient, lazily created. */
   backgroundTaskIds?: Map<string, string>;
+  spawnMarks?: SpawnMarks;
   isWaiting: boolean;
   permissionSent: boolean;
   /** WAITING-PERSIST: the main turn ended on a question to the person (its last assistant text

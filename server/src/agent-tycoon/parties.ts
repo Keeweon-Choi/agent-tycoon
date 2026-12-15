@@ -3,8 +3,6 @@
  * so the desktop app and the phone see the same ones. The default party (everyone) is the screen's own and
  * never stored. Tiny data, written only on a change.
  */
-import * as fs from 'fs';
-
 import {
   PARTY_DEFAULT_ID,
   PARTY_ID_MAX,
@@ -14,7 +12,7 @@ import {
   PARTY_NAME_MAX,
 } from '../../../core/src/constants.js';
 import type { Parties, Party } from '../../../core/src/messages.js';
-import { readJson, writeJsonAtomic } from './jsonFile.js';
+import { moveAside, readJson, writeJsonAtomic } from './jsonFile.js';
 
 const str = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 
@@ -43,11 +41,7 @@ export class PartyStore {
       const got = cleanParties((readJson(file) as { parties?: unknown } | null)?.parties ?? []);
       if (typeof got !== 'string') this.parties = got;
     } catch {
-      try {
-        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-      } catch {
-        /* file disappeared */
-      }
+      moveAside(file);
     }
   }
 
