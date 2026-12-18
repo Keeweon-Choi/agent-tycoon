@@ -1,7 +1,8 @@
 /**
  * The office messenger's server side (T-0043): one TranscriptTail per lead,
- * at most MAX_TAILS per daemon (leads with an open conversation first), and
- * the conversations each client has open, at most MAX_OPEN_PER_CLIENT. A lead past
+ * at most MAX_TAILS per daemon (leads with an open conversation first, and every open one
+ * even when they are more), and the conversations each client has open, at most
+ * MAX_OPEN_PER_CLIENT. A lead past
  * the tails is listed from a look at its transcript's end, again when it changes (T-186).
  *
  * poll() runs only while someone watches (the office's wake/sleep): each tail
@@ -14,6 +15,7 @@ import * as fs from 'fs';
 import { plainText } from '../../../core/src/agent-tycoon/plainText.js';
 import { cutAsked, stripQuestionTags, whatItAsks } from '../../../core/src/agent-tycoon/questionTag.js';
 import { koText, refused } from '../../../core/src/agent-tycoon/serverText.js';
+import { MESSENGER_OPEN_MAX } from '../../../core/src/constants.js';
 import type {
   ChatItem,
   ChatLibraryFile,
@@ -35,7 +37,7 @@ import {
   TranscriptTail,
 } from './transcriptView.js';
 
-export const MAX_OPEN_PER_CLIENT = 4;
+export const MAX_OPEN_PER_CLIENT = MESSENGER_OPEN_MAX;
 export const MAX_TAILS = 12;
 const PREVIEW_MAX = 80;
 /** T-242: a question's words in the notice window (about four lines of its bubble). */
@@ -434,10 +436,11 @@ export class Conversations {
   poll(): void {
     const leads = this.leads();
     const opened = new Set([...this.open.values()].flatMap((s) => [...s]));
-    const tailed = [
-      ...leads.filter((l) => opened.has(l.agentId)),
-      ...leads.filter((l) => !opened.has(l.agentId)),
-    ].slice(0, MAX_TAILS);
+    const openLeads = leads.filter((l) => opened.has(l.agentId));
+    const tailed = [...openLeads, ...leads.filter((l) => !opened.has(l.agentId))].slice(
+      0,
+      Math.max(MAX_TAILS, openLeads.length),
+    );
     const keep = new Set(tailed.map((l) => l.key));
     for (const key of this.tails.keys())
       if (!keep.has(key)) {

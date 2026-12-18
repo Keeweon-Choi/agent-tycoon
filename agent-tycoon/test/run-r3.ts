@@ -95,10 +95,13 @@ async function main() {
     // ── Desktop ──
     {
       const { page, section } = await open(DESKTOP);
-      const text = (await section.textContent()) ?? '';
-      check(text.includes('WSL: Ubuntu 실행 중') && text.includes('사무실: 실행 중'), 'WSL and the daemon are shown separately');
-      check(text.includes('서비스: agent-tycoon (systemd)') && text.includes('linger: 꺼짐'), 'the service and linger are shown');
-      check(text.includes('항상 켜기') && text.includes('lead-a'), 'the always-on agent is listed under 복구');
+      const facts_ = section.getByTestId('start-policy-facts');
+      await section.getByTestId('start-policy-more').click();
+      const text = (await facts_.textContent()) ?? '';
+      check(text.includes('Ubuntu · systemd 켜짐') && text.includes('0.0.0-test'), 'WSL and the daemon are shown separately (자세히)');
+      check(text.includes('systemd 사용자 서비스 (agent-tycoon)') && text.includes('sudo loginctl enable-linger owner'), 'the service and linger are shown');
+      check(text.includes('lead-a'), 'the always-on agent is listed under 항상 켜기');
+      await section.getByTestId('start-policy-change').click();
       check((await section.locator('[data-policy="on-demand"][aria-pressed="true"]').count()) === 1, 'the current policy is on-demand');
       await shot(page, 'r3-settings-desktop', 'start-policy-option');
 
@@ -107,17 +110,17 @@ async function main() {
       check(!facts().calls, 'choosing 항상 실행 asks about linger before calling the manager');
       await shot(page, 'r3-linger-ask-desktop', 'start-policy-linger-ask');
 
-      await section.getByRole('button', { name: 'linger 없이' }).click();
-      await section.getByTestId('start-policy-no-linger').waitFor();
+      await section.getByRole('button', { name: '켜지 않고 항상 실행' }).click();
+      await section.getByTestId('start-policy-linger-fix').waitFor();
       check(JSON.stringify(facts().calls) === JSON.stringify([['/fake/manager.mjs', 'start-policy', 'always', '--no-linger', '--root', '/fake/agent-tycoon']]),
         'without linger: the manager is called with --no-linger');
-      check((await section.getByTestId('start-policy-no-linger').textContent())?.includes('sudo loginctl enable-linger owner'), 'the by-hand linger command is shown');
-      check((await section.textContent())?.includes('agent-tycoon-wsl-Ubuntu 있음'), 'the logon task is registered');
-      await shot(page, 'r3-always-no-linger-desktop', 'start-policy-no-linger');
+      check((await section.getByTestId('start-policy-boot').textContent())?.includes('WSL 창을 다 닫으면 사무실도 꺼져요'), 'the second line says what no linger means');
+      check((await facts_.textContent())?.includes('agent-tycoon-wsl-Ubuntu 있음'), 'the logon task is registered');
+      await shot(page, 'r3-always-no-linger-desktop', 'start-policy-boot');
 
-      await section.getByTestId('start-policy-no-linger').getByRole('button', { name: 'linger 켜기' }).click();
-      await section.getByTestId('start-policy-linger-ask').getByRole('button', { name: 'linger 켜기' }).click();
-      await section.getByText('linger: 켜짐 (Agent Tycoon 이 켰어요)').waitFor({ timeout: 10_000 });
+      await section.getByTestId('start-policy-linger-fix').click();
+      await section.getByTestId('start-policy-linger-ask').getByRole('button', { name: '켜고 항상 실행' }).click();
+      await facts_.getByText('켜짐 (Agent Tycoon이 켰어요)').waitFor({ timeout: 10_000 });
       check(facts().calls?.at(-1)?.includes('--linger'), 'after consent the manager gets --linger');
       await shot(page, 'r3-always-linger-desktop', 'start-policy-option');
       await page.context().close();
@@ -126,11 +129,12 @@ async function main() {
     // ── Phone ──
     {
       const { page, section } = await open(PHONE);
+      await section.getByTestId('start-policy-change').click();
       check((await section.locator('[data-policy="always"][aria-pressed="true"]').count()) === 1, 'phone: the policy set on the desktop shows');
       await shot(page, 'r3-settings-phone', 'start-policy-option');
       await section.locator('[data-policy="manual"]').click();
       await section.getByTestId('start-policy-note').waitFor({ timeout: 10_000 });
-      check(facts().record.startPolicy === 'manual' && !facts().record.linger, 'phone: 수동 is applied (our linger is undone by the manager)');
+      check(facts().record.startPolicy === 'manual' && !facts().record.linger, 'phone: 직접 켜기 is applied (our linger is undone by the manager)');
       await shot(page, 'r3-manual-phone', 'start-policy-note');
       await page.context().close();
     }

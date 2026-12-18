@@ -12,7 +12,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  accessCard,
   assertPortFree,
+  chooseWay,
   type Daemon,
   launchBrowser,
   makeFakeHome,
@@ -47,6 +49,8 @@ const LINUX = {
   wsl: null,
   setup: {
     ...base, wslMode: null, platform: 'linux',
+    // The scan's SSH server, as remote/index.ts hands it to the SSH page's plan (its laptop line).
+    sshFound: true, sshHost: '192.168.0.5', sshPort: 22, sshUser: 'user',
     firewall: { kind: 'ufw', add: [`sudo ufw allow ${port}/tcp`, `sudo ufw allow ${directPort}/tcp`], ready: false, confirm: true },
   },
   existing: [
@@ -61,6 +65,7 @@ const WSL = {
   wsl: 'nat',
   setup: {
     ...base, natKind: 'unknown', wslMode: 'nat', platform: 'wsl',
+    sshFound: true, sshHost: '192.168.0.12', sshPort: 2233, sshUser: 'user',
     wslInstructions: `netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=443 connectaddress=127.0.0.1 connectport=${directPort}\nRemove-NetFirewallRule -Name agent-tycoon-443 -ErrorAction SilentlyContinue; New-NetFirewallRule -Name agent-tycoon-443 -DisplayName "agent-tycoon 443" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow`,
   },
   existing: [
@@ -111,12 +116,24 @@ async function main() {
       writeFacts(platform);
       for (const [form, opts] of [['desktop', DESKTOP], ['phone', PHONE]] as const) {
         const page = await open(opts);
-        const existing = page.getByTestId('access-existing');
-        await existing.waitFor({ timeout: 15_000 });
-        check((await existing.textContent())?.includes(sshText), `${name} ${form}: the SSH already there, with its laptop line`);
-        await shot(page, `${name}-existing-${form}`, 'access-existing');
-        const direct = page.getByTestId('access-card-direct');
-        await direct.getByRole('button', { name: '이걸로 열기' }).click();
+        // T-342: the read-only scan shows as row states (SSH, Tailscale); the rare rows sit behind 더 보기.
+        await page.getByTestId('access-more').click();
+        const sshState = page.getByTestId('access-state-ssh');
+        await sshState.getByText('이 PC에 있어요').waitFor({ timeout: 15_000 });
+        check(true, `${name} ${form}: the SSH already there shows on its row`);
+        if (name === 'linux') {
+          const tailState = page.getByTestId('access-state-tailscale');
+          await tailState.getByText('이 PC에 있어요').waitFor();
+          check(true, `${name} ${form}: the Tailscale already logged in shows on its row`);
+        }
+        await shot(page, `${name}-existing-${form}`, 'access-state-ssh');
+        // The scan's box is gone; the SSH page shows its laptop line, with this platform's SSH port and host.
+        const ssh = accessCard(page, 'ssh');
+        await (await chooseWay(page, 'ssh', 'SSH')).click();
+        await ssh.getByText(sshText, { exact: false }).first().waitFor({ timeout: 15_000 });
+        check(true, `${name} ${form}: the SSH page has the laptop line`);
+        const direct = accessCard(page, 'direct');
+        await (await chooseWay(page, 'direct', '직접 열기')).click();
         await direct.getByText(expectStep).waitFor({ timeout: 15_000 });
         check(true, `${name} ${form}: direct stops at "${expectStep}"`);
         // ufw cannot be read without root: the person says they ran it. Windows' relay re-checks by itself.

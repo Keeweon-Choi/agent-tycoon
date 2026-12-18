@@ -19,11 +19,16 @@ import * as path from 'path';
 
 import { configDirectory } from '../../server/src/agent-tycoon/configPath.js';
 import {
+  accessCard,
   assertPortFree,
+  chooseWay,
   type Daemon,
   hostToken,
   launchBrowser,
+  localSwitch,
   makeFakeHome,
+  openAccess,
+  openWay,
   REPO_ROOT,
   sparePort,
   startDaemon,
@@ -154,30 +159,7 @@ async function main() {
       })
     ).json()) as { connector: string; start: boolean };
   const loginLink = async () => (await daemon!.loginUrl()).replace('127.0.0.1', 'localhost');
-  const card = (page: Page, id: string) => page.getByTestId(`access-card-${id}`);
-  /** T-342: each way has its own page; the rare ones sit behind 더 보기. Opens `id`'s page from the zones. */
-  const openWay = async (page: Page, id: string) => {
-    if (await page.getByTestId('access-back').isVisible()) await page.getByTestId('access-back').click();
-    const more = page.getByTestId('access-more');
-    if (!(await card(page, id).isVisible()) && (await more.isVisible())) await more.click();
-    await card(page, id).click();
-    await page.getByTestId('access-back').waitFor();
-  };
-  const choose = async (page: Page, id: string, title: string) => {
-    if (!(await page.getByTestId('access-back').isVisible()) || !(await card(page, id).isVisible())) await openWay(page, id);
-    return card(page, id).getByRole('button', { name: `${title} — 이걸로 열기` });
-  };
-  const localSwitch = async (page: Page) => {
-    await openWay(page, 'local');
-    return card(page, 'local').getByRole('button', { name: LOCAL_SWITCH });
-  };
-  const openAccess = async (page: Page) => {
-    await topBarButton(page, '설정');
-    await page.getByRole('tab', { name: '접속', exact: true }).click();
-    // The phone's 접속 tab holds the zones itself; a PC opens the window.
-    if (await page.getByTestId('access-option').isVisible()) await page.getByTestId('access-option').getByRole('button', { name: '열기' }).click();
-    await page.getByTestId('access-panel').getByTestId('access-current').waitFor();
-  };
+  const card = accessCard;
 
   try {
     daemon = startDaemon(fake, port, ['--no-terminal', '--allow-actions'], {
@@ -203,7 +185,7 @@ async function main() {
     await shot(host, 'start-desktop');
     for (const [id, title] of choices) {
       if (id === 'local') await (await localSwitch(host)).waitFor();
-      else await (await choose(host, id, title)).waitFor();
+      else await (await chooseWay(host, id, title)).waitFor();
       check(true, `start screen: ${title} page and named opener`);
     }
     await openWay(host, 'funnel');
@@ -214,7 +196,7 @@ async function main() {
 
     // ── 2. A refused card says why, and suggests the viable route. ──
     const direct = card(host, 'direct');
-    await (await choose(host, 'direct', '직접 열기')).click();
+    await (await chooseWay(host, 'direct', '직접 열기')).click();
     await direct.getByText('통신사 CGNAT에서는 공유기 직결 주소로 들어올 수 없어요.').first().waitFor();
     check(
       await direct.getByRole('button', { name: 'Tailscale 보기' }).isVisible(),
@@ -261,11 +243,20 @@ async function main() {
       'an outside device is refused when setup is read-only',
     );
 
-    // ── 5. The compact access panel still fits a phone. ──
+    // ── 5. The phone's access page (T-351) still fits a phone, its ways one tap away. ──
     const phone = await open(PHONE);
     await phone.goto(await loginLink());
     await topBarReady(phone, 20_000);
     await openAccess(phone);
+    // T-351: the phone's page is about this phone; the ways are the PC's, folded behind 방법 보기.
+    const phonePanel = phone.getByTestId('access-panel');
+    check(await phonePanel.getByRole('heading', { name: '이 폰', exact: true }).isVisible(), 'the phone page starts with 이 폰');
+    check(
+      await phonePanel.getByTestId('access-on-pc').getByText('접속 방식은 PC에서 바꿔요').isVisible(),
+      'the phone says the access method is changed on the PC',
+    );
+    check((await card(phone, 'direct').count()) === 0, 'the ways are folded on the phone');
+    await phonePanel.getByTestId('access-ways-open').click();
     await card(phone, 'direct').scrollIntoViewIfNeeded();
     await shot(phone, 'access-phone');
     const width = await phone.evaluate(() => document.documentElement.scrollWidth);
@@ -380,7 +371,7 @@ async function main() {
     await topBarReady(strict, 20_000);
     await openAccess(strict);
     const prompt = strict.getByTestId('stepup-prompt');
-    await (await choose(strict, 'direct', '직접 열기')).click();
+    await (await chooseWay(strict, 'direct', '직접 열기')).click();
     await prompt.waitFor({ timeout: 10_000 });
     check(true, 'a cookie-only page trying to open "직접 열기" gets the step-up prompt');
     await shot(strict, 'stepup-prompt-desktop');

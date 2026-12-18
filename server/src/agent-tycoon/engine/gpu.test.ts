@@ -29,6 +29,7 @@ import {
   gpuProcessesFromFile,
   GpuQueue,
   gpuRun,
+  gpuRunCommand,
   noThresholdHolders,
   ownerStart,
   ownGpuDir,
@@ -171,6 +172,24 @@ const gpuEvents = (h: string) =>
   events(h)
     .filter((e) => String(e.type).startsWith('gpu_'))
     .map((e) => `${String(e.type)}${e.reason ? `:${String(e.reason)}` : ''}`);
+
+describe('gpu run command', () => {
+  it.skipIf(process.platform === 'win32')('hands every argument unchanged to bash', () => {
+    const cmd = gpuRunCommand(['printf', '[%s]\\n', 'a b', 'c(d)', 'e&f', "it's", '$HOME', '*']);
+    const result = spawnSync('bash', ['-c', cmd], { encoding: 'utf8' });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("[a b]\n[c(d)]\n[e&f]\n[it's]\n[$HOME]\n[*]\n");
+  });
+
+  it('keeps one shell command string unchanged', () => {
+    expect(gpuRunCommand(['echo a && echo b'])).toBe('echo a && echo b');
+  });
+
+  it('keeps the legacy Windows joining behavior', () => {
+    expect(gpuRunCommand(['a b', 'c'], 'win32')).toBe('a b c');
+  });
+});
 
 describe('queue folder and config', () => {
   it('gpu.json dir > our own folder', () => {

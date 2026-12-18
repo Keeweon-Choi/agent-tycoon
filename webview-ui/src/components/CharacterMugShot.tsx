@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 import {
   CLASSIC_FIGURE_RISE,
@@ -12,6 +12,7 @@ import {
 /** A classic frame's half width, and the world px a taller figure's crop leaves over its head. */
 const FRAME_HALF_W = 8;
 const MUGSHOT_HEAD_MARGIN = 1;
+import { canvasGeneration, onCanvasGeneration } from '../office/sprites/canvasLoss.js';
 import type { Picture } from '../office/sprites/pictureBudget.js';
 import { getCachedSprite } from '../office/sprites/spriteCache.js';
 import {
@@ -63,6 +64,8 @@ export function CharacterMugShot({
   size = MUGSHOT_DISPLAY_PX,
 }: CharacterMugShotProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // T-366: drawn once, so drawn again when the page's canvases may have lost their pixels
+  const generation = useSyncExternalStore(onCanvasGeneration, canvasGeneration);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -102,7 +105,7 @@ export function CharacterMugShot({
       : [MUGSHOT_CROP_LEFT_COL, MUGSHOT_CROP_TOP_ROW];
     if (lift) ctx.imageSmoothingEnabled = true;
     drawCrop(ctx, full, cropX * MUGSHOT_RENDER_ZOOM, cropY * MUGSHOT_RENDER_ZOOM, side * k, side);
-  }, [palette, hueShift]);
+  }, [palette, hueShift, generation]);
 
   return (
     <canvas

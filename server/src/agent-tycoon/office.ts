@@ -1249,6 +1249,7 @@ export class Office {
           managerPath: path.join(copy.repoRoot, 'agent-tycoon', 'install', 'manager.mjs'),
           version: copy.managed.version,
         },
+        this.host.distro ?? null,
       ),
     );
   }

@@ -1,5 +1,5 @@
 /**
- * O6 check: the 접속 방식 screen has a "직접 쓰는 주소 (HTTPS·VPN)" card. An
+ * O6 check: the 접속 방식 screen has a "내 주소" way (T-342: its own page, behind 더 보기). An
  * address is checked when saved (the daemon asks <address>/api/health and wants
  * its own identity proof back): this daemon -> ok and the registration/invite
  * address becomes it; another service, a closed port and a TLS mismatch each
@@ -15,13 +15,16 @@ import * as http from 'http';
 import * as path from 'path';
 
 import {
+  accessCard,
   assertPortFree,
+  hostToken,
   launchBrowser,
   makeFakeHome,
+  openAccess,
+  openWay,
   REPO_ROOT,
   sparePort,
   startDaemon,
-  topBarButton,
   topBarReady,
   type Daemon,
 } from '../../server/src/agent-tycoon/testHome.js';
@@ -98,22 +101,20 @@ async function main() {
     await page.evaluate(() => document.fonts.load("16px 'FS Pixel Sans'", '가'));
     await page.screenshot({ path: path.join(OUT, `${name}.png`) });
   };
-  const token = () => fs.readFileSync(path.join(fake.home, '.pixel-agents/standalone-token'), 'utf8').trim();
+  const token = () => hostToken(fake.home) ?? '';
   const status = async () =>
     (await (await fetch(`http://127.0.0.1:${port}/api/agty/connector`, { headers: { authorization: `Bearer ${token()}` } })).json()) as {
       canonicalUrl: string;
       custom: { url: string; active: boolean; preferred: boolean } | null;
     };
   const loginLink = async () => (await daemon!.loginUrl()).replace('127.0.0.1', 'localhost');
-  const openAccess = async (page: Page) => {
-    await topBarButton(page, '설정');
-    await page.getByRole('tab', { name: '접속', exact: true }).click();
-    await page.getByTestId('access-option').getByRole('button', { name: '열기' }).click();
-    await page.getByTestId('access-panel').getByTestId('access-current').waitFor();
-    await page.getByTestId('access-card-custom').scrollIntoViewIfNeeded();
+  /** 설정 → 접속, then the 내 주소 page (behind 더 보기). */
+  const openCustom = async (page: Page) => {
+    await openAccess(page);
+    await openWay(page, 'custom');
   };
   const save = async (page: Page, address: string) => {
-    const card = page.getByTestId('access-card-custom');
+    const card = accessCard(page, 'custom');
     await card.getByTestId('custom-input').fill(address);
     await card.getByTestId('custom-save').click();
     return card;
@@ -136,9 +137,9 @@ async function main() {
       undefined,
       { timeout: 20_000 },
     );
-    await openAccess(host);
-    const card = host.getByTestId('access-card-custom');
-    check((await card.textContent())?.includes('직접 쓰는 주소 (HTTPS·VPN)'), 'the custom address card is on the access screen');
+    await openCustom(host);
+    const card = accessCard(host, 'custom');
+    check((await card.textContent())?.includes('내 주소'), 'the custom address page is on the access screen');
     await shot(host, 'card-empty-desktop');
     await save(host, 'http://example.com');
     await card.getByTestId('custom-error').waitFor();
@@ -184,10 +185,10 @@ async function main() {
     const phone = await open(PHONE);
     await phone.goto(await loginLink());
     await topBarReady(phone, 20_000);
-    await openAccess(phone);
+    await openCustom(phone);
     await shot(phone, 'ok-phone');
     check((await phone.evaluate(() => document.documentElement.scrollWidth)) <= 393, 'no horizontal scroll on the phone');
-    const phoneCard = phone.getByTestId('access-card-custom');
+    const phoneCard = accessCard(phone, 'custom');
     await phoneCard.getByTestId('custom-remove').click();
     await phoneCard.getByText('설정 안 됨').waitFor();
     now = await status();

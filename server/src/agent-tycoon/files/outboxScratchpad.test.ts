@@ -109,7 +109,9 @@ it('allows the record whose own 3-byte character is split by the chunk boundary'
   const pad = sessionPad();
   const file = png('a.png', pad);
   const rec = Buffer.from(record(environment(pad, { note: '\uAC00'.repeat(200) })));
-  const start = MIB - Math.floor(rec.length / 2) - 1;
+  // The 101st of the 200 characters starts on the last byte of chunk one. The record names the scratchpad, so the
+  // characters' alignment moved with the temp path's length (12-18: macOS's /var/folders put one wholly in chunk one).
+  const start = MIB - 1 - (rec.indexOf(Buffer.from('\uAC00')) + 3 * 100);
   const buf = Buffer.concat([Buffer.from(noise(start)), rec]);
   const hangul = buf.indexOf(Buffer.from('\uAC00'), MIB - 3);
   expect(hangul).toBeGreaterThan(MIB - 3);

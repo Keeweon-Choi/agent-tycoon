@@ -179,6 +179,48 @@ export async function topBarButton(page: Page, name: string, timeout?: number): 
   await page.getByTestId('hud-menu-list').getByRole('button', { name, exact: true }).click({ timeout });
 }
 
+/** T-342: the access screen's row (the zones) or page (a way's own) for `id`. */
+export const accessCard = (page: Page, id: string) => page.getByTestId(`access-card-${id}`);
+
+/** T-342: each way has its own page; the rare ones sit behind 더 보기 (T-351: and on the phone behind 방법 보기). Opens `id`'s page from the zones. */
+export async function openWay(page: Page, id: string): Promise<void> {
+  if (await page.getByTestId('access-back').isVisible())
+    await page.getByTestId('access-back').click();
+  // T-351: on the phone the ways sit behind 방법 보기.
+  const ways = page.getByTestId('access-ways-open');
+  if ((await ways.isVisible()) && (await ways.getAttribute('aria-expanded')) !== 'true') await ways.click();
+  const more = page.getByTestId('access-more');
+  if (!(await accessCard(page, id).isVisible()) && (await more.isVisible())) await more.click();
+  await accessCard(page, id).click();
+  await page.getByTestId('access-back').waitFor();
+}
+
+/** T-342: the way's "<title> — 이걸로 열기" button on its page (opens the page first when it is not up). */
+export async function chooseWay(page: Page, id: string, title: string) {
+  if (
+    !(await page.getByTestId('access-back').isVisible()) ||
+    !(await accessCard(page, id).isVisible())
+  )
+    await openWay(page, id);
+  return accessCard(page, id).getByRole('button', { name: `${title} — 이걸로 열기` });
+}
+
+/** T-342: the local way's page button that closes remote access. */
+export async function localSwitch(page: Page) {
+  await openWay(page, 'local');
+  return accessCard(page, 'local').getByRole('button', { name: '원격 끄고 이 PC에서만 쓰기' });
+}
+
+/** T-342: 설정 → 접속 (a PC opens the window, the phone's tab holds the zones itself, T-351: 이 폰 first); waits for the zones. */
+export async function openAccess(page: Page): Promise<void> {
+  await topBarButton(page, '설정');
+  await page.getByRole('tab', { name: '접속', exact: true }).click();
+  if (await page.getByTestId('access-option').isVisible())
+    await page.getByTestId('access-option').getByRole('button', { name: '열기' }).click();
+  // T-351: the phone's 이 폰 zone names no way when it has none to name.
+  await page.getByTestId('access-panel').getByTestId(/^access-(current|this-phone)$/).first().waitFor();
+}
+
 /** UI-DASH: the 현황판 (desktop window or the phone's Dock page), whose 개발 tab is the old 작업실. */
 export const DEV_WINDOW = '[data-hud-window="office"], [aria-label="현황판 화면"]';
 

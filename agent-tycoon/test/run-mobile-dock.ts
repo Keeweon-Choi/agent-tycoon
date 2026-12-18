@@ -221,7 +221,9 @@ async function afterChecks(
     `header: 보안 appears once in 설정 (${tabNames.join(' | ')})`,
   );
   await phone.getByTestId('settings-tabs').getByRole('tab', { name: '접속', exact: true }).tap();
-  check(await phone.getByTestId('add-device-option').getByRole('button', { name: '기기 추가' }).isVisible(), 'header: 기기 추가 is under 접속');
+  // T-351: 기기 추가 sits in the access page's 다른 기기 추가 fold.
+  await phone.getByTestId('access-add-device-open').tap();
+  check(await phone.getByTestId('access-add-device').getByRole('button', { name: '기기 추가', exact: true }).isVisible(), 'header: 기기 추가 is under 접속 → 다른 기기 추가');
   await phone.getByTestId('settings-tabs').getByRole('tab', { name: '화면', exact: true }).tap();
   await phone.screenshot({ path: path.join(OUT, 'after-settings-quick.png') });
   await phone.getByTestId('legend-option').getByRole('button', { name: '범례' }).tap();

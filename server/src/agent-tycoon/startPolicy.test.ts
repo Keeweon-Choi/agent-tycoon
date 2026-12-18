@@ -10,10 +10,12 @@ import Fastify from 'fastify';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  enabledWord,
   realStartPolicyDeps,
   registerStartPolicyRoutes,
   StartPolicyControl,
   type StartPolicyDeps,
+  unitOf,
 } from './startPolicy.js';
 
 const ROOT = '/fake/agent-tycoon';
@@ -39,6 +41,8 @@ const control = (o: Partial<StartPolicyDeps> = {}) =>
     taskPresent: async () => true,
     lingerOn: () => false,
     systemd: () => true,
+    distro: null,
+    selfUnit: async () => null,
     manager: async (args) => {
       calls.push(args);
       return managerAnswer;
@@ -100,6 +104,96 @@ describe('reading the state', () => {
     expect(v.policy).toBeNull();
     expect(v.blocked.errorCode).toBe('start_policy_not_managed');
     expect(v.canChange).toBe(false);
+  });
+
+  it("the version: the install record's, else the one esbuild baked in, else null", async () => {
+    const before = process.env.AGTY_VERSION;
+    try {
+      process.env.AGTY_VERSION = '0.1.0-rc.35';
+      expect((await (await app()).get()).daemon.version).toBe('1.2.3');
+      expect((await (await app({ deps: { install: null } })).get()).daemon.version).toBe('0.1.0-rc.35');
+      delete process.env.AGTY_VERSION;
+      expect((await (await app({ deps: { install: null } })).get()).daemon.version).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env.AGTY_VERSION;
+      else process.env.AGTY_VERSION = before;
+    }
+  });
+
+  it("the WSL distribution: the record's, else the office host's, else WSL_DISTRO_NAME", async () => {
+    const before = process.env.WSL_DISTRO_NAME;
+    try {
+      process.env.WSL_DISTRO_NAME = 'FromEnv';
+      expect((await (await app({ deps: { distro: 'Host' } })).get()).wsl.distro).toBe('Ubuntu');
+      expect((await (await app({ deps: { install: null, distro: 'Host' } })).get()).wsl.distro).toBe('Host');
+      expect((await (await app({ deps: { install: null } })).get()).wsl.distro).toBe('FromEnv');
+    } finally {
+      if (before === undefined) delete process.env.WSL_DISTRO_NAME;
+      else process.env.WSL_DISTRO_NAME = before;
+    }
+  });
+
+  it("the owner's case: run from the repository under an enabled systemd user service with linger", async () => {
+    let asked = 0;
+    const v = await (
+      await app({
+        deps: {
+          install: null,
+          lingerOn: () => true,
+          selfUnit: async () => {
+            asked++;
+            return { name: 'agent-tycoon.service', user: true, enabled: true };
+          },
+        },
+      })
+    ).get();
+    expect(asked).toBe(1);
+    expect(v).toMatchObject({
+      policy: null,
+      service: { name: 'agent-tycoon.service', kind: 'systemd', enabled: true, user: true },
+      linger: { user: 'owner', on: true, ours: false },
+      logonTask: null,
+    });
+  });
+
+  it('run from the repository but not by systemd: nothing to tell (no service, no linger)', async () => {
+    const v = await (await app({ deps: { install: null, lingerOn: () => true } })).get();
+    expect(v.service).toBeNull();
+    expect(v.linger).toBeNull();
+  });
+
+  it('an install with a record never asks systemd about its own unit', async () => {
+    let asked = 0;
+    await (await app({ deps: { selfUnit: async () => (asked++, null) } })).get();
+    expect(asked).toBe(0);
+  });
+});
+
+describe('which unit started this daemon', () => {
+  it('reads the user service out of /proc/self/cgroup (v2 and v1), never the user manager or a scope', () => {
+    expect(unitOf('0::/user.slice/user-1000.slice/user@1000.service/app.slice/agent-tycoon.service\n')).toEqual({
+      name: 'agent-tycoon.service',
+      user: true,
+    });
+    expect(unitOf('0::/system.slice/agty.service')).toEqual({ name: 'agty.service', user: false });
+    expect(unitOf('12:cpu:/\n1:name=systemd:/user.slice/user-1000.slice/user@1000.service/x.service')).toEqual({
+      name: 'x.service',
+      user: true,
+    });
+    expect(unitOf('0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r1.scope')).toBeNull();
+    expect(unitOf('0::/user.slice/user-1000.slice/session-c1.scope')).toBeNull();
+    expect(unitOf('0::/user.slice/user-1000.slice/user@1000.service/init.scope')).toBeNull();
+  });
+
+  it("is-enabled's word: enabled yes, disabled/masked/transient no, the rest unknown", () => {
+    expect(['enabled', 'disabled', 'masked', 'transient', 'static', ''].map(enabledWord)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      null,
+      null,
+    ]);
   });
 });
 

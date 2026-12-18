@@ -167,6 +167,16 @@ async function main(): Promise<void> {
   const press = async (d: Device, name: string) => {
     if (!d.phone) return topBarButton(d.page, name);
     await topBarButton(d.page, '설정');
+    // T-351: the phone's 기기 추가 is in 접속 → 다른 기기 추가 (no outside address here: the button).
+    if (name === '기기 추가') {
+      await d.page.getByRole('tab', { name: '접속', exact: true }).click();
+      await d.page.getByTestId('access-add-device-open').click();
+      await d.page.getByTestId('access-add-device').getByRole('button', { name, exact: true }).click();
+      return;
+    }
+    // UI-FONT: 보안 is a settings tab now, its window behind the tab's own 보안 button.
+    const tab = d.page.getByRole('tab', { name, exact: true });
+    if ((await tab.count()) > 0) await tab.click();
     await d.page.getByRole('button', { name, exact: true }).first().click();
   };
   const closeModal = async (d: Device) => {

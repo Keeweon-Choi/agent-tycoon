@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 
 import type { ToolActivity } from '../../office/types.js';
-import { AddDeviceButton } from '../auth/AddDevice.js';
 import { ActivityLegend } from '../ez/ActivityLegend.js';
 import { FileExplorer } from '../files/FileExplorer.js';
 import { FloorPicker } from '../FloorControls.js';
@@ -71,7 +70,6 @@ export function MobileTopBar() {
       <div className="flex justify-end [&>button]:min-h-44 [&>button]:min-w-44 [&>button]:justify-center">
         <GameOptions
           phoneRows={{
-            access: <AddDeviceButton zIndex={62} />,
             display: <ActivityLegend zIndex={62} />,
           }}
         />

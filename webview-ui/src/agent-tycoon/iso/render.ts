@@ -59,6 +59,7 @@ import {
   getOnStateType,
 } from '../../office/layout/furnitureCatalog.js';
 import type { OverlayProjection } from '../../office/projection.js';
+import { canvasGeneration } from '../../office/sprites/canvasLoss.js';
 import { drawSmooth, isSmooth, smoothSize } from '../../office/sprites/smoothSprite.js';
 import { getCachedSprite, getOutlineSprite } from '../../office/sprites/spriteCache.js';
 import {
@@ -720,8 +721,12 @@ function cacheCanvas(
   return c;
 }
 
-/** Draw into a cache once per `key` (the art density, the palette...). */
-function filled(c: FloorCache, key: string, paint: (ctx: CanvasRenderingContext2D) => void): FloorCache {
+/** T-366: a cache's key also names the canvas generation, so it paints again once its pixels may be gone. */
+const cacheKey = (painted: string) => `${canvasGeneration()}|${painted}`;
+
+/** Draw into a cache once per `painted` (the art density, the palette...). */
+function filled(c: FloorCache, painted: string, paint: (ctx: CanvasRenderingContext2D) => void): FloorCache {
+  const key = cacheKey(painted);
   if (c.key === key) return c;
   const ctx = c.canvas.getContext('2d')!;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -814,7 +819,7 @@ export function renderIso(
       }
       const sc = cacheCanvas(caches.storeys, floor.id, box, 1);
       const key = `${night}`;
-      if (sc.key !== key) isoStats.storeyRenders++;
+      if (sc.key !== cacheKey(key)) isoStats.storeyRenders++;
       filled(sc, key, (c) => {
         c.setTransform(1, 0, 0, 1, -box.x0, -box.y0);
         drawClosedStorey(c, stack.cols, stack.depth, lift, {
@@ -831,7 +836,7 @@ export function renderIso(
     // The ground at the density this zoom draws (its cache is redrawn when that changes).
     const d = live.d;
     const g = cacheCanvas(caches.ground, floor.id, box, d);
-    if (g.key !== `${d}|${night}`) isoStats.groundRenders++;
+    if (g.key !== cacheKey(`${d}|${night}`)) isoStats.groundRenders++;
     filled(g, `${d}|${night}`, (c) => {
       drawGround({ ctx: c, o: { x: -box.x0 * d, y: -box.y0 * d }, s: d, d }, stack, scene, imgs);
       // The floor in focus wears its slab band in the accent.

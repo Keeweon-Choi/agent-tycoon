@@ -97,7 +97,9 @@ describe('the architecture view', () => {
       const v = foldArch(d, new Set(folded));
       const f = toArchFlow(v, layoutArch(v), null);
       expect(new Set(f.nodes.map((n) => n.id)).size).toBe(f.nodes.length);
-      expect(performance.now() - t0).toBeLessThan(1000);
+      // A guard against a hang or a blowup on malformed groups, not a speed test: alone on two cores the whole test
+      // takes about 0.9 s, and a loaded deploy check (4 cores at nice 19) measured 2084 ms for one 1000-deep chain.
+      expect(performance.now() - t0).toBeLessThan(5000);
     }
   });
 });

@@ -29,6 +29,7 @@ import {
   gpuProcessesFromFile,
   GpuQueue,
   gpuRun,
+  gpuRunCommand,
   hasThresholds,
   noThresholdHolders,
   policyOf,
@@ -125,7 +126,7 @@ async function gpu(args: string[]): Promise<void> {
       await gpuRun({
         queue: q,
         policy,
-        cmd: rest.join(' '),
+        cmd: gpuRunCommand(rest),
         vramGib: vram,
         exclusive: o['--exclusive'] === true,
         label: typeof o['--label'] === 'string' ? o['--label'] : null,

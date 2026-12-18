@@ -6,7 +6,15 @@ import { t } from '../../i18n/index.js';
 import { writeClipboardText } from '../../terminal/clipboard.js';
 import { Icon } from '../icons/Icon.js';
 import { authFetch, countdown, formatShortCode } from './authApi.js';
-import { afterCancel, canShareLink, inviteButtons, invitePhase, shareLink, suggestedNickname } from './inviteView.js';
+import {
+  afterCancel,
+  canShareLink,
+  inviteButtons,
+  invitePhase,
+  loginLink,
+  shareLink,
+  suggestedNickname,
+} from './inviteView.js';
 import { QrCode } from './QrCode.js';
 import { Relogin } from './Relogin.js';
 
@@ -22,7 +30,11 @@ interface DeviceCode {
 /** "기기 추가" (T-0022): an 8-digit code to type on the new device and a QR of
  *  a login link; one credential, 5 minutes. Works from anywhere (T-0034): the
  *  address shown and copied is the canonical one. */
-export function AddDeviceButton({ targetUrl, label, zIndex = 60 }: { targetUrl?: string; label?: ReactNode; zIndex?: number } = {}) {
+export function AddDeviceButton({
+  targetUrl,
+  label,
+  zIndex = 60,
+}: { targetUrl?: string; label?: ReactNode; zIndex?: number } = {}) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -50,7 +62,15 @@ interface Registered {
 /** How often the inviting screen asks whether the code was used. */
 const INVITE_POLL_MS = 2000;
 
-function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; targetUrl?: string; zIndex: number }) {
+function AddDeviceModal({
+  onClose,
+  targetUrl,
+  zIndex,
+}: {
+  onClose: () => void;
+  targetUrl?: string;
+  zIndex: number;
+}) {
   const [code, setCode] = useState<Invite | null>(null);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
@@ -78,8 +98,14 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
         setNow(Date.now());
         const destination = targetUrl ?? url;
         const codeInLink = new URL(link).searchParams.get('code');
-        const outsideLink = codeInLink ? new URL(`login?code=${encodeURIComponent(codeInLink)}`, destination).href : link;
-        setCode({ code, id, url: destination, link: outsideLink, expiresAt: Date.now() + expiresIn * 1000 });
+        const outsideLink = codeInLink ? loginLink(destination, codeInLink) : link;
+        setCode({
+          code,
+          id,
+          url: destination,
+          link: outsideLink,
+          expiresAt: Date.now() + expiresIn * 1000,
+        });
       },
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
     );
@@ -92,7 +118,13 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
   }, []);
 
   const left = code ? code.expiresAt - now : 0;
-  const phase = invitePhase({ hasCode: !!code, error: !!error, cancelled, registered: !!registered, msLeft: left });
+  const phase = invitePhase({
+    hasCode: !!code,
+    error: !!error,
+    cancelled,
+    registered: !!registered,
+    msLeft: left,
+  });
   const buttons = inviteButtons(phase, canShareLink(navigator));
 
   // While the code can still be used, ask the host every 2 s whether it was.
@@ -105,18 +137,23 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
     const timer = window.setInterval(() => {
       if (busy) return;
       busy = true;
-      authFetch<{ state: string; device?: Registered }>(`/api/auth/device-invite/${encodeURIComponent(inviteId)}`, { noStepUp: true }).then(
-        (status) => {
-          if (!live) return;
-          if (status.state === 'registered' && status.device) {
-            setRegistered(status.device);
-            setNickname(suggestedNickname(status.device.label));
-          } else if (status.state === 'cancelled') setCancelled(true);
-        },
-        () => live && setWatchStopped(true),
-      ).finally(() => {
-        busy = false;
-      });
+      authFetch<{ state: string; device?: Registered }>(
+        `/api/auth/device-invite/${encodeURIComponent(inviteId)}`,
+        { noStepUp: true },
+      )
+        .then(
+          (status) => {
+            if (!live) return;
+            if (status.state === 'registered' && status.device) {
+              setRegistered(status.device);
+              setNickname(suggestedNickname(status.device.label));
+            } else if (status.state === 'cancelled') setCancelled(true);
+          },
+          () => live && setWatchStopped(true),
+        )
+        .finally(() => {
+          busy = false;
+        });
     }, INVITE_POLL_MS);
     return () => {
       live = false;
@@ -127,7 +164,10 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
   const cancelInvite = () => {
     if (!code) return;
     setNotice('');
-    authFetch<{ state?: string; device?: Registered }>(`/api/auth/device-invite/${encodeURIComponent(code.id)}/cancel`, { method: 'POST', noStepUp: true }).then(
+    authFetch<{ state?: string; device?: Registered }>(
+      `/api/auth/device-invite/${encodeURIComponent(code.id)}/cancel`,
+      { method: 'POST', noStepUp: true },
+    ).then(
       (answer) => {
         const after = afterCancel(answer);
         if (after.kind === 'registered') {
@@ -135,7 +175,10 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
           setNickname(suggestedNickname(after.device.label));
         } else setCancelled(true);
       },
-      (err: unknown) => setNotice(t('auth.inviteCancelFailed', { error: err instanceof Error ? err.message : String(err) })),
+      (err: unknown) =>
+        setNotice(
+          t('auth.inviteCancelFailed', { error: err instanceof Error ? err.message : String(err) }),
+        ),
     );
   };
   const saveNickname = () => {
@@ -149,7 +192,12 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
         setRegistered((r) => r && { ...r, nickname: name });
         setNicknameNote(t('auth.inviteNicknameSaved'));
       },
-      (err: unknown) => setNicknameNote(t('auth.inviteNicknameFailed', { error: err instanceof Error ? err.message : String(err) })),
+      (err: unknown) =>
+        setNicknameNote(
+          t('auth.inviteNicknameFailed', {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        ),
     );
   };
 
@@ -161,9 +209,7 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
       >
         {phase === 'active' && code ? (
           <>
-            <p className="text-sm text-text-muted">
-              {t('auth.openAndEnter', { url: code.url })}
-            </p>
+            <p className="text-sm text-text-muted">{t('auth.openAndEnter', { url: code.url })}</p>
             <Button size="sm" onClick={() => void writeClipboardText(code.url).then(setCopied)}>
               {copied ? t('auth.addressCopied') : t('auth.copyAddress')}
             </Button>
@@ -177,12 +223,18 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
             <p className="text-xs text-text-muted">{t('auth.phoneQr')}</p>
             <div className="flex flex-wrap justify-center gap-6">
               {buttons.copyLink && (
-                <Button size="sm" onClick={() => void writeClipboardText(code.link).then(setLinkCopied)}>
+                <Button
+                  size="sm"
+                  onClick={() => void writeClipboardText(code.link).then(setLinkCopied)}
+                >
                   {linkCopied ? t('auth.linkCopied') : t('auth.copyLink')}
                 </Button>
               )}
               {buttons.share && (
-                <Button size="sm" onClick={() => void shareLink(navigator, t('auth.shareText'), code.link)}>
+                <Button
+                  size="sm"
+                  onClick={() => void shareLink(navigator, t('auth.shareText'), code.link)}
+                >
                   {t('auth.share')}
                 </Button>
               )}
@@ -192,8 +244,14 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
                 </Button>
               )}
             </div>
-            {notice && <p className="text-xs text-red-400" role="alert">{notice}</p>}
-            {buttons.closeNote && <p className="text-xs text-text-muted">{t('auth.inviteCloseKeeps')}</p>}
+            {notice && (
+              <p className="text-xs text-red-400" role="alert">
+                {notice}
+              </p>
+            )}
+            {buttons.closeNote && (
+              <p className="text-xs text-text-muted">{t('auth.inviteCloseKeeps')}</p>
+            )}
             <p className="text-sm" aria-live="polite">
               {t('auth.codeExpires', { time: countdown(left) })}
             </p>
@@ -210,7 +268,10 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
           <>
             <p className="text-sm" data-testid="invite-registered" aria-live="polite">
               {registered.nickname
-                ? t('auth.inviteRegisteredNamed', { name: registered.nickname, device: registered.label })
+                ? t('auth.inviteRegisteredNamed', {
+                    name: registered.nickname,
+                    device: registered.label,
+                  })
                 : t('auth.inviteRegistered', { device: registered.label })}
             </p>
             <form
@@ -232,7 +293,11 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
                 {t('auth.inviteNicknameSave')}
               </Button>
             </form>
-            {nicknameNote && <p className="text-xs text-text-muted" aria-live="polite">{nicknameNote}</p>}
+            {nicknameNote && (
+              <p className="text-xs text-text-muted" aria-live="polite">
+                {nicknameNote}
+              </p>
+            )}
             <Button size="sm" onClick={issue}>
               {t('auth.createNewCode')}
             </Button>
@@ -295,7 +360,7 @@ export function OutsideDeviceInvite({
         setInvite({
           code,
           url: targetUrl,
-          link: new URL(`login?code=${encodeURIComponent(linkCode)}`, targetUrl).href,
+          link: loginLink(targetUrl, linkCode),
           expiresAt: Date.now() + expiresIn * 1000,
         });
         setNow(Date.now());

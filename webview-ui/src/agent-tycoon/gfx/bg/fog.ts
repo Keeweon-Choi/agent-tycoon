@@ -8,6 +8,7 @@
  * rectangles past its edges. No filter, no gradient made per frame.
  */
 import { BG_FOG } from '../../../constants.js';
+import { canvasGeneration } from '../../../office/sprites/canvasLoss.js';
 import { hash } from './layout.js';
 import { PALETTE, rgb } from './paint.js';
 
@@ -95,7 +96,7 @@ export function drawFog(
   r0: number,
   night: boolean,
 ): void {
-  const key = `${g.x},${g.y},${r0},${night}`;
+  const key = `${g.x},${g.y},${r0},${night},${canvasGeneration()}`;
   if (fog?.key !== key) fog = { ...paintFog(g, r0, night), key };
   const T = BG_FOG.texel;
   const x0 = Math.round(o.x + fog.x0 * zoom);

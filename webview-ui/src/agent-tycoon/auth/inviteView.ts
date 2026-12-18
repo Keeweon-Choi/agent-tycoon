@@ -23,9 +23,15 @@ export function inviteButtons(phase: InvitePhase, canShare: boolean) {
 
 export const canShareLink = (nav: { share?: unknown }): boolean => typeof nav.share === 'function';
 
+/** The login link for a code under `base`, keeping base's path: `new URL` drops a last path segment that has no
+ *  `/` after it, and with the direct connector that segment is the secret path. */
+export function loginLink(base: string, code: string): string {
+  return new URL(`login?code=${encodeURIComponent(code)}`, base.endsWith('/') ? base : `${base}/`)
+    .href;
+}
+
 /** "Windows · Chrome" -> "Windows Chrome": the name offered for a new device. */
-export const suggestedNickname = (label: string): string =>
-  label.replace(/\s*·\s*/g, ' ').trim();
+export const suggestedNickname = (label: string): string => label.replace(/\s*·\s*/g, ' ').trim();
 
 /** Open the OS share sheet. A refused or dismissed sheet is not an error. */
 export async function shareLink(

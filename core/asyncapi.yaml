@@ -7032,6 +7032,8 @@ components:
           type: boolean
         downNote:
           type: string
+        down:
+          $ref: '#/components/schemas/EngineDown'
         idleRetired:
           description: |
             T-210: Claude retired its session for idleness and it rests until a message
@@ -7044,6 +7046,33 @@ components:
           $ref: '#/components/schemas/EngineCliUpdate'
         restartWhenIdle:
           $ref: '#/components/schemas/EngineRestartWait'
+
+    EngineDown:
+      description: |
+        T-350: why an agent is down, as codes the UI turns into plain words (`downNote`
+        keeps the text). `gave`: the engine's watch stopped reviving it; `reason` is
+        `crash_loop` (it stopped `count` times inside the revive window), `day_cap`
+        (`count` times in a day) or `start_error` (its starts kept failing; the error is
+        in `downNote`). `cannot`: it cannot start on this PC; `reason` is the server
+        text code of why (`claude_missing`, `codex_missing`, `acp_missing`,
+        `agent_unknown_start`, `pty_host_missing`, ...) or `other`, and `cli` the program
+        it needs when that is known. A resting agent (`idleRetired`) has none.
+      type: object
+      additionalProperties: false
+      required: [kind, reason]
+      properties:
+        kind:
+          $ref: '#/components/schemas/EngineDownKind'
+        reason:
+          type: string
+        count:
+          type: integer
+        cli:
+          type: string
+
+    EngineDownKind:
+      type: string
+      enum: [gave, cannot]
 
     EngineRestartWait:
       description: |

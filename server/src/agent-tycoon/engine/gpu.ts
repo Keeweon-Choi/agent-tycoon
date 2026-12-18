@@ -927,6 +927,18 @@ export function shellSpawn(cmd: string): ChildProcess {
     : spawn('bash', ['-c', cmd], { stdio: 'inherit' });
 }
 
+export function gpuRunCommand(
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (args.length === 1) return args[0]!;
+  if (platform === 'win32') {
+    // ponytail: cmd.exe quoting is not handled; use CommandLineToArgvW-compatible escaping when native Windows gpu run is needed.
+    return args.join(' ');
+  }
+  return args.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(' ');
+}
+
 const SIGNUM: Partial<Record<NodeJS.Signals, number>> = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 const liveGib = (n: number) => String(Math.round(n * 10) / 10);
 const LIVE_WAIT_MIN = GPU_LIVE_WAIT_MAX_MS / 60_000;

@@ -2,11 +2,12 @@
  * T-342: the 접속 방식 screen answers "how is this office opened from outside?" at one look, in three
  * zones (지금 · 폰·노트북 추가 · 다른 방법). The owner's scene: this PC runs by IP, checked from outside,
  * with a DuckDNS name saved. A test daemon has no outside address, so the screen's status and scan are
- * answered here (page.route) and every switch is intercepted: nothing real is set up.
+ * answered here (page.route) and every switch is intercepted: nothing real is set up. T-351: the
+ * phone's tab is about this phone (이 폰 · 접속 방식은 PC에서 · 다른 기기 추가).
  */
 import path from 'node:path';
 
-import type { Page, Route } from '@playwright/test';
+import type { Locator, Page, Route } from '@playwright/test';
 
 import { topBarButton } from '../../../server/src/agent-tycoon/testHome';
 import { expect, PHONE, test } from '../../fixtures/standalone';
@@ -164,19 +165,146 @@ test.describe('desktop', () => {
 test.describe('phone', () => {
   test.use({ ...PHONE });
 
-  test('on a phone the 접속 tab holds the zones itself @area:access', async ({
+  test('on a phone the 접속 tab is about this phone, and a move without the key says what to do under its button @area:access', async ({
     page,
     standalone,
   }) => {
     expect(standalone.port).not.toBe(18240); // the fixture starts our own daemon and logs the page in
-    await mockStatus(page, () => undefined);
-    const panel = await openAccess(page, true);
-    await expect(panel.getByTestId('access-one-click')).toContainText('밖에서 열려 있어요');
-    const switchButton = panel.getByRole('button', { name: 'DuckDNS로 바꾸기' });
-    expect((await switchButton.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await expect(
-      panel.getByTestId('outside-device-invite').getByTestId('device-code'),
-    ).toBeVisible();
-    await page.screenshot({ path: path.join(ARTIFACTS, 'phone.png') });
+    const shots = path.join(__dirname, '../../../agent-tycoon/artifacts/t351');
+    const here = new URL(page.url()).origin;
+    // 1. Before the switch: this phone is open on the outside address itself (T-351 access-phone-now).
+    const atHere = `${here}/k3v9q2x7/`;
+    let scene: Record<string, unknown> = {
+      ...ownerScene(),
+      canonicalUrl: atHere,
+      direct: { ...ownerScene().direct, url: atHere },
+      remoteTest: { ...ownerScene().remoteTest, url: atHere },
+    };
+    await page.route(/\/api\/agty\/connector(\?access=1)?$/, (route) =>
+      route.fulfill({ json: scene }),
+    );
+    await page.route(/\/api\/agty\/connector\/existing$/, (route) =>
+      route.fulfill({ json: { found: [] } }),
+    );
+    let panel = await openPhoneAccess(page);
+    const thisPhone = panel.getByTestId('access-this-phone');
+    await expect(thisPhone).toHaveAttribute('data-state', 'outside');
+    await expect(thisPhone).toContainText('이 폰은 바깥 주소로 열려 있어요');
+    await expect(thisPhone.getByTestId('access-current')).toHaveText('직접 열기');
+    await expect(thisPhone).toContainText('바깥 접속 확인됨 (08:10)');
+    await expect(thisPhone).toContainText(`${here}/•••/`);
+    await expect(thisPhone).not.toContainText('k3v9q2x7');
+    await expect(thisPhone).toContainText('집 밖에서도 이 주소 그대로 열려요.');
+    // The PC's 지금 card, its DuckDNS hint and the bottom add-device row are not on the phone.
+    await expect(panel.getByTestId('access-one-click')).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'DuckDNS로 바꾸기' })).toHaveCount(0);
+    await expect(page.getByTestId('add-device-option')).toHaveCount(0);
+    // Changing the way is the PC's: the ways are folded behind 방법 보기, as T-342 drew them.
+    const onPc = panel.getByTestId('access-on-pc');
+    await expect(onPc).toContainText('접속 방식은 PC에서 바꿔요');
+    await expect(onPc).toContainText('폰에서 바꾸면 이 폰의 연결이 끊길 수 있어요');
+    await expect(onPc.getByTestId('access-ways-open')).toContainText(
+      '방법 보기DuckDNS, Tailscale, 직접 열기 외 6개',
+    );
+    await expect(panel.getByTestId('access-card-duckdns')).toHaveCount(0);
+    // The QR and the 8-digit code are folded behind 다른 기기 추가.
+    await expect(panel.getByTestId('outside-device-invite')).toHaveCount(0);
+    await expect(panel.getByTestId('access-add-device')).toContainText(
+      '이 폰에 QR과 8자리 코드를 띄워요',
+    );
+    await page.screenshot({ path: path.join(shots, 'phone-now.png') });
+    await panel.getByTestId('access-ways-open').click();
+    await expect(panel.getByTestId('access-card-duckdns')).toBeVisible();
+    await expect(panel.getByTestId('access-state-direct')).toHaveText('사용 중');
+    await panel.getByTestId('access-add-device-open').click();
+    await expect(panel.getByTestId('outside-device-invite').getByTestId('device-code')).toHaveText(
+      /^\d{4} \d{4}$/,
+    );
+
+    // 2. The PC moved to DuckDNS; this phone, opened on another address, holds no device key here.
+    const duck = `https://${DUCK}/k3v9q2x7`;
+    scene = {
+      ...ownerScene(),
+      canonicalUrl: duck,
+      direct: { ...ownerScene().direct, url: duck, name: DUCK },
+      remoteTest: { ok: true, checkedAt: new Date().setHours(8, 14, 0, 0), url: duck, steps: [] },
+    };
+    await page.route(/\/api\/auth\/me$/, async (route) => {
+      const real = (await (await route.fetch()).json()) as Record<string, unknown>;
+      route.fulfill({
+        json: {
+          ...real,
+          moveTo: duck,
+          deviceId: 'a-key-this-browser-lost',
+          keyStepUp: true,
+          passkeyHere: false,
+        },
+      });
+    });
+    const moves: string[] = [];
+    await page.route(/\/api\/auth\/move-code$/, (route) => {
+      moves.push(route.request().method());
+      return route.fulfill({ status: 403, json: { error: 'stepup' } });
+    });
+    await page.reload();
+    panel = await openPhoneAccess(page);
+    await expect(thisPhone).toHaveAttribute('data-state', 'moved');
+    await expect(thisPhone).toContainText('사무실 주소가 바뀌었어요');
+    await expect(thisPhone).toContainText(`이 폰은 옛 주소(${new URL(here).host})로 열려 있어요`);
+    await expect(thisPhone).toContainText('새 주소DuckDNS·바깥 접속 확인됨 (08:14)');
+    await expect(thisPhone).toContainText(`https://${DUCK}/•••/`);
+    await expect(thisPhone).not.toContainText('k3v9q2x7');
+    const moveButton = thisPhone.getByRole('button', { name: '이 폰을 새 주소로 옮기기' });
+    expect((await moveButton.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const fallback = thisPhone.getByTestId('access-move-fallback');
+    await expect(fallback).toHaveText(
+      '안 되면 PC의 접속 방식 창에서 QR을 이 폰 카메라로 찍으세요.',
+    );
+    await expectRightUnder(moveButton, fallback);
+    await page.screenshot({ path: path.join(shots, 'phone-move.png') });
+
+    // 3. The move asks for the step-up; this browser has no key: the failure sits under the button.
+    await moveButton.click();
+    const failed = thisPhone.getByTestId('access-move-failed');
+    await expect(failed).toBeVisible({ timeout: 15_000 });
+    expect(moves).toEqual(['POST']);
+    await expectRightUnder(moveButton, failed);
+    await expect(failed).toContainText('이 폰은 옮기지 못했어요');
+    await expect(failed).toContainText(
+      '옮기려면 이 폰을 확인하는 열쇠가 필요한데, 이 브라우저에는 없어요',
+    );
+    await expect(failed).toContainText('PC에서 설정 → 접속 → 접속 방식을 열어요');
+    await expect(failed).toContainText(
+      'PC 화면의 QR을 이 폰 카메라로 찍어요. 새 주소로 바로 로그인돼요.',
+    );
+    await expect(failed).toContainText(
+      '카메라가 안 되면 새 주소를 열고 PC에 보이는 8자리 코드를 넣으세요.',
+    );
+    await expect(failed.getByRole('button', { name: '새 주소 열기' })).toBeVisible();
+    // No advice to log out (stepup.lostKey stays for every other step-up), and the fallback line made way.
+    await expect(panel).not.toContainText('로그아웃');
+    await expect(panel.getByTestId('security-relogin')).toHaveCount(0);
+    await expect(fallback).toHaveCount(0);
+    await expect(moveButton).toBeDisabled();
+    await page.screenshot({ path: path.join(shots, 'phone-move-failed.png') });
   });
 });
+
+/** 설정 → 접속 on the phone: the tab holds the page itself, 이 폰 first. */
+async function openPhoneAccess(page: Page) {
+  await topBarButton(page, '설정', 30_000);
+  await page.getByRole('tab', { name: '접속', exact: true }).click();
+  const panel = page.getByTestId('access-panel');
+  await expect(panel.getByRole('heading', { name: '이 폰', exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  return panel;
+}
+
+/** `below` starts right under `above` (the failure and the fallback line belong to the button). */
+async function expectRightUnder(above: Locator, below: Locator) {
+  const a = (await above.boundingBox())!;
+  const b = (await below.boundingBox())!;
+  expect(b.y).toBeGreaterThanOrEqual(a.y + a.height);
+  expect(b.y - (a.y + a.height)).toBeLessThanOrEqual(24);
+}

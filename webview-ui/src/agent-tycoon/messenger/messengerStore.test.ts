@@ -284,16 +284,19 @@ beforeEach(() => {
 const savedRead = () => JSON.parse(stored.get('agty.messenger.read') ?? '{}') as unknown;
 
 it(`at most ${MAX_OPEN} conversations open: the oldest leaves for a new one`, () => {
+  const ids = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i);
+  const first = ids(1, MAX_OPEN);
   let open: number[] = [];
-  for (const id of [1, 2, 3, 4]) open = openConversation(open, id);
-  expect(open).toEqual([1, 2, 3, 4]);
-  expect(openConversation(open, 3)).toBe(open); // already open: unchanged
-  expect(openConversation(open, 5)).toEqual([2, 3, 4, 5]);
-  for (const id of [6, 7, 8, 9, 10]) openMessenger(id);
-  expect(snap().open).toEqual([7, 8, 9, 10]);
-  expect(snap().active).toBe(10);
-  closeConversation(10);
-  expect(snap()).toMatchObject({ open: [7, 8, 9], active: 9 });
+  for (const id of first) open = openConversation(open, id);
+  expect(open).toEqual(first);
+  expect(openConversation(open, first[0])).toBe(open); // already open: unchanged
+  expect(openConversation(open, MAX_OPEN + 1)).toEqual([...first.slice(1), MAX_OPEN + 1]);
+  const messengerIds = ids(MAX_OPEN + 2, MAX_OPEN + 1);
+  for (const id of messengerIds) openMessenger(id);
+  expect(snap().open).toEqual(ids(MAX_OPEN + 3, MAX_OPEN));
+  expect(snap().active).toBe(2 * MAX_OPEN + 2);
+  closeConversation(2 * MAX_OPEN + 2);
+  expect(snap()).toMatchObject({ open: ids(MAX_OPEN + 3, MAX_OPEN - 1), active: 2 * MAX_OPEN + 1 });
 });
 
 it('unread: replies after the last-read one, by position or (gone from the list) by time', () => {

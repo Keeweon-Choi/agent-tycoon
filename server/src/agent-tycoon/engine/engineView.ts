@@ -4,11 +4,12 @@
  */
 import * as fs from 'fs';
 
-import { koText } from '../../../../core/src/agent-tycoon/serverText.js';
+import { koText, matchKorean } from '../../../../core/src/agent-tycoon/serverText.js';
 import { compareVersions } from '../../../../core/src/agent-tycoon/versionCompare.js';
 import type {
   EngineAgentCaps,
   EngineCliUpdate,
+  EngineDown,
   EngineProject,
   EngineRestartWait,
   EngineState,
@@ -69,6 +70,35 @@ export function cliUpdateOf(
   return running && installed && compareVersions(installed, running) > 0
     ? { cli: 'claude', running, installed }
     : undefined;
+}
+
+/** The texts matched back to their codes are the engine's own short ones; a longer one (a raw
+ *  start error) is never one of them, and is not scanned on every engineState. */
+const CODED_TEXT_MAX = 200;
+const codeOf = (text: string) => (text.length <= CODED_TEXT_MAX ? matchKorean(text) : undefined);
+
+/** T-350: why the watch gave up, from its mark (reviveGuard: the stopped-n-times text, or the last start error). */
+export function gaveDown(text: string): EngineDown {
+  const m = codeOf(text);
+  const count = Number(m?.params?.count);
+  if (m?.code === 'stopped_n_times') return { kind: 'gave', reason: 'crash_loop', count };
+  if (m?.code === 'stopped_n_per_day') return { kind: 'gave', reason: 'day_cap', count };
+  return { kind: 'gave', reason: 'start_error' };
+}
+
+/** T-350: why it cannot start here, from the provider's ready() text (built with koText) or unknownProvider's. */
+export function cannotDown(text: string): EngineDown {
+  const m = codeOf(text);
+  const reason = m?.code ?? 'other';
+  const cli =
+    reason === 'claude_missing'
+      ? 'claude'
+      : reason === 'codex_missing'
+        ? 'codex'
+        : reason === 'acp_missing'
+          ? String(m?.params?.name ?? '')
+          : '';
+  return { kind: 'cannot', reason, ...(cli && { cli }) };
 }
 
 /** What applyEngine() reads: the same, fresh at each call. */
@@ -145,10 +175,10 @@ export function engineState(ctx: StateCtx): EngineState {
         ...(cliUpdate && { cliUpdate: { ...cliUpdate, waitMin: ctx.restartWaitMin } }),
         ...(restartWait && { restartWhenIdle: restartWait }),
         ...(cannot
-          ? { downNote: cannot }
+          ? { downNote: cannot, down: cannotDown(cannot) }
           : !h && wantRunning && idleRetired
             ? { downNote: koText('down_idle'), idleRetired: true }
-            : gave !== undefined && { downNote: koText('down_gave_up', { why: gave }) }),
+            : gave !== undefined && { downNote: koText('down_gave_up', { why: gave }), down: gaveDown(gave) }),
       };
     }),
     ...(Object.keys(choices).length > 0 && { agentChoices: choices }),

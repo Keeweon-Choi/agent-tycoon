@@ -15,6 +15,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { slashTextProblem } from '../../../../core/src/agent-tycoon/slashText.js';
+import { MESSENGER_OPEN_MAX } from '../../../../core/src/constants.js';
 import type {
   ChatCancel,
   ChatEdit,
@@ -72,7 +73,7 @@ import {
 } from './panes.js';
 
 /** Open conversations per client; the daemon refuses more (server/src/agent-tycoon/conversations.ts). */
-export const MAX_OPEN = 4;
+export const MAX_OPEN = MESSENGER_OPEN_MAX;
 /** Items kept per open conversation, including historical pages. */
 export const MAX_ITEMS = 2000;
 const READ_KEY = 'agty.messenger.read';

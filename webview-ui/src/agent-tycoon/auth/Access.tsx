@@ -20,6 +20,7 @@ import { AddDeviceButton, OutsideDeviceInvite } from './AddDevice.js';
 import { type AdminSetup, canRunAdminSetup, runAdminSetup } from './adminSetup.js';
 import { authFetch, type Me } from './authApi.js';
 import { CustomAddressCard, type CustomStatus } from './CustomAddress.js';
+import { canMoveFrom, phoneState } from './phoneAccess.js';
 import type { ConnectorStatus } from './Remote.js';
 
 type Connector = ConnectorStatus['connector'];
@@ -264,6 +265,11 @@ export function AccessPanel({
   const [page, setPage] = useState<Way | null>(null);
   const [more, setMore] = useState(false);
   const [copied, setCopied] = useState(false);
+  /** T-351: the phone's move failed because this browser does not hold the device key. */
+  const [lostKey, setLostKey] = useState(false);
+  /** The phone's folds: the ways (방법 보기) and the invitation (다른 기기 추가). */
+  const [ways, setWays] = useState(false);
+  const [adding, setAdding] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -296,6 +302,7 @@ export function AccessPanel({
       window.location.assign(url);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      setLostKey((err as { stepUp?: string }).stepUp === 'lostKey');
     }
   }, []);
 
@@ -411,8 +418,9 @@ export function AccessPanel({
       </p>
     );
   const outside = outsideOf(status);
-  const canMove =
-    !!me?.moveTo && !!me.deviceId && new URL(me.moveTo).origin !== window.location.origin;
+  const canMove = canMoveFrom(me, window.location.origin);
+  /** T-351: the phone's own page (the first-run window keeps the T-342 zones). */
+  const phoneLayout = phone && !start;
   const active = (way: Way) =>
     way === 'custom'
       ? !!status.custom?.preferred
@@ -452,6 +460,30 @@ export function AccessPanel({
         ? status.lanUrl
         : status.canonicalUrl);
   const host = (url: string) => new URL(url).host;
+  const badge = (at: number) => (
+    <span className="inline-flex items-center gap-5 text-devroom-ok" role="status">
+      <Icon name="circle-check" size={14} pixel={<PixelIcon name="check" size={10} />} />
+      {t('access.outside.verified', { time: clock(at) })}
+    </span>
+  );
+  const addressBox = (url: string, margin: string) => (
+    <div
+      className={`flex items-center gap-8 h-44 ${margin} pl-14 pr-6 bg-devroom-card border-ui border-devroom-box-line rounded-ui-win shadow-[var(--bevel-in)]`}
+    >
+      <span className="flex-1 min-w-0 font-mono text-[calc(var(--text-xs)*var(--ui-face-adjust))] truncate">
+        {masked(url)}
+      </span>
+      <Button
+        size={phone ? 'icon_md' : 'md'}
+        className="text-xs"
+        aria-label={t('auth.copyAddress')}
+        onClick={() => void writeClipboardText(url).then(setCopied)}
+      >
+        <Icon name="copy" size={14} pixel={null} />
+        {!phone && (copied ? t('access.copied') : t('auth.copyAddress'))}
+      </Button>
+    </div>
+  );
 
   const stateOf = (way: Way): ReactNode => {
     const plain = (text: string, accent = false) => (
@@ -525,7 +557,7 @@ export function AccessPanel({
   // Zone 1, 지금: one sentence, the way and its address, the check time, at most one hint.
   const nowZone = (
     <section className="flex flex-col gap-8 min-w-0" data-testid="access-one-click">
-      <Caption>{t('access.zone.now')}</Caption>
+      <Caption>{t(phoneLayout ? 'access.phone.zone' : 'access.zone.now')}</Caption>
       <div
         className={`${CARD} overflow-hidden ${outside ? 'border-devroom-resolved-line bg-devroom-resolved-bg' : ''}`}
       >
@@ -560,14 +592,7 @@ export function AccessPanel({
                 {verified && outside && (
                   <>
                     <span>·</span>
-                    <span className="inline-flex items-center gap-5 text-devroom-ok" role="status">
-                      <Icon
-                        name="circle-check"
-                        size={14}
-                        pixel={<PixelIcon name="check" size={10} />}
-                      />
-                      {t('access.outside.verified', { time: clock(status.remoteTest!.checkedAt) })}
-                    </span>
+                    {badge(status.remoteTest!.checkedAt)}
                   </>
                 )}
               </p>
@@ -578,23 +603,9 @@ export function AccessPanel({
             )}
           </div>
         </div>
-        {shownUrl && (
-          <div className="flex items-center gap-8 h-44 mx-18 mb-16 pl-14 pr-6 bg-devroom-card border-ui border-devroom-box-line rounded-ui-win shadow-[var(--bevel-in)]">
-            <span className="flex-1 min-w-0 font-mono text-[calc(var(--text-xs)*var(--ui-face-adjust))] truncate">
-              {masked(shownUrl)}
-            </span>
-            <Button
-              size={phone ? 'icon_md' : 'md'}
-              className="text-xs"
-              aria-label={t('auth.copyAddress')}
-              onClick={() => void writeClipboardText(shownUrl).then(setCopied)}
-            >
-              <Icon name="copy" size={14} pixel={null} />
-              {!phone && (copied ? t('access.copied') : t('auth.copyAddress'))}
-            </Button>
-          </div>
-        )}
-        {hint && (
+        {shownUrl && addressBox(shownUrl, 'mx-18 mb-16')}
+        {/* The phone changes ways behind 방법 보기 only (T-351): no hint on its first screen. */}
+        {hint && !phoneLayout && (
           <div
             className={`grid gap-x-10 items-center px-18 py-14 bg-accent/10 border-t-ui border-accent/30 ${phone ? 'grid-cols-[22px_minmax(0,1fr)] gap-y-12' : 'grid-cols-[22px_minmax(0,1fr)_auto]'}`}
           >
@@ -632,6 +643,22 @@ export function AccessPanel({
     </section>
   );
 
+  const invite = outside ? (
+    <OutsideDeviceInvite targetUrl={outside} phone={phone} />
+  ) : (
+    <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-20 items-center p-16">
+      <span className="size-72 flex items-center justify-center rounded-ui-card border-ui border-dashed border-devroom-card-line text-text-muted">
+        <Icon name="smartphone" size={28} pixel={<PixelIcon name="device" />} />
+      </span>
+      <div className="flex flex-col items-start gap-4 min-w-0">
+        <p className="m-0 text-sm">{t('access.devices.waiting')}</p>
+        <p className="m-0 text-xs text-text-muted">{t('access.devices.waitingHelp')}</p>
+        {/* A device on this Wi-Fi registers here; it never touches the connector. */}
+        <AddDeviceButton zIndex={70} />
+      </div>
+    </div>
+  );
+
   // Zone 2, 폰·노트북 추가: the invitation for the outside address; on another address, the move.
   const devicesZone = (
     <section className="flex flex-col gap-8 min-w-0">
@@ -654,20 +681,8 @@ export function AccessPanel({
               {t('access.outside.move')}
             </Button>
           </div>
-        ) : outside ? (
-          <OutsideDeviceInvite targetUrl={outside} phone={phone} />
         ) : (
-          <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-20 items-center p-16">
-            <span className="size-72 flex items-center justify-center rounded-ui-card border-ui border-dashed border-devroom-card-line text-text-muted">
-              <Icon name="smartphone" size={28} pixel={<PixelIcon name="device" />} />
-            </span>
-            <div className="flex flex-col items-start gap-4 min-w-0">
-              <p className="m-0 text-sm">{t('access.devices.waiting')}</p>
-              <p className="m-0 text-xs text-text-muted">{t('access.devices.waitingHelp')}</p>
-              {/* A device on this Wi-Fi registers here; it never touches the connector. */}
-              <AddDeviceButton zIndex={70} />
-            </div>
-          </div>
+          invite
         )}
       </div>
     </section>
@@ -699,6 +714,232 @@ export function AccessPanel({
             {chevron('chevron-down')}
           </button>
         )}
+      </div>
+    </section>
+  );
+
+  // T-351, the phone: 이 폰 (where this phone is open, the move when the address changed),
+  // the ways behind 방법 보기 (changed on the PC), the invitation behind 다른 기기 추가.
+  const here = phoneState(window.location.origin, outside, me, lostKey);
+  const strong = (key: TranslationKey, bold: TranslationKey) => {
+    const [before, after] = t(key).split('{b}');
+    return (
+      <>
+        {before}
+        <b className="font-(--ui-weight-strong) text-devroom-title">{t(bold)}</b>
+        {after}
+      </>
+    );
+  };
+  const disc = (name: LucideName, pixel: IconName, tone: string) => (
+    <span className={`size-44 rounded-ui-pill flex items-center justify-center ${tone}`}>
+      <Icon name={name} size={22} pixel={<PixelIcon name={pixel} />} />
+    </span>
+  );
+  const boxIcon = (name: LucideName, pixel: IconName, dashed = false) => (
+    <span
+      className={`size-36 shrink-0 flex items-center justify-center rounded-ui-card border-ui border-devroom-card-line text-text ${dashed ? 'border-dashed' : 'bg-devroom-box'}`}
+    >
+      <Icon name={name} size={18} pixel={<PixelIcon name={pixel} />} />
+    </span>
+  );
+  const newUrl = here === 'moved' || here === 'lostKey' ? me!.moveTo! : '';
+  const newVerified =
+    verified && !!outside && !!newUrl && new URL(outside).origin === new URL(newUrl).origin;
+  const thisPhone =
+    here === 'other' ? (
+      nowZone
+    ) : (
+      <section
+        className="flex flex-col gap-8 min-w-0"
+        data-testid="access-this-phone"
+        data-state={here}
+      >
+        <Caption>{t('access.phone.zone')}</Caption>
+        {here === 'outside' ? (
+          <div
+            className={`${CARD} overflow-hidden border-devroom-resolved-line bg-devroom-resolved-bg`}
+          >
+            <div className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-14 items-center px-14 pt-14 pb-12">
+              {disc('smartphone', 'device', 'bg-review-add-bg text-devroom-ok')}
+              <div className="min-w-0">
+                <p className="m-0 text-lg font-(--ui-weight-strong) text-devroom-title">
+                  {t('access.phone.outside')}
+                </p>
+                <p className="m-0 mt-2 flex flex-wrap items-center gap-x-6 text-xs text-text-muted">
+                  {current && (
+                    <b className="text-text font-(--ui-weight-strong)" data-testid="access-current">
+                      {title(current)}
+                    </b>
+                  )}
+                  {verified && (
+                    <>
+                      {current && <span>·</span>}
+                      {badge(status.remoteTest!.checkedAt)}
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            {addressBox(outside!, 'mx-14 mb-12')}
+            <p className="m-0 px-14 pb-14 text-xs text-text-muted">
+              {t('access.phone.outsideFoot')}
+            </p>
+          </div>
+        ) : (
+          <div className={`${CARD} overflow-hidden border-devroom-accent-line bg-accent/10`}>
+            <div className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-14 items-center px-14 pt-14 pb-12">
+              {disc('arrow-right', 'right', 'bg-accent text-white shadow-[var(--bevel)]')}
+              <div className="min-w-0">
+                <p className="m-0 text-lg font-(--ui-weight-strong) text-devroom-title">
+                  {t('access.phone.moved')}
+                </p>
+                <p className="m-0 mt-2 text-xs">
+                  {t('access.phone.moveHelp').split('{host}')[0]}
+                  <b className="font-(--ui-weight-strong)">{window.location.host}</b>
+                  {t('access.phone.moveHelp').split('{host}')[1]}
+                </p>
+              </div>
+            </div>
+            <p className="m-0 mx-14 mb-8 flex flex-wrap items-center gap-x-6 text-2xs text-text-muted">
+              <span>{t('access.phone.newAddress')}</span>
+              {current && (
+                <b className="text-text font-(--ui-weight-strong)" data-testid="access-current">
+                  {title(current)}
+                </b>
+              )}
+              {newVerified && (
+                <>
+                  <span>·</span>
+                  {badge(status.remoteTest!.checkedAt)}
+                </>
+              )}
+            </p>
+            {addressBox(newUrl, 'mx-14 mb-12')}
+            <div className="mx-14 mb-12">
+              <Button
+                size="md"
+                variant="accent"
+                className="w-full text-sm"
+                disabled={here === 'lostKey'}
+                onClick={() => void move()}
+              >
+                <Icon name="arrow-right" size={14} pixel={null} />
+                {t('access.phone.move')}
+              </Button>
+            </div>
+            {here === 'lostKey' ? (
+              <div
+                className="mx-14 mb-14 p-14 border-ui border-devroom-bad/30 rounded-ui-win bg-review-del-bg/60"
+                role="alert"
+                data-testid="access-move-failed"
+              >
+                <p className="m-0 flex items-center gap-8 text-sm font-(--ui-weight-strong) text-devroom-title">
+                  <span className="flex text-devroom-bad">
+                    <Icon name="circle-x" size={17} pixel="x" />
+                  </span>
+                  {t('access.phone.failTitle')}
+                </p>
+                <p className="m-0 mt-4 text-xs">{t('access.move.lostKey')}</p>
+                <ol className="m-0 mt-12 p-0 list-none flex flex-col gap-10">
+                  {[
+                    strong('access.phone.step1', 'access.phone.step1Bold'),
+                    strong('access.phone.step2', 'access.phone.step2Bold'),
+                  ].map((text, index) => (
+                    <li
+                      key={index}
+                      className="grid grid-cols-[22px_minmax(0,1fr)] gap-x-10 text-xs"
+                    >
+                      <span className="size-22 rounded-ui-pill flex items-center justify-center bg-accent text-white text-2xs font-(--ui-weight-strong)">
+                        {index + 1}
+                      </span>
+                      <span>{text}</span>
+                    </li>
+                  ))}
+                </ol>
+                <p className="m-0 mt-10 text-2xs text-text-muted">{t('access.phone.noCamera')}</p>
+                <Button
+                  size="md"
+                  className="mt-12 w-full text-sm"
+                  onClick={() => openExternal(newUrl)}
+                >
+                  <Icon name="link" size={14} pixel={null} />
+                  {t('access.phone.openNew')}
+                </Button>
+              </div>
+            ) : (
+              <>
+                {error && (
+                  <p className="m-0 mx-14 mb-8 text-xs text-red-400" role="alert">
+                    {error}
+                  </p>
+                )}
+                <p
+                  className="m-0 mx-14 mb-14 grid grid-cols-[16px_minmax(0,1fr)] gap-x-8 text-xs text-text-muted"
+                  data-testid="access-move-fallback"
+                >
+                  <span className="mt-2 flex">
+                    <Icon name="camera" size={15} pixel={null} />
+                  </span>
+                  {t('access.phone.fallback')}
+                </p>
+              </>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  const onPcZone = (
+    <section className="min-w-0" data-testid="access-on-pc">
+      <div className={`${CARD} overflow-hidden`}>
+        <div className="grid grid-cols-[36px_minmax(0,1fr)] gap-x-12 items-center min-h-64 px-12 py-10">
+          {boxIcon('monitor', 'home', true)}
+          <span className="min-w-0">
+            <span className="block text-sm font-(--ui-weight-strong) text-devroom-title">
+              {t('access.phone.onPc')}
+            </span>
+            <span className="block mt-1 text-xs text-text-muted">{t('access.phone.onPcHelp')}</span>
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setWays(!ways)}
+          aria-expanded={ways}
+          className="w-full grid grid-cols-[minmax(0,1fr)_16px] items-center min-h-48 pl-60 pr-12 text-left bg-transparent border-0 border-t-ui border-(--win-line) cursor-pointer hover:bg-white/3"
+          data-testid="access-ways-open"
+        >
+          <span className="truncate text-xs font-(--ui-weight-strong)">
+            {t('access.phone.ways')}
+            <span className="ml-6 font-normal text-text-muted">
+              {t('access.moreNames', { names: MAIN.map(title).join(', '), n: RARE.length })}
+            </span>
+          </span>
+          {chevron(ways ? 'chevron-down' : 'chevron-right')}
+        </button>
+      </div>
+    </section>
+  );
+  const addZone = (
+    <section className="min-w-0" data-testid="access-add-device">
+      <div className={`${CARD} overflow-hidden`}>
+        <button
+          type="button"
+          onClick={() => setAdding(!adding)}
+          aria-expanded={adding}
+          className="w-full grid grid-cols-[36px_minmax(0,1fr)_16px] gap-x-12 items-center min-h-64 px-12 py-10 text-left bg-transparent border-0 cursor-pointer hover:bg-white/3"
+          data-testid="access-add-device-open"
+        >
+          {boxIcon('qr-code', 'grid')}
+          <span className="min-w-0">
+            <span className="block text-sm font-(--ui-weight-strong) text-devroom-title">
+              {t('access.phone.add')}
+            </span>
+            <span className="block mt-1 text-xs text-text-muted">{t('access.phone.addHelp')}</span>
+          </span>
+          {chevron(adding ? 'chevron-down' : 'chevron-right')}
+        </button>
+        {/* Making the code needs the step-up too: it is asked for only when the person opens this. */}
+        {adding && <div className="border-t-ui border-(--win-line)">{invite}</div>}
       </div>
     </section>
   );
@@ -737,6 +978,13 @@ export function AccessPanel({
           verifiedAt={clock}
           keptHost={host(status.canonicalUrl)}
         />
+      ) : phoneLayout ? (
+        <>
+          {thisPhone}
+          {onPcZone}
+          {ways && waysZone}
+          {addZone}
+        </>
       ) : (
         <>
           {nowZone}

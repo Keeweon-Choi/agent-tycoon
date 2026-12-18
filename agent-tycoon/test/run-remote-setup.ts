@@ -3,7 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  accessCard,
   assertPortFree,
+  chooseWay,
   type Daemon,
   launchBrowser,
   makeFakeHome,
@@ -62,12 +64,22 @@ async function main() {
       { timeout: 10_000 },
     );
     const panel = page.getByTestId('access-panel');
+    // T-342: the first three ways, then the rare ones behind 더 보기.
+    await panel.getByTestId('access-more').click();
     const cards = await panel
       .locator('[data-testid^="access-card-"]')
       .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-testid')));
-    const expected = ['local', 'direct', 'ssh', 'duckdns', 'tailscale', 'funnel', 'tunnel', 'lan'].map(
-      (id) => `access-card-${id}`,
-    );
+    const expected = [
+      'direct',
+      'duckdns',
+      'tailscale',
+      'lan',
+      'ssh',
+      'tunnel',
+      'funnel',
+      'custom',
+      'local',
+    ].map((id) => `access-card-${id}`);
     if (JSON.stringify(cards) !== JSON.stringify(expected))
       throw new Error(`wrong card order: ${cards}`);
 
@@ -79,8 +91,8 @@ async function main() {
         return null;
       }) as typeof window.open;
     });
-    const tail = panel.getByTestId('access-card-tailscale');
-    await tail.getByRole('button', { name: '이걸로 열기' }).click();
+    const tail = accessCard(page, 'tailscale');
+    await (await chooseWay(page, 'tailscale', 'Tailscale')).click();
     await tail.getByText('Tailscale을 설치하세요').first().waitFor();
     const tailText = await tail.textContent();
     if (!tailText?.includes('curl -fsSL https://tailscale.com/install.sh | sh'))
@@ -90,15 +102,16 @@ async function main() {
     if (!opened?.includes('https://tailscale.com/download/linux'))
       throw new Error('wrong Tailscale download URL');
 
-    const direct = panel.getByTestId('access-card-direct');
-    await direct.getByRole('button', { name: '이걸로 열기' }).click();
-    await direct.getByText('CGNAT', { exact: false }).waitFor();
-    await direct.getByRole('button', { name: '다른 방식: Tailscale' }).click();
-    if ((await tail.getAttribute('data-selected')) !== 'true')
-      throw new Error('CGNAT suggestion did not select Tailscale');
+    const direct = accessCard(page, 'direct');
+    await (await chooseWay(page, 'direct', '직접 열기')).click();
+    await direct.getByText('CGNAT', { exact: false }).first().waitFor();
+    // The suggestion opens the Tailscale page in place of the direct one.
+    await direct.getByRole('button', { name: 'Tailscale 보기' }).click();
+    await tail.waitFor();
+    if (await direct.count()) throw new Error('CGNAT suggestion did not open the Tailscale page');
 
-    const ssh = panel.getByTestId('access-card-ssh');
-    await ssh.getByRole('button', { name: '이걸로 열기' }).click();
+    const ssh = accessCard(page, 'ssh');
+    await (await chooseWay(page, 'ssh', 'SSH')).click();
     // The answer arrives after the click: wait for it instead of reading the card at once.
     await ssh
       .getByText(`ssh -N -L ${port}:127.0.0.1:${port}`, { exact: false })
@@ -108,7 +121,7 @@ async function main() {
         throw new Error('missing SSH tunnel line');
       });
 
-    await tail.getByRole('button', { name: '이걸로 열기' }).click();
+    await (await chooseWay(page, 'tailscale', 'Tailscale')).click();
     await tail.getByRole('button', { name: '다시 확인' }).waitFor();
     facts.setup.tailscaleInstalled = true;
     facts.setup.tailscaleLoggedIn = true;
@@ -125,11 +138,14 @@ async function main() {
     };
     if (!saved.ok || saved.url !== 'https://office.test.ts.net/')
       throw new Error('self-test result was not saved');
-    await panel.getByRole('button', { name: '바깥 주소로 옮기기' }).waitFor({ timeout: 10_000 });
+    // T-342: the move for this device (it opened by another address) and the invitation for a new
+    // one share the 폰·노트북 추가 zone: here the move replaces the invitation.
+    await page.getByTestId('access-back').click();
     await panel
-      .getByTestId('outside-device-invite')
-      .getByRole('img', { name: '로그인 QR 코드' })
-      .waitFor();
+      .getByRole('button', { name: '이 기기를 바깥 주소로 옮기기' })
+      .waitFor({ timeout: 10_000 });
+    if (await panel.getByTestId('outside-device-invite').count())
+      throw new Error('the invitation showed beside the move');
     console.log(
       'ok - selected cards, guides, suggestion, auto resume, self-test, and registered-device move',
     );

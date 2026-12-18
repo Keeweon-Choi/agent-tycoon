@@ -104,6 +104,9 @@ export const WEBVIEW_ERROR_STACK_LINES = 12;
 
 // ── Messenger (T-226) ────────────────────────────────────────
 
+/** Conversations one client keeps open in the messenger's tab row; the daemon refuses more. */
+export const MESSENGER_OPEN_MAX = 8;
+
 /** The owner's message to an agent whose turn goes on waits this many minutes, then goes in while it
  *  works, with Enter (a Claude session: it takes typed input mid-turn and queues it). The engine
  *  waits by it (OWNER_BUSY_MS) and the waiting bubble says it. */

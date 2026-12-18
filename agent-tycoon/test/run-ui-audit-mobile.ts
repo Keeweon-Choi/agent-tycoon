@@ -741,10 +741,12 @@ async function main() {
         }
         for (const [tab, testId, name, label] of [
           ['보안', 'security-open-option', '보안', 'security'],
-          ['접속', 'add-device-option', '기기 추가', 'add-device'],
+          ['접속', 'access-add-device', '기기 추가', 'add-device'],
           ['화면', 'legend-option', '범례', 'legend'],
         ] as const) {
           await page.getByTestId('settings-tabs').getByRole('tab', { name: tab, exact: true }).tap();
+          // T-351: 기기 추가 is inside the access page's 다른 기기 추가 fold.
+          if (testId === 'access-add-device') await page.getByTestId('access-add-device-open').tap();
           await page.getByTestId(testId).getByRole('button', { name, exact: true }).tap();
           await page.waitForTimeout(label === 'security' ? 1_500 : 600);
           await A(label);

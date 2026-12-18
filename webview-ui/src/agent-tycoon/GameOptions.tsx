@@ -433,7 +433,6 @@ function BackdropOptions() {
 
 /** What left the phone's top bar (owner 10-24), as rows of the tab it belongs to (UI-FONT: one tab row, no second one). */
 export interface PhoneRows {
-  access: ReactNode;
   display: ReactNode;
 }
 
@@ -773,12 +772,8 @@ export function GameOptions({ phoneRows, trigger = true }: { phoneRows?: PhoneRo
                       <AccessButton />
                     </SettingRow>
                   )}
+                  {/* T-351: the phone's add-device row went into the panel's 다른 기기 추가. */}
                   <StartPolicyOption />
-                  {phoneRows && (
-                    <SettingRow testId="add-device-option" title={t('settabs.addDevice.title')} help={t('settabs.addDevice.help')}>
-                      {phoneRows.access}
-                    </SettingRow>
-                  )}
                 </>,
               )}
               {panel(

@@ -272,17 +272,35 @@ describe('messenger conversations', () => {
   });
 
   it(`at most ${MAX_OPEN_PER_CLIENT} open per client; another client has its own`, () => {
-    const t = setup(6);
-    for (let i = 0; i < 5; i++) t.conv.view(t.client, 100 + i, true);
-    expect(new Set(t.got.map((m) => m.agentId))).toEqual(new Set([100, 101, 102, 103]));
-    expect(t.logs).toEqual([`conversation 104 refused: ${MAX_OPEN_PER_CLIENT} already open`]);
+    const t = setup(MAX_OPEN_PER_CLIENT + 2);
+    for (let i = 0; i <= MAX_OPEN_PER_CLIENT; i++) t.conv.view(t.client, 100 + i, true);
+    expect(new Set(t.got.map((m) => m.agentId))).toEqual(
+      new Set(Array.from({ length: MAX_OPEN_PER_CLIENT }, (_, i) => 100 + i)),
+    );
+    expect(t.logs).toEqual([
+      `conversation ${100 + MAX_OPEN_PER_CLIENT} refused: ${MAX_OPEN_PER_CLIENT} already open`,
+    ]);
     const other: Array<Record<string, unknown>> = [];
-    t.conv.view((m) => other.push(m), 104, true);
-    expect(other.map((m) => m.agentId)).toEqual([104]);
+    t.conv.view((m) => other.push(m), 100 + MAX_OPEN_PER_CLIENT, true);
+    expect(other.map((m) => m.agentId)).toEqual([100 + MAX_OPEN_PER_CLIENT]);
     // Closing one makes room.
     t.conv.view(t.client, 100, false);
-    t.conv.view(t.client, 105, true);
-    expect(t.got.at(-1)).toMatchObject({ agentId: 105 });
+    t.conv.view(t.client, 101 + MAX_OPEN_PER_CLIENT, true);
+    expect(t.got.at(-1)).toMatchObject({ agentId: 101 + MAX_OPEN_PER_CLIENT });
+  });
+
+  it('tails every open conversation when two clients open more leads than MAX_TAILS', () => {
+    const t = setup(MAX_OPEN_PER_CLIENT * 2);
+    const other: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < MAX_OPEN_PER_CLIENT; i++) {
+      t.conv.view(t.client, 100 + i, true);
+      t.conv.view((m) => other.push(m), 100 + MAX_OPEN_PER_CLIENT + i, true);
+    }
+    expect(t.conv.size).toBe(MAX_OPEN_PER_CLIENT * 2);
+    const last = t.leads.at(-1)!;
+    fs.appendFileSync(last.transcript!, line('assistant', 'last open update', 3));
+    t.conv.poll();
+    expect(other.at(-1)).toMatchObject({ agentId: last.agentId, append: true, items: [{ text: 'last open update' }] });
   });
 
   it(`at most ${MAX_TAILS} tails per daemon, open conversations first; every contact has its last message (T-186)`, () => {

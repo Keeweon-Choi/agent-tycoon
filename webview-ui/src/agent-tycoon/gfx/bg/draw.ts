@@ -7,6 +7,7 @@
  */
 import type { BackgroundSettings } from '../../../../../core/src/agent-tycoon/background.js';
 import { BG_CHUNK, BG_CHUNKS_KEPT, ISO_HALF_H, ISO_HALF_W } from '../../../constants.js';
+import { canvasGeneration } from '../../../office/sprites/canvasLoss.js';
 import type { IsoStack, Pt } from '../../iso/projection.js';
 import { isNight } from './clock.js';
 import { drawFog,fogRadius } from './fog.js';
@@ -38,7 +39,7 @@ export function drawIsoBackground(
 ): void {
   const fp: Footprint = { cols: stack.cols, rows: stack.floors[0]?.rows ?? stack.depth };
   const { box } = stack;
-  const key = [s.seed, s.mix, night, fp.cols, fp.rows, box.x0, box.x1, box.y0, box.y1].join('|');
+  const key = [s.seed, s.mix, night, fp.cols, fp.rows, box.x0, box.x1, box.y0, box.y1, canvasGeneration()].join('|');
   if (cache.key !== key) cache = { key, pieces: new Map() };
   ctx.fillStyle = edgeColour(night);
   ctx.fillRect(0, 0, w, h);

@@ -28,6 +28,7 @@ export type StartPolicyName = (typeof START_POLICIES)[number];
 const SUPPORTED = ['linux', 'wsl', 'win32'];
 const MANAGER_TIMEOUT_MS = 120_000;
 const TASK_QUERY_TIMEOUT_MS = 10_000;
+const SYSTEMCTL_TIMEOUT_MS = 5_000;
 
 /** The parts of the manager's install.json this reads. */
 interface InstallRecord {
@@ -48,8 +49,20 @@ export interface StartPolicyDeps {
   taskPresent(name: string): Promise<boolean | null>;
   lingerOn(user: string): boolean;
   systemd(): boolean;
+  /** The office host's WSL distribution (folders.ts wslDistro), or null. */
+  distro: string | null;
+  /** The systemd unit that started this daemon and whether it is enabled; null: systemd did not start it
+   *  (or it cannot be told). Asked only when the view is. */
+  selfUnit(): Promise<SelfUnit | null>;
   /** `node <manager> ...args`, never with an agent token in its environment. */
   manager(args: string[]): Promise<{ ok: boolean; error: string }>;
+}
+
+/** `enabled` null: systemctl gave no plain yes or no (static, indirect, an error). */
+export interface SelfUnit {
+  name: string;
+  user: boolean;
+  enabled: boolean | null;
 }
 
 export interface StartPolicyView {
@@ -57,7 +70,8 @@ export interface StartPolicyView {
   /** Why the policy cannot be changed on this install at all, or null. */
   blocked: Refused | null;
   policy: StartPolicyName | null;
-  service: { name: string; kind: string } | null;
+  /** `enabled`/`user`: only for a source install's own unit (selfUnit). */
+  service: { name: string; kind: string; enabled?: boolean | null; user?: boolean } | null;
   /** WSL only: the Windows logon task `always` needs. */
   logonTask: { name: string | null; present: boolean | null } | null;
   /** systemd only: linger keeps the daemon up without a login. `ours`: we turned it on. */
@@ -90,10 +104,15 @@ export class StartPolicyControl {
     const record = this.d.install ? this.d.readRecord() : null;
     const blocked = this.blocked();
     const kind = str(record?.service?.kind);
-    const service = record && kind ? { name: str(record.service?.name) ?? '', kind } : null;
+    // No install record (a daemon run from the repository): the unit systemd started it from, if any.
+    const unit = record ? null : await this.d.selfUnit();
+    const service =
+      record && kind
+        ? { name: str(record.service?.name) ?? '', kind }
+        : unit && { name: unit.name, kind: 'systemd', enabled: unit.enabled, user: unit.user };
     const wsl = this.d.platform === 'wsl';
     const taskName = str(record?.logonTask?.name);
-    const distro = str(record?.wslDistro) ?? process.env.WSL_DISTRO_NAME ?? '';
+    const distro = str(record?.wslDistro) ?? this.d.distro ?? process.env.WSL_DISTRO_NAME ?? '';
     return {
       platform: this.d.platform,
       blocked,
@@ -111,12 +130,15 @@ export class StartPolicyControl {
               on: !!record.linger || this.d.lingerOn(this.d.user),
               ours: !!record.linger,
             }
-          : null,
+          : unit?.user
+            ? { user: this.d.user, on: this.d.lingerOn(this.d.user), ours: false }
+            : null,
       wsl: wsl ? { distro, systemd: this.d.systemd() } : null,
       daemon: {
         pid: process.pid,
         startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
-        version: this.d.install?.version ?? null,
+        // A daemon run from the repository has no install record, but esbuild baked its version in.
+        version: this.d.install?.version ?? process.env.AGTY_VERSION ?? null,
       },
       canChange: mayChange && !blocked,
     };
@@ -133,13 +155,56 @@ export class StartPolicyControl {
   }
 }
 
+/**
+ * The systemd service this process runs in, from /proc/self/cgroup (v2 `0::/…/x.service/…`, or a v1
+ * `name=systemd` line): the last `.service` segment that is not the user manager (`user@1000.service`)
+ * itself. `user`: under a user manager. A process started from a shell sits in a `.scope`: none.
+ */
+export function unitOf(cgroup: string): { name: string; user: boolean } | null {
+  for (const line of cgroup.split('\n')) {
+    const parts = line.slice(line.lastIndexOf(':') + 1).split('/');
+    const name = parts.filter((p) => p.endsWith('.service') && !/^user@\d+\.service$/.test(p)).pop();
+    if (name && parts.at(-1) === name) return { name, user: parts.some((p) => /^user@\d+\.service$/.test(p)) };
+  }
+  return null;
+}
+
+/** `systemctl is-enabled`'s word: enabled or not; null for the rest (static, indirect, generated, an error). */
+export function enabledWord(word: string): boolean | null {
+  if (word === 'enabled') return true;
+  if (word === 'disabled' || word === 'masked' || word === 'transient') return false;
+  return null;
+}
+
 /** The real effects. Only the change writes anything, and it is the manager that does. */
 export function realStartPolicyDeps(
   install: StartPolicyDeps['install'],
+  distro: string | null = null,
 ): StartPolicyDeps {
   return {
     platform: detectPlatform(),
     install,
+    distro,
+    selfUnit: async () => {
+      let cgroup = '';
+      try {
+        cgroup = fs.readFileSync('/proc/self/cgroup', 'utf-8');
+      } catch {
+        return null; // not Linux, or no /proc
+      }
+      const unit = unitOf(cgroup);
+      if (!unit) return null;
+      const enabled = await new Promise<boolean | null>((resolve) =>
+        execFile(
+          'systemctl',
+          [...(unit.user ? ['--user'] : []), 'is-enabled', unit.name],
+          { timeout: SYSTEMCTL_TIMEOUT_MS },
+          // is-enabled exits non-zero for disabled: its word is the answer, not the exit code.
+          (_err, stdout) => resolve(enabledWord(String(stdout ?? '').trim())),
+        ),
+      );
+      return { ...unit, enabled };
+    },
     user: process.env.USER || os.userInfo().username,
     readRecord: () =>
       install ? (readJson(path.join(install.root, 'install.json')) as InstallRecord | null) : null,
@@ -200,6 +265,8 @@ export function testStartPolicyDeps(file: string): StartPolicyDeps {
     taskPresent: async () => facts().taskPresent ?? true,
     lingerOn: () => facts().lingerOn === true,
     systemd: () => true,
+    distro: 'Ubuntu',
+    selfUnit: async () => null,
     manager: async (args) => {
       const f = facts();
       const policy = args[2];

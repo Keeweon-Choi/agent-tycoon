@@ -2079,6 +2079,7 @@ export interface EngineProject {
   needsTrust?: boolean;
   trusting?: boolean;
   downNote?: string;
+  down?: EngineDown;
   idleRetired?: boolean;
   provider?: string;
   cliUpdate?: EngineCliUpdate;
@@ -2086,6 +2087,15 @@ export interface EngineProject {
 }
 
 export type WorkerRole = 'worker' | 'reviewer';
+
+export interface EngineDown {
+  kind: EngineDownKind;
+  reason: string;
+  count?: number;
+  cli?: string;
+}
+
+export type EngineDownKind = 'gave' | 'cannot';
 
 export interface EngineCliUpdate {
   cli: string;
@@ -2206,13 +2216,13 @@ export interface ProjectImportResult {
 export interface ProjectImportItemResult {
   folder: string;
   name: string;
-  status: AnonymousSchema_1183;
+  status: AnonymousSchema_1186;
   reason?: string;
   errorCode?: string;
   errorParams?: Record<string, string | number>;
 }
 
-export type AnonymousSchema_1183 = 'added' | 'skipped' | 'failed' | 'removed';
+export type AnonymousSchema_1186 = 'added' | 'skipped' | 'failed' | 'removed';
 
 export interface ProjectImportSuggestion {
   type: 'projectImportSuggestion';
@@ -2271,10 +2281,10 @@ export interface JobDigest {
 
 export interface JobDigestStep {
   name: string;
-  state: AnonymousSchema_1211;
+  state: AnonymousSchema_1214;
 }
 
-export type AnonymousSchema_1211 = 'done' | 'running' | 'failed' | 'waiting';
+export type AnonymousSchema_1214 = 'done' | 'running' | 'failed' | 'waiting';
 
 export interface JobDigestLine {
   text: string;
@@ -2965,7 +2975,7 @@ export interface ReviewNoteWrite {
   requestId: string;
   project: string;
   task: string;
-  op: AnonymousSchema_1564;
+  op: AnonymousSchema_1567;
   id?: string;
   file?: string;
   side?: 'new';
@@ -2974,7 +2984,7 @@ export interface ReviewNoteWrite {
   body?: string;
 }
 
-export type AnonymousSchema_1564 = 'add' | 'edit' | 'delete';
+export type AnonymousSchema_1567 = 'add' | 'edit' | 'delete';
 
 export interface ReviewSend {
   type: 'reviewSend';
@@ -3147,10 +3157,10 @@ export interface GroupThread {
   requestId: string;
   room: string;
   posts: string[];
-  mode?: AnonymousSchema_1667;
+  mode?: AnonymousSchema_1670;
 }
 
-export type AnonymousSchema_1667 = 'probe' | 'fold';
+export type AnonymousSchema_1670 = 'probe' | 'fold';
 
 export interface GroupPost {
   type: 'groupPost';
@@ -3163,14 +3173,14 @@ export interface GroupPost {
 export interface GroupAction {
   type: 'groupAction';
   requestId: string;
-  action: AnonymousSchema_1674;
+  action: AnonymousSchema_1677;
   id?: string;
   name?: string;
   members?: string[];
   on?: boolean;
 }
 
-export type AnonymousSchema_1674 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
+export type AnonymousSchema_1677 = 'create' | 'rename' | 'delete' | 'setMembers' | 'systemLines';
 
 export interface SlashCommands {
   type: 'slashCommands';
@@ -3397,12 +3407,12 @@ export interface PushSubscribe {
   kindsOff?: NoticeKind[];
   subagents: boolean;
   remoteTurnEnds?: boolean;
-  lang?: AnonymousSchema_1795;
+  lang?: AnonymousSchema_1798;
 }
 
 export type NoticeKind = 'turnEnd' | 'attention' | 'job' | 'reply';
 
-export type AnonymousSchema_1795 = 'en' | 'ko';
+export type AnonymousSchema_1798 = 'en' | 'ko';
 
 export interface PushUnsubscribe {
   type: 'pushUnsubscribe';
@@ -3480,19 +3490,19 @@ export interface AgentCliRecheck {
 
 export interface AgentRulesRequest {
   type: 'agentRulesRequest';
-  language: AnonymousSchema_1827;
+  language: AnonymousSchema_1830;
   text?: string;
   useBuiltInRules?: boolean;
 }
 
-export type AnonymousSchema_1827 = 'ko' | 'en';
+export type AnonymousSchema_1830 = 'ko' | 'en';
 
 export interface NewAgentPermissionRequest {
   type: 'newAgentPermissionRequest';
-  mode: AnonymousSchema_1831;
+  mode: AnonymousSchema_1834;
 }
 
-export type AnonymousSchema_1831 = 'ask' | 'bypass';
+export type AnonymousSchema_1834 = 'ask' | 'bypass';
 
 export interface DelegationDecision {
   type: 'delegationDecision';

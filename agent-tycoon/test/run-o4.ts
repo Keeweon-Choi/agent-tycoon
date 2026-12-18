@@ -160,10 +160,13 @@ async function main() {
     await page.getByRole('tab', { name: '보안', exact: true }).click();
     const option = page.getByTestId('bypass-option');
     await option.waitFor();
-    check((await option.textContent())?.includes('켜짐'), '설정 shows the saved choice (켜짐)');
+    // The row is a two-button choice (묻지 않고 실행 | 계속 물어보기); the saved one is pressed.
+    const allow = option.getByRole('button', { name: '묻지 않고 실행' });
+    const ask = option.getByRole('button', { name: '계속 물어보기' });
+    check((await allow.getAttribute('aria-pressed')) === 'true', '설정 shows the saved choice (묻지 않고 실행)');
     await shot(page, 'o4-settings-row-desktop');
-    await option.getByRole('button').click();
-    await option.getByText('꺼짐').waitFor({ timeout: 10_000 });
+    await ask.click();
+    await option.getByRole('button', { name: '계속 물어보기', pressed: true }).waitFor({ timeout: 10_000 });
     check(choice() === 'ask', 'turning it off in 설정 is saved');
     check(beforeMode() === undefined, 'and still no existing project changed');
     console.log('PASS');
