@@ -51,6 +51,80 @@ const stamp = (ms: number) => {
 const under = (child: string, parent: string, sep = path.sep) =>
   child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
+// ponytail: one entry per transcript for the daemon's life is fine because Leads are few. A record
+// read before its scratchpad exists grants nothing until the next environment record.
+const transcriptPads = new Map<string, { ino: number; offset: number; dirs: ReadonlySet<string> }>();
+
+function sessionScratchpads(transcript: string): ReadonlySet<string> {
+  const cached = transcriptPads.get(transcript);
+  const uid = process.getuid?.();
+  if (uid === undefined) return new Set();
+  try {
+    const root = fs.realpathSync(path.join(os.tmpdir(), `claude-${uid}`));
+    const { size, ino } = fs.statSync(transcript);
+    // A shorter file, or another one renamed over it, is read from its start. Claude Code only appends,
+    // so a file rewritten in place to a longer one is not looked for.
+    const same = cached?.ino === ino && size >= cached.offset;
+    const offset = same ? cached.offset : 0;
+    if (same && size === cached.offset) return cached.dirs;
+    const dirs = new Set(offset ? cached?.dirs : undefined);
+    // O_NONBLOCK: a FIFO at that path cannot hang the daemon.
+    const fd = fs.openSync(transcript, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    let position = offset;
+    let complete = offset;
+    let fragments: Buffer[] = [];
+    try {
+      const chunk = Buffer.allocUnsafe(COPY_CHUNK);
+      while (position < size) {
+        const n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, size - position), position);
+        if (!n) break;
+        let start = 0;
+        for (
+          let end = chunk.indexOf(10, start);
+          end >= 0 && end < n;
+          end = chunk.indexOf(10, start)
+        ) {
+          const line = Buffer.concat([...fragments, chunk.subarray(start, end)]).toString('utf8');
+          fragments = [];
+          if (line.includes('"scratchpadDirectory"')) {
+            try {
+              const rec = JSON.parse(line) as {
+                type?: unknown;
+                attachment?: { type?: unknown; snapshot?: { scratchpadDirectory?: unknown } };
+              } | null;
+              const value =
+                rec?.type === 'attachment' && rec.attachment?.type === 'environment'
+                  ? rec.attachment.snapshot?.scratchpadDirectory
+                  : undefined;
+              if (
+                typeof value === 'string' &&
+                path.isAbsolute(value) &&
+                path.basename(value) === 'scratchpad'
+              ) {
+                const real = fs.realpathSync(value);
+                // Its real path too: a link to `s` or the root would cover every session's scratchpad.
+                if (under(real, root) && path.basename(real) === 'scratchpad') dirs.add(real);
+              }
+            } catch {
+              // A malformed record or a missing scratchpad grants nothing.
+            }
+          }
+          complete = position + end + 1;
+          start = end + 1;
+        }
+        if (start < n) fragments.push(Buffer.from(chunk.subarray(start, n)));
+        position += n;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    transcriptPads.set(transcript, { ino, offset: complete, dirs });
+    return dirs;
+  } catch {
+    return cached?.dirs ?? new Set();
+  }
+}
+
 /**
  * A Windows UNC or device path (`\\host\share`, `\\.\pipe\x`, `\\?\C:\x`) outside the project
  * folder: opening it at all would reach another machine (SMB, with this user's credentials) or a
@@ -73,12 +147,13 @@ function worktrees(dir: string): string[] {
 /**
  * Where a sent file may come from: the lead's project folder, its git
  * worktrees, and Claude Code's scratchpad for it (`<tmp>/claude-<uid>/<project
- * key>/`, where screenshots land). The transcript is written by the agent and by
+ * key>/`, where screenshots land), or a session scratchpad named by its transcript.
+ * The transcript is written by the agent and by
  * whatever it read (a fetched page can make it print a `[첨부]` line), and the
  * copy is shown to every logged-in device, so a path elsewhere (another
  * project, ~, /proc/self/environ) is never copied. Real paths on both sides.
  */
-function allowedSource(dir: string, real: string): boolean {
+function allowedSource(dir: string, real: string, transcript?: string): boolean {
   const inside = (root: string) => {
     try {
       return under(real, fs.realpathSync(root));
@@ -94,7 +169,15 @@ function allowedSource(dir: string, real: string): boolean {
           path.join(os.tmpdir(), `claude-${uid}`, normalizeProjectPath(d)),
         );
   // git only for a file outside the folder itself (a worktree's), not on every read.
-  return inside(dir) || pads.some(inside) || worktrees(dir).some(inside);
+  return (
+    inside(dir) ||
+    pads.some(inside) ||
+    (uid !== undefined &&
+      transcript !== undefined &&
+      inside(path.join(os.tmpdir(), `claude-${uid}`, 's')) &&
+      [...sessionScratchpads(transcript)].some(inside)) ||
+    worktrees(dir).some(inside)
+  );
 }
 
 const gone = (source: string): ChatAttachment => ({
@@ -113,7 +196,7 @@ const gone = (source: string): ChatAttachment => ({
  * the copy (missing, too big, a symlink, a directory, a protected path) is an
  * `unavailable` entry and no file.
  */
-export function sendOutbox(dir: string, source: string): ChatAttachment {
+export function sendOutbox(dir: string, source: string, transcript?: string): ChatAttachment {
   try {
     if (!path.isAbsolute(dir) || source.includes('\0')) return gone(source);
     const from = path.resolve(dir, source);
@@ -139,7 +222,7 @@ export function sendOutbox(dir: string, source: string): ChatAttachment {
         there.dev !== stat.dev ||
         forbiddenAbsolutePath(real) ||
         sensitiveFile(real) ||
-        !allowedSource(dir, real)
+        !allowedSource(dir, real, transcript)
       )
         return gone(from);
       mtimeMs = stat.mtimeMs;

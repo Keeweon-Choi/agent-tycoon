@@ -4,6 +4,7 @@ import { Button } from '../../components/ui/Button.js';
 import { Modal } from '../../components/ui/Modal.js';
 import { t } from '../../i18n/index.js';
 import { writeClipboardText } from '../../terminal/clipboard.js';
+import { Icon } from '../icons/Icon.js';
 import { authFetch, countdown, formatShortCode } from './authApi.js';
 import { afterCancel, canShareLink, inviteButtons, invitePhase, shareLink, suggestedNickname } from './inviteView.js';
 import { QrCode } from './QrCode.js';
@@ -266,19 +267,37 @@ function AddDeviceModal({ onClose, targetUrl, zIndex }: { onClose: () => void; t
   );
 }
 
-/** Show a fresh invitation directly beside a verified outside address. */
-export function OutsideDeviceInvite({ targetUrl }: { targetUrl: string }) {
+/** The access screen's 폰·노트북 추가 zone: a fresh invitation for the verified outside address,
+ *  the QR beside its 8-digit code, and the link to copy or share. */
+export function OutsideDeviceInvite({
+  targetUrl,
+  phone = false,
+}: {
+  targetUrl: string;
+  phone?: boolean;
+}) {
   const [invite, setInvite] = useState<DeviceCode | null>(null);
   const [error, setError] = useState('');
   const [now, setNow] = useState(() => Date.now());
+  const [linkCopied, setLinkCopied] = useState(false);
   const issue = useCallback(() => {
     setError('');
-    authFetch<{ code: string; link: string; expiresIn: number }>('/api/auth/device-code', { method: 'POST' }).then(
+    setLinkCopied(false);
+    authFetch<{ code: string; link: string; expiresIn: number }>('/api/auth/device-code', {
+      method: 'POST',
+    }).then(
       ({ code, link, expiresIn }) => {
         const linkCode = new URL(link).searchParams.get('code');
-        if (!linkCode) { setError(t('auth.qrFailed')); return; }
-        setInvite({ code, url: targetUrl, link: new URL(`login?code=${encodeURIComponent(linkCode)}`, targetUrl).href,
-          expiresAt: Date.now() + expiresIn * 1000 });
+        if (!linkCode) {
+          setError(t('auth.qrFailed'));
+          return;
+        }
+        setInvite({
+          code,
+          url: targetUrl,
+          link: new URL(`login?code=${encodeURIComponent(linkCode)}`, targetUrl).href,
+          expiresAt: Date.now() + expiresIn * 1000,
+        });
         setNow(Date.now());
       },
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
@@ -290,14 +309,65 @@ export function OutsideDeviceInvite({ targetUrl }: { targetUrl: string }) {
     return () => window.clearInterval(timer);
   }, []);
   const left = invite ? invite.expiresAt - now : 0;
-  return <div className="flex flex-col gap-4 items-start" data-testid="outside-device-invite">
-    <p className="m-0 text-xs">{t('auth.newPhoneQr')}</p>
-    {invite && left > 0 ? <>
-      <strong className="text-xl tracking-[0.15em] text-accent-text">{formatShortCode(invite.code)}</strong>
-      <QrCode text={invite.link} size={160} />
-      <p className="m-0 text-xs text-text-muted">{t('auth.codeExpires', { time: countdown(left) })}</p>
-    </> : <Button size="sm" onClick={issue}>{invite ? t('auth.createNewCode') : t('auth.createQrAgain')}</Button>}
-    {error && <p className="m-0 text-xs text-red-400">{error}</p>}
-    <Relogin note={error} />
-  </div>;
+  const live = !!invite && left > 0;
+  const buttons = live && (
+    <div className={`flex gap-8 ${phone ? 'col-span-2 mt-4 [&>button]:flex-1' : 'mt-12'}`}>
+      {phone && canShareLink(navigator) && (
+        <Button
+          size="md"
+          className="text-sm"
+          onClick={() => void shareLink(navigator, t('auth.shareText'), invite.link)}
+        >
+          <Icon name="share" size={14} pixel={null} />
+          {t('auth.share')}
+        </Button>
+      )}
+      <Button
+        size="md"
+        className="text-sm"
+        onClick={() => void writeClipboardText(invite.link).then(setLinkCopied)}
+      >
+        <Icon name="copy" size={14} pixel={null} />
+        {linkCopied ? t('auth.linkCopied') : t('auth.copyLink')}
+      </Button>
+    </div>
+  );
+  return (
+    <div
+      className={`grid items-center gap-x-20 gap-y-12 p-16 ${phone ? 'grid-cols-[96px_minmax(0,1fr)]' : 'grid-cols-[132px_minmax(0,1fr)]'}`}
+      data-testid="outside-device-invite"
+    >
+      <div className="p-6 bg-white rounded-ui-card w-fit">
+        {live ? (
+          <QrCode text={invite.link} size={phone ? 84 : 120} />
+        ) : (
+          <div className={phone ? 'size-84' : 'size-120'} />
+        )}
+      </div>
+      <div className="flex flex-col items-start min-w-0">
+        <p className="m-0 text-sm">{t('access.devices.how')}</p>
+        {live ? (
+          <>
+            <strong
+              className="mt-8 text-2xl tracking-[0.12em] text-accent-text tabular-nums whitespace-nowrap"
+              data-testid="device-code"
+            >
+              {formatShortCode(invite.code)}
+            </strong>
+            <p className="m-0 mt-2 text-xs text-text-muted tabular-nums">
+              {t('auth.codeExpires', { time: countdown(left) })}
+            </p>
+            {!phone && buttons}
+          </>
+        ) : (
+          <Button size="md" className="mt-12 text-sm" onClick={issue}>
+            {invite ? t('auth.createNewCode') : t('auth.createQrAgain')}
+          </Button>
+        )}
+        {error && <p className="m-0 mt-4 text-xs text-red-400">{error}</p>}
+        <Relogin note={error} />
+      </div>
+      {phone && buttons}
+    </div>
+  );
 }

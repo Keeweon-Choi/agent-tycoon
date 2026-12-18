@@ -8,7 +8,7 @@ import { Engine } from './engine.js';
 import { EngineEvents, eventsPath } from './events.js';
 import { Jobs } from './jobs.js';
 import type { Run } from './sessionPath.js';
-import { appendMissing, buildSessionPath, windowsToWsl } from './sessionPath.js';
+import { appendMissing, buildSessionPath, windowsToWsl, withWindowsSystemPath } from './sessionPath.js';
 
 const WIN =
   'C:\\Windows\\System32;C:\\Program Files\\nodejs\;%SystemRoot%\\x;C:\\gone;\\\\srv\\share;C:\\Windows\\';
@@ -83,6 +83,60 @@ describe('sessionPath', () => {
     const built = buildSessionPath(f.opts)!;
     expect(built).toBe('/r/agent-tycoon/bin:/home/u/.local/bin:/usr/bin:/usr/sbin');
     expect(f.calls).toEqual(['bash']);
+  });
+
+  it('on WSL appends all existing Windows system folders after the Linux PATH', () => {
+    const paths = new Set([
+      '/proc/sys/fs/binfmt_misc/WSLInterop',
+      '/mnt/c/Windows/System32',
+      '/mnt/c/Windows',
+      '/mnt/c/Windows/System32/WindowsPowerShell/v1.0',
+    ]);
+    expect(withWindowsSystemPath('/usr/bin:/bin', (p) => paths.has(p))).toBe(
+      '/usr/bin:/bin:/mnt/c/Windows/System32:/mnt/c/Windows:/mnt/c/Windows/System32/WindowsPowerShell/v1.0',
+    );
+  });
+
+  it('is idempotent for a completed WSL system PATH', () => {
+    const paths = new Set([
+      '/proc/sys/fs/binfmt_misc/WSLInterop',
+      '/mnt/c/Windows/System32',
+      '/mnt/c/Windows',
+      '/mnt/c/Windows/System32/WindowsPowerShell/v1.0',
+    ]);
+    const exists = (p: string) => paths.has(p);
+    const completed = withWindowsSystemPath('/usr/bin:/bin', exists);
+    expect(withWindowsSystemPath(completed, exists)).toBe(completed);
+  });
+
+  it('keeps existing Windows folders in place and adds the missing ones once', () => {
+    const paths = new Set([
+      '/proc/sys/fs/binfmt_misc/WSLInterop',
+      '/mnt/c/Windows/System32',
+      '/mnt/c/Windows',
+      '/mnt/c/Windows/System32/WindowsPowerShell/v1.0',
+    ]);
+    expect(withWindowsSystemPath('/mnt/c/Windows/System32:/usr/bin', (p) => paths.has(p))).toBe(
+      '/mnt/c/Windows/System32:/usr/bin:/mnt/c/Windows:/mnt/c/Windows/System32/WindowsPowerShell/v1.0',
+    );
+  });
+
+  it('on WSL skips the absent PowerShell folder', () => {
+    const paths = new Set([
+      '/proc/sys/fs/binfmt_misc/WSLInterop',
+      '/mnt/c/Windows/System32',
+      '/mnt/c/Windows',
+    ]);
+    expect(withWindowsSystemPath('/usr/bin:/bin', (p) => paths.has(p))).toBe(
+      '/usr/bin:/bin:/mnt/c/Windows/System32:/mnt/c/Windows',
+    );
+  });
+
+  it('off WSL leaves the PATH, including undefined, unchanged', () => {
+    const paths = new Set<string>();
+    const exists = (p: string) => paths.has(p);
+    expect(withWindowsSystemPath('/usr/bin:/bin', exists)).toBe('/usr/bin:/bin');
+    expect(withWindowsSystemPath(undefined, exists)).toBeUndefined();
   });
 
   it('a failing runner falls back: nothing added, or just the part that worked', () => {

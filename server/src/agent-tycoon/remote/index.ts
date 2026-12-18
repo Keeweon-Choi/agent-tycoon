@@ -947,6 +947,8 @@ export function startRemote(opts: RemoteOptions): {
       wsl: mode ? { mode, steps: wslSteps(mode, [port, directPort]) } : null,
       fallbacks: FALLBACKS,
       setup: setupRun,
+      /** The saved DuckDNS name, also while this PC runs by IP (the screen offers to switch); never the token. */
+      duckdns: duck ? { name: duck.name } : null,
       custom: custom && { url: custom.url, active: custom.active, test: custom.test, preferred: !!customPreferred(custom) },
       remoteTest: savedTest && activeUrls.includes(savedTest.url) ? savedTest : null,
       /** This device may switch connectors (the same gate as enable). */
@@ -1312,7 +1314,7 @@ export function startRemote(opts: RemoteOptions): {
             if (!result.ok && (kind === 'tailscale-serve' || kind === 'tailscale-funnel'))
               await revertLedger(null, 'failed self-test');
             return result;
-          }, (line) => setupRun?.steps.push(line));
+          }, (line) => setupRun?.steps.push(line), (phase) => { if (setupRun) setupRun.phase = phase; });
           outcome.steps.push(...cleanup);
           if (choice === 'direct' && outcome.ok && previousDuck) {
             duck = undefined;

@@ -174,7 +174,7 @@ function listed(tail: TranscriptTail): ChatItem[] {
 export function readOptions(lead: Lead, employeeOf?: LineOptions['employeeOf']): LineOptions {
   const dir = lead.dir;
   return {
-    ...(dir && dir.startsWith('/') && { outbox: (source: string) => sendOutbox(dir, source) }),
+    ...(dir && dir.startsWith('/') && { outbox: (source: string) => sendOutbox(dir, source, lead.transcript ?? undefined) }),
     ...(employeeOf && { employeeOf }),
   };
 }

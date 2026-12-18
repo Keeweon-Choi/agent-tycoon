@@ -25,12 +25,14 @@ const PNG = Buffer.from(
 );
 let project: string;
 let outside: string;
+let sessionFolders: string[];
 /** Where the lead's own files sit (inside its project). */
 let shots: string;
 const outboxFiles = () =>
   fs.existsSync(path.join(project, OUTBOX)) ? fs.readdirSync(path.join(project, OUTBOX)) : [];
 
 beforeEach(() => {
+  sessionFolders = [];
   project = fs.mkdtempSync(path.join(os.tmpdir(), 't0105-p-'));
   outside = fs.mkdtempSync(path.join(os.tmpdir(), 't0105-o-'));
   spawnSync('git', ['init', '-q'], { cwd: project });
@@ -39,6 +41,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  for (const folder of sessionFolders) fs.rmSync(folder, { recursive: true, force: true });
   fs.rmSync(project, { recursive: true, force: true });
   fs.rmSync(outside, { recursive: true, force: true });
   fs.rmSync(claudeTmp(), { recursive: true, force: true });
@@ -51,6 +54,26 @@ const scratchpad = () => {
   const dir = path.join(claudeTmp(), 'session', 'scratchpad');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+};
+
+const sessionPad = () => {
+  const sRoot = path.join(os.tmpdir(), `claude-${process.getuid!()}`, 's');
+  fs.mkdirSync(sRoot, { recursive: true });
+  const folder = fs.mkdtempSync(path.join(sRoot, 't344-'));
+  sessionFolders.push(folder);
+  const pad = path.join(folder, 'scratchpad');
+  fs.mkdirSync(pad);
+  return pad;
+};
+const environment = (pad: string) => ({
+  type: 'attachment',
+  attachment: { type: 'environment', snapshot: { scratchpadDirectory: pad } },
+});
+const record = (obj: unknown) => `${JSON.stringify(obj)}\n`;
+const sessionTranscript = (contents: string) => {
+  const file = path.join(outside, 'session.jsonl');
+  fs.writeFileSync(file, contents);
+  return file;
 };
 
 const png = (name: string, folder = shots) => {
@@ -145,6 +168,85 @@ it('copies only from the project, its worktrees and its Claude scratchpad', () =
   for (const source of [png('in.png'), png('wt.png', tree), png('pad.png', scratchpad())])
     expect(sendOutbox(project, source).path).toBeDefined();
   expect(outboxFiles()).toHaveLength(3);
+});
+
+it('copies a session scratchpad file named by the Lead environment record', () => {
+  const pad = sessionPad();
+  const file = png('page0.png', pad);
+  const transcript = sessionTranscript(record(environment(pad)));
+  expect(sendOutbox(project, file, transcript).path).toBeDefined();
+  const opts = readOptions({
+    agentId: 1,
+    key: 'k',
+    name: 'lead',
+    transcript,
+    dir: project,
+    canSend: false,
+  });
+  expect(lineItems(sendCall([file]), 0, opts)[0].attachments?.[0].path).toBeDefined();
+  const text = record({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: `[첨부] ${file}` }] },
+  });
+  expect(lineItems(text, 0, opts)[0].attachments?.[0].path).toBeDefined();
+});
+
+it('refuses a session pad without the transcript or without its own environment record', () => {
+  const a = sessionPad();
+  const b = sessionPad();
+  const transcript = sessionTranscript(record(environment(a)));
+  expect(sendOutbox(project, png('a.png', a)).unavailable).toBe(true);
+  expect(sendOutbox(project, png('b.png', b), transcript).unavailable).toBe(true);
+});
+
+it('ignores environment JSON in assistant text and an environment shape nested in a tool result', () => {
+  const a = sessionPad();
+  const b = sessionPad();
+  const transcript = sessionTranscript(
+    [
+      record(environment(a)),
+      record({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: JSON.stringify(environment(b)) }] },
+      }),
+      record({ type: 'user', toolUseResult: environment(b) }),
+    ].join(''),
+  );
+  expect(sendOutbox(project, png('b.png', b), transcript).unavailable).toBe(true);
+});
+
+it('ignores an environment record naming a scratchpad outside the Claude temp root', () => {
+  const pad = path.join(outside, 'scratchpad');
+  fs.mkdirSync(pad);
+  const transcript = sessionTranscript(record(environment(pad)));
+  expect(sendOutbox(project, png('outside.png', pad), transcript).unavailable).toBe(true);
+});
+
+it('reads appended environment records only after their newline arrives', () => {
+  const pad = sessionPad();
+  const file = png('later.png', pad);
+  const transcript = sessionTranscript(record({ type: 'assistant', message: 'start' }));
+  expect(sendOutbox(project, file, transcript).unavailable).toBe(true);
+  fs.appendFileSync(transcript, JSON.stringify(environment(pad)));
+  expect(sendOutbox(project, file, transcript).unavailable).toBe(true);
+  fs.appendFileSync(transcript, '\n');
+  expect(sendOutbox(project, file, transcript).path).toBeDefined();
+});
+
+it('reads a large transcript and its unchanged tail within three seconds', () => {
+  const pad = sessionPad();
+  const file = png('big-history.png', pad);
+  const noise = record({
+    type: 'assistant',
+    message: { scratchpadDirectory: 'x'.repeat(1000) },
+  });
+  expect(noise.includes('"scratchpadDirectory"')).toBe(true);
+  const transcript = sessionTranscript(noise.repeat(5000) + record(environment(pad)));
+  for (let call = 0; call < 2; call++) {
+    const start = performance.now();
+    expect(sendOutbox(project, file, transcript).path).toBeDefined();
+    expect(performance.now() - start).toBeLessThan(3000);
+  }
 });
 
 it('a symlinked outbox is not written through', () => {

@@ -39,7 +39,11 @@ test('a new PC asks how to connect and, once, how new agents ask for permission 
       return !!hit && el.contains(hit);
     }),
   ).toBe(true);
+  await page.screenshot({ path: path.join(REPO_ROOT, 'agent-tycoon/artifacts/t342/first.png') });
+  // T-342: 이 PC에서만 is a rare way, behind 더 보기; its row opens its own page (the same test id).
+  await access.getByTestId('access-more').click();
   const local = page.getByTestId('access-card-local');
+  await local.click();
   await local.getByRole('button', { name: LOCAL_SWITCH }).click();
   await expect(local.getByText('이 PC에서만 열어요')).toBeVisible();
   await access.getByRole('button', { name: '나중에' }).click();

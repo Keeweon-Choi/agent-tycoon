@@ -6,7 +6,7 @@ import { Modal } from '../components/ui/Modal.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 import { setLanguage, t, useLanguage } from '../i18n/index.js';
 import { AgentRulesOption } from './AgentRulesOption.js';
-import { AccessButton } from './auth/Access.js';
+import { AccessButton, AccessPanel } from './auth/Access.js';
 import { authFetch } from './auth/authApi.js';
 import { SecurityButton } from './auth/SecurityPanel.js';
 import { UpdateOption } from './auth/UpdateOption.js';
@@ -765,9 +765,14 @@ export function GameOptions({ phoneRows, trigger = true }: { phoneRows?: PhoneRo
               {panel(
                 'access',
                 <>
-                  <SettingRow testId="access-option" title={t('settings.access.title')} help={t('settings.access.help')}>
-                    <AccessButton />
-                  </SettingRow>
+                  {/* T-342: the phone puts the access screen's zones in this tab; a PC opens its window. */}
+                  {mobile ? (
+                    tab === 'access' && <AccessPanel />
+                  ) : (
+                    <SettingRow testId="access-option" title={t('settings.access.title')} help={t('settings.access.help')}>
+                      <AccessButton />
+                    </SettingRow>
+                  )}
                   <StartPolicyOption />
                   {phoneRows && (
                     <SettingRow testId="add-device-option" title={t('settabs.addDevice.title')} help={t('settabs.addDevice.help')}>

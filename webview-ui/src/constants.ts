@@ -2254,3 +2254,12 @@ export const DREAM_CAP_H = 38;
 export const DREAM_CAP_RING = 2;
 /** The face in its caption (CSS px). */
 export const DREAM_FACE_PX = 30;
+
+// ── T-342: the access screen (agent-tycoon/auth/Access.tsx) ──
+/** While a way is being switched, how often the screen reads the setup's phase for its bar. */
+export const ACCESS_PHASE_POLL_MS = 2_000;
+/** A waiting step (an install, a relay) is checked again this often, for this long. */
+export const ACCESS_RECHECK_MS = 3_000;
+export const ACCESS_RECHECK_FOR_MS = 15 * 60_000;
+/** What stands for the secret path in a shown address (the copy keeps it). */
+export const ACCESS_SECRET_MASK = '•••';

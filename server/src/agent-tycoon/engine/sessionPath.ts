@@ -80,6 +80,22 @@ export function appendMissing(
   return out.join(sep);
 }
 
+/** WSL: `pathValue` with the Windows system folders it lacks appended (System32, Windows, PowerShell 1.0); unchanged elsewhere. */
+export function withWindowsSystemPath(
+  pathValue: string | undefined,
+  exists: (p: string) => boolean = fs.existsSync,
+): string | undefined {
+  if (!exists(WSL_INTEROP) && !exists(WSL_CMD)) return pathValue;
+  // ponytail: a custom WSL automount root (not /mnt) is not handled.
+  const windowsSystemDirs = [
+    '/mnt/c/Windows/System32',
+    '/mnt/c/Windows',
+    '/mnt/c/Windows/System32/WindowsPowerShell/v1.0',
+  ].filter(exists);
+  if (!windowsSystemDirs.length) return pathValue;
+  return appendMissing(pathValue, windowsSystemDirs.join(':'), ':');
+}
+
 /**
  * bin dir, then the login shell's PATH, then (WSL only) the Windows PATH and
  * /usr/lib/wsl/lib; null when nothing could be added beyond the bin dir.

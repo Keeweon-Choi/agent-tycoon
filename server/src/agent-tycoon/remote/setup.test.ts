@@ -37,4 +37,22 @@ describe('selected remote setup execution', () => {
     expect(called).toEqual(['tunnel']);
     expect(outcome.ok).toBe(true);
   });
+  it('reports each step before it runs, then the outside check, so the screen can draw a bar', async () => {
+    const phases: unknown[] = [];
+    const order: string[] = [];
+    const outcome = await runRemoteSetup(facts, 'direct',
+      async (kind) => { order.push(`run ${kind}`); return { ok: true, url: 'https://203.0.113.24/s/', connector: 'direct' }; },
+      async (url) => { order.push('test'); return { ok: true, url, checkedAt: 3, steps: [] }; },
+      undefined,
+      (phase) => { phases.push(phase); order.push(`phase ${phase.kind}`); });
+    expect(outcome.ok).toBe(true);
+    expect(phases).toEqual([{ kind: 'direct', at: 1, total: 2 }, { kind: 'test', at: 2, total: 2 }]);
+    expect(order).toEqual(['phase direct', 'run direct', 'phase test', 'test']);
+  });
+  it('reports no step for a plan that waits on the person', async () => {
+    const phases: unknown[] = [];
+    await runRemoteSetup({ ...facts, natKind: 'cgnat' }, 'direct', async () => { throw new Error('must not run'); },
+      async () => { throw new Error('must not test'); }, undefined, (phase) => phases.push(phase));
+    expect(phases).toEqual([]);
+  });
 });

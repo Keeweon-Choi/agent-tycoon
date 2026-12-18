@@ -25,7 +25,7 @@ const RECOVERY_PROMPT = '자동 복구';
 const ZOOM_OUT_MAX = 6;
 
 type Hooks = {
-  getCharacterTile: (id: number) => { col: number; row: number } | null;
+  getCharacterTile: (id: number) => { col: number; row: number; active: boolean } | null;
   getCharacterPosition: (id: number) => { x: number; y: number } | null;
   getCameraFollowId: () => number | null;
   getCamera: () => { zoom: number; pan: { x: number; y: number }; cols: number; rows: number };
@@ -81,6 +81,20 @@ async function autoCamera(page: Page): Promise<void> {
   await expect.poll(() => followOf(page), { timeout: 15_000 }).toBe(OWNER);
 }
 
+/** Alpha rests: its ring says so, and the office saw the turn the engine starts it with end. That
+ *  turn is text only, so the office hears of its end from the server's text-idle timer
+ *  (TEXT_IDLE_DELAY_MS, 5 s) while the ring already reads idle; until then alpha works at its desk
+ *  and the keys look around instead (about one run in three, before T-313). */
+async function alphaRests(page: Page): Promise<void> {
+  await expect(await ringOf(page, 'alpha')).toHaveAttribute('data-ring', 'idle', {
+    timeout: 30_000,
+  });
+  const alpha = Number(await nameplateOf(page, 'alpha').getAttribute('data-agent-id'));
+  await expect
+    .poll(async () => (await tileOf(page, alpha))?.active, { timeout: 15_000 })
+    .toBe(false);
+}
+
 /** Bring alpha into view the way a user does (its portrait, Esc back to my character, then zoom
  *  out until alpha shows) and click it on the office canvas (`beforeClick` runs just before). */
 async function clickAlpha(
@@ -115,9 +129,7 @@ test.describe('an idle employee', () => {
   }) => {
     expect(standalone.port).not.toBe(18240); // never the real daemon
     await autoCamera(page);
-    await expect(await ringOf(page, 'alpha')).toHaveAttribute('data-ring', 'idle', {
-      timeout: 30_000,
-    });
+    await alphaRests(page);
     const alpha = await clickAlpha(page);
     const before = (await tileOf(page, alpha))!;
     await hold(page, 'd');
@@ -168,9 +180,7 @@ test.describe('an idle employee on its way', () => {
   }) => {
     expect(standalone.port).not.toBe(18240);
     await autoCamera(page);
-    await expect(await ringOf(page, 'alpha')).toHaveAttribute('data-ring', 'idle', {
-      timeout: 30_000,
-    });
+    await alphaRests(page);
     let heading = 0;
     const alpha = await clickAlpha(page, async (id) => {
       heading = await setOff(page, id);

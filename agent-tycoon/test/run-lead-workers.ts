@@ -6,25 +6,29 @@
  * reaches the Lead, a Worker DM that Worker, a room mention only the mentioned
  * Worker, and `agty send <project>` the Lead. Screenshots in agent-tycoon/artifacts/d3/.
  *
- * W1 (the 작업실): the project is a git clone with a loose change and one task
- * worktree, a second project `beta` has a task of its own. The 현황판 card has no
- * repository button or panel but a 작업실 button; it opens the 작업실 on alpha
- * (desktop window and phone Dock page): 에이전트 lists the Lead and both Workers,
- * Task only alpha's task, worktree and 변경 the repository; the project and tab
- * are remembered across a reload. Screenshots in agent-tycoon/artifacts/w1/.
+ * W1 (the 현황판's 프로젝트 tab): the project is a git clone with a loose change and one task
+ * worktree, a second project `beta` has a task of its own. The member card of Worker alpha-a
+ * opens its conversation. The 요약 lists the projects only (no Worker card; the Workers'
+ * characters stay). The 프로젝트 tab on alpha: its head (name, folder), 이슈 with alpha's task
+ * only and the task worktree on its card; picking beta shows beta's task alone; the project and
+ * tab are remembered across a reload; on a phone the Dock page does the same and nothing is wider
+ * than the screen. Screenshots in agent-tycoon/artifacts/w1/.
  *
- * D3b: the 현황판 lists the projects only (no Worker card). "+ Worker" in the 작업실
- * adds alpha-c (a refusal shows in the form; its row and its character appear).
- * EX-7a, both modes: 'Lead 로' on alpha-a in the 작업실 (the old Lead goes on as
- * Worker alpha-a), and later `agty worker promote alpha-b --old stop`; sampled every
- * 20 ms meanwhile: never two Leads of alpha on disk, never two live sessions named
- * alpha. The new Lead's first typed message is the swap prompt; `agty send alpha`
- * reaches it. EX-7b: the Lead stopped, Worker alpha-b finishes a Task with its own
- * token, then the swap: the new Lead's prompt lists it, the Task keeps its assignee
- * (by assignment id), and the project chat scrolls back into the old Lead's turns.
- * Screenshots in agent-tycoon/artifacts/d3b/.
+ * D3b: "새 에이전트 만들기…" in the 개발실's 새 워크트리 sheet adds alpha-c (a refusal shows in the
+ * form; its row in the sheet and its character appear). EX-7a, both modes: 'Lead 로' in alpha-a's
+ * member card ⋯ menu (the old Lead goes on as Worker alpha-a), and later
+ * `agty worker promote alpha-b --old stop`; sampled every 20 ms meanwhile: never two Leads of
+ * alpha on disk, never two live sessions named alpha. The new Lead's first typed message is the
+ * swap prompt; `agty send alpha` reaches it. EX-7b: the Lead stopped (its card's 끄기), Worker
+ * alpha-b finishes a Task with its own token, then the swap: the new Lead's prompt lists it, the
+ * Task keeps its assignee (by assignment id; a Worker's `task done` now hands the Task to review),
+ * and the project chat scrolls back into the old
+ * Lead's turns. Screenshots in agent-tycoon/artifacts/d3b/.
  *
- *   nice -n 10 taskset -c 0-3 node_modules/.bin/tsx agent-tycoon/test/run-lead-workers.ts <port 18256-18259>
+ * The temp HOME is removed at the end, after the terminal host (which outlives the daemon for up to
+ * a minute and writes under ptyhost/) has exited; the wait is bounded.
+ *
+ *   LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe nice -n 10 taskset -c 4-7 node_modules/.bin/tsx agent-tycoon/test/run-lead-workers.ts <port 18256-18599>
  */
 import type { Browser, Page } from '@playwright/test';
 import { devices } from '@playwright/test';
@@ -43,7 +47,6 @@ import {
   launchBrowser,
   makeEngineHome,
   openOfficeWindow,
-  openWorkbenchTab,
   REPO_ROOT,
   sparePort,
   startDaemon,
@@ -55,7 +58,7 @@ const OUT_W1 = path.join(REPO_ROOT, 'agent-tycoon/artifacts/w1');
 const OUT_D3B = path.join(REPO_ROOT, 'agent-tycoon/artifacts/d3b');
 const FONT = '/mnt/c/Windows/Fonts/malgun.ttf';
 const FONT_CSS = `@font-face { font-family: 'FS Pixel Sans'; src: url('/__d3/malgun.ttf'); unicode-range: U+1100-11FF, U+3130-318F, U+AC00-D7A3; }`;
-const DEADLINE_MS = 420_000;
+const DEADLINE_MS = 540_000;
 const AGENTS = ['alpha', 'alpha-a', 'alpha-b'] as const;
 let oks = 0;
 
@@ -70,6 +73,26 @@ async function eventually(what: string, test: () => boolean, timeout = 20_000): 
     if (test()) return;
     if (Date.now() > end) throw new Error(`timed out: ${what}`);
   }
+}
+
+/** The terminal host of `home` (its pid is in this HOME's ptyhost/host.log): polls `kill -0` every 500 ms for at most `maxMs`. Never kills it. */
+async function hostGone(home: string, maxMs = 90_000): Promise<void> {
+  let pid = 0;
+  try {
+    const log = fs.readFileSync(path.join(configDirectory(home), 'ptyhost/host.log'), 'utf8');
+    pid = Number([...log.matchAll(/listening, pid (\d+)/g)].pop()?.[1] ?? 0);
+  } catch {
+    return; // no host was started
+  }
+  if (!pid) return;
+  for (const end = Date.now() + maxMs; Date.now() < end; await wait(500)) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return; // gone
+    }
+  }
+  console.warn(`terminal host ${pid} still running after ${maxMs} ms`);
 }
 
 async function main() {
@@ -96,7 +119,7 @@ async function main() {
     file: path.join(cfg, 'worktrees.json'),
     run: repo.run,
     log: () => undefined,
-  }).create({ name: 'alpha', folder }, 'login');
+  }).create({ name: 'alpha', folder }, 'login', { taskId: 'login' }); // the Task `login` added below owns it
   const betaFolder = path.join(home, 'work', 'beta');
   fs.mkdirSync(betaFolder, { recursive: true });
   fs.mkdirSync(path.join(home, '.claude/sessions'), { recursive: true });
@@ -128,6 +151,7 @@ async function main() {
   );
   console.log(`daemon pid ${daemon.child.pid} on ${port}, HOME ${home}`);
   let browser: Browser | undefined;
+  const opened: Page[] = [];
   let replier: ReturnType<typeof setInterval> | undefined;
   const deadline = setTimeout(() => {
     console.error('deadline');
@@ -335,7 +359,7 @@ async function main() {
     await phone.close();
     await context.close();
 
-    // ── W1: the 작업실. A new desktop and a new phone (their own localStorage).
+    // ── W1: the 현황판's project list and 프로젝트 tab. A new desktop and a new phone (their own localStorage).
     cli('task', 'add', '알파 로그인 고치기', '--project', 'alpha', '--id', 'login');
     cli('task', 'add', '베타 문서 쓰기', '--project', 'beta');
     const shotW1 = (p: Page, name: string) => p.screenshot({ path: path.join(OUT_W1, `${name}.png`) });
@@ -344,127 +368,109 @@ async function main() {
       if (fs.existsSync(FONT))
         await ctx.route('**/__d3/malgun.ttf', (route) => route.fulfill({ body: fs.readFileSync(FONT), contentType: 'font/ttf' }));
       const p = await ctx.newPage();
+      opened.push(p);
       await p.goto(await daemon.loginUrl());
       await p.waitForURL(`http://127.0.0.1:${port}/`);
       await p.addStyleTag({ content: FONT_CSS });
       return { ctx, p };
     };
+    const BOARD = '[data-hud-window="office"], [aria-label="현황판 화면"]';
+    const portrait = (p: Page, name: string) => p.locator(`[data-testid="agent-card"][title="${name}"]`).first();
+    /** The member card of `name`: a click on its portrait in the party column. A click before the office has the
+     *  character is lost, and a second one on an open card would close it, so look before each click. */
+    const openCard = async (p: Page, name: string) => {
+      const face = portrait(p, name);
+      await face.waitFor({ timeout: 20_000 });
+      const card = p.locator(`[data-testid="inspector"][data-agent-id="${await face.getAttribute('data-agent-id')}"]`);
+      for (let tries = 0; tries < 8 && !(await card.isVisible()); tries++) {
+        await face.click();
+        await card.waitFor({ timeout: 3_000 }).catch(() => undefined);
+      }
+      await card.waitFor({ timeout: 1_000 });
+      return card;
+    };
+    const tab = (p: Page, name: string) => p.locator(BOARD).getByRole('navigation', { name: '개발 메뉴' }).getByRole('button', { name, exact: true });
+    /** The 현황판 on its 프로젝트 tab (the window's icon on a PC, the Dock page on a phone: already open). */
+    const openProjects = async (p: Page, press: (l: ReturnType<Page['locator']>) => Promise<void>) => {
+      const win = p.locator(BOARD);
+      if (!(await win.isVisible())) await openOfficeWindow(p);
+      const dev = win.getByRole('button', { name: '프로젝트', exact: true });
+      if ((await dev.getAttribute('aria-pressed')) !== 'true') await press(dev);
+      await win.getByTestId('workbench-body').waitFor();
+    };
+    /** The picker on a narrow window or a phone, else the project list's row. */
+    const pickProject = async (p: Page, name: string, press: (l: ReturnType<Page['locator']>) => Promise<void>) => {
+      const win = p.locator(BOARD);
+      const picker = win.getByRole('combobox', { name: '개발 프로젝트' });
+      if (await picker.isVisible()) await picker.selectOption(name);
+      else await press(win.getByTestId('project-list').locator(`[data-testid="summary-row"][data-project="${name}"] [data-testid="summary-row-open"]`));
+      await win.locator(`[data-testid="project-head"][data-project="${name}"]`).waitFor();
+    };
+    /** 이슈 groups its Tasks into weeks and a 백로그 (the new Tasks are in it): open that group. */
+    const showBacklog = async (p: Page) => {
+      const row = p.locator(BOARD).getByTestId('issue-group').filter({ hasText: '백로그' });
+      await row.waitFor();
+      if ((await row.getAttribute('aria-pressed')) !== 'true') await row.click();
+    };
+    const click = (l: ReturnType<Page['locator']>) => l.click();
+    const tap = (l: ReturnType<Page['locator']>) => l.tap();
+
     const { ctx: deskCtx, p: desk } = await newPage({ viewport: { width: 1280, height: 800 } });
-    await openOfficeWindow(desk);
-    const officeWin = desk.locator('[data-hud-window="office"]');
-    const alphaCard = officeWin.locator('article').filter({ has: desk.getByRole('heading', { name: 'alpha', exact: true }) });
-    await alphaCard.waitFor();
-    if ((await alphaCard.getByRole('button', { name: 'alpha' }).first().getAttribute('aria-expanded')) !== 'true')
-      await alphaCard.getByRole('button', { name: 'alpha' }).first().click();
-    // UI-DASH: the card's button opens the 현황판's 개발 tab (the old 작업실).
-    const wbButton = alphaCard.getByRole('button', { name: '개발 현황', exact: true });
-    await wbButton.waitFor();
-    check(
-      (await alphaCard.getByRole('button', { name: '저장소' }).count()) === 0 &&
-        (await alphaCard.getByLabel('alpha 저장소').count()) === 0 &&
-        (await wbButton.count()) === 1,
-      'W1: the 현황판 card has a 작업실 button and no repository button or panel',
-    );
-    await shotW1(desk, 'desktop-card');
-    const bench = desk.locator('[data-hud-window="office"]');
-    const devPicker = bench.getByRole('combobox', { name: '개발 프로젝트' });
-    check((await devPicker.count()) === 0, 'W1: the 개발 tab is not shown until asked for');
-    await wbButton.click();
-    await bench.waitFor();
-    const picker = bench.getByRole('combobox', { name: '개발 프로젝트' });
-    check((await picker.inputValue()) === 'alpha', 'W1: the 작업실 opens on the project the button belongs to');
-    check(
-      (await picker.locator('option').allInnerTexts()).join() === 'alpha,beta',
-      'W1: the picker lists the projects, not their Workers',
-    );
-    const tab = (p: Page, name: string) => p.locator('[data-hud-window="office"], [aria-label="현황판 화면"]').getByRole('button', { name, exact: true });
-    // 에이전트
-    const agents = bench.getByTestId('workbench-agent');
-    await agents.first().waitFor();
-    const roster = await agents.evaluateAll((els) => els.map((el) => `${el.getAttribute('data-name')}|${(el.textContent ?? '').replace(/\s+/g, ' ')}`));
-    check(
-      roster.map((r) => r.split('|')[0]).join() === 'alpha,alpha-a,alpha-b' &&
-        roster[0].includes('Lead') &&
-        roster[1].includes('Worker') &&
-        roster[1].includes('sonnet'),
-      `W1: 에이전트 lists the Lead and both Workers with role and model (${roster.join(' ; ')})`,
-    );
-    check(
-      roster.every((r) => /켜짐|일하는 중|쉬는 중/.test(r)) &&
-        (await agents.first().getByRole('button', { name: '대화 열기' }).count()) === 1,
-      'W1: each agent shows a state word and a chat button',
-    );
-    await shotW1(desk, 'desktop-agents');
-    await agents.nth(1).getByRole('button', { name: '대화 열기' }).click();
+    // The member card's 메시지 opens that Worker's conversation (the old 에이전트 tab's chat button).
+    const cardA = await openCard(desk, 'alpha-a');
+    await cardA.getByTestId('member-chat').click();
     await desk.getByRole('region', { name: 'alpha-a 대화' }).waitFor();
-    check(true, 'W1: the chat button opens that Worker’s conversation in the messenger');
-    await desk.getByRole('button', { name: /^메신저/ }).first().click(); // closes the messenger window again
-    // Task
-    await tab(desk, '이슈').click();
-    await bench.getByTestId('task-board').waitFor();
-    await bench.getByText('알파 로그인 고치기').first().waitFor();
-    check(
-      (await bench.getByText('베타 문서 쓰기').count()) === 0 && (await bench.getByText('알파 로그인 고치기').count()) > 0,
-      'W1: Task shows alpha’s task only, not beta’s',
-    );
-    await shotW1(desk, 'desktop-tasks');
-    // worktree
-    await tab(desk, 'worktree').click();
-    await bench.getByText('워크트리 (1)').waitFor();
-    check((await bench.getByText('login', { exact: true }).count()) === 1, 'W1: worktree lists the task worktree');
-    await shotW1(desk, 'desktop-worktree');
-    // 변경
-    await tab(desk, '변경').click();
-    await bench.getByText('main → origin/main').waitFor();
-    check(
-      (await bench.getByRole('button', { name: 'src/app.ts', exact: true }).count()) === 1 &&
-        (await bench.getByRole('button', { name: 'notes.md', exact: true }).count()) === 1 &&
-        (await bench.getByText('워크트리 (1)').count()) === 0,
-      'W1: 변경 shows the changed files (the worktree list is its own tab)',
-    );
-    await bench.getByRole('button', { name: 'src/app.ts', exact: true }).click();
-    await bench.getByLabel('diff', { exact: true }).waitFor();
-    await shotW1(desk, 'desktop-changes');
-    // The picker: beta has no Workers and its own task.
-    await picker.selectOption('beta');
-    check(
-      (await bench.getByLabel('beta 저장소').count()) === 1,
-      'W1: picking another project shows that project’s repository tab',
-    );
-    await tab(desk, '이슈').click();
-    await bench.getByText('베타 문서 쓰기').first().waitFor();
-    check((await bench.getByText('알파 로그인 고치기').count()) === 0, 'W1: Task follows the picked project (beta: its own task only)');
-    await tab(desk, '에이전트').click();
-    check((await bench.getByTestId('workbench-agent').count()) === 1, 'W1: beta’s team is its Lead alone');
-    // Remembered per device: left on beta / Task, a reload and the icon bring it back.
-    await tab(desk, '이슈').click();
-    await desk.reload();
-    await desk.addStyleTag({ content: FONT_CSS });
-    const bench2 = desk.locator('[data-hud-window="office"]');
-    // The 현황판 opens on its 오케스트레이터 tab after a reload; the 개발 tab keeps project and tab.
+    check(true, 'W1: the member card of Worker alpha-a opens its conversation');
+    await desk.locator('[data-hud-id="icon:home"] button').click();
+    await desk.getByRole('region', { name: 'alpha-a 대화' }).waitFor({ state: 'hidden' });
+
+    // D3b: the 요약 lists the projects (= their Leads): no Worker card, their characters stay.
     await openOfficeWindow(desk);
-    await bench2.getByRole('button', { name: '프로젝트', exact: true }).click();
+    const win = desk.locator('[data-hud-window="office"]');
+    const summary = win.getByRole('button', { name: '요약', exact: true });
+    if ((await summary.getAttribute('aria-pressed')) !== 'true') await summary.click();
+    const projectRows = win.getByTestId('summary-projects').getByTestId('summary-row');
+    await projectRows.first().waitFor();
+    const listedProjects = await projectRows.evaluateAll((els) => els.map((el) => el.getAttribute('data-project')));
     check(
-      (await bench2.getByRole('combobox', { name: '개발 프로젝트' }).inputValue()) === 'beta' &&
-        (await bench2.getByRole('button', { name: '이슈', exact: true }).getAttribute('aria-pressed')) === 'true',
-      'W1: the project and the tab are remembered per device (a reload reopens beta / Task)',
-    );
-    await shotW1(desk, 'desktop-remembered');
-    // D3b: the 현황판 lists the projects (= their Leads): no Worker card, their characters stay.
-    await bench2.getByRole('button', { name: '정보 창 닫기' }).click(); // reopened on the board below
-    await bench2.waitFor({ state: 'detached' });
-    await openOfficeWindow(desk);
-    const boardCards = desk.locator('[data-hud-window="office"] article');
-    await boardCards.filter({ has: desk.getByRole('heading', { name: 'alpha', exact: true }) }).waitFor();
-    await desk.locator('[data-testid="agent-overlay"] [data-testid="agent-name"]').getByText('alpha-a', { exact: true }).first().waitFor({ timeout: 20_000 });
-    const headings = await desk.locator('[data-hud-window="office"] article h3, [data-hud-window="office"] article h2').allInnerTexts();
-    check(
-      (await boardCards.filter({ has: desk.getByRole('heading', { name: 'alpha-a', exact: true }) }).count()) === 0 &&
-        (await boardCards.filter({ has: desk.getByRole('heading', { name: 'alpha-b', exact: true }) }).count()) === 0 &&
+      [...listedProjects].sort().join() === 'alpha,beta' &&
         (await desk.locator('[data-testid="agent-overlay"] [data-testid="agent-name"]').getByText('alpha-a', { exact: true }).count()) > 0,
-      `D3b: the 현황판 shows no Worker card, the Workers' characters stay (${headings.map((h) => h.trim()).join(', ')})`,
+      `D3b: the 요약 lists the projects only, no Worker card; the Workers' characters stay (${listedProjects.join(', ')})`,
     );
     await desk.screenshot({ path: path.join(OUT_D3B, 'board-no-worker-cards.png') });
+
+    // 프로젝트 tab: alpha's head, its Task with the task worktree on its card; beta has its own.
+    await openProjects(desk, click);
+    await pickProject(desk, 'alpha', click);
+    check(
+      (await win.getByTestId('project-name').innerText()).trim() === 'alpha' && (await win.getByTestId('project-folder').getAttribute('title')) === folder,
+      'W1: the project head names alpha and its folder',
+    );
+    await shotW1(desk, 'desktop-project-head');
+    await tab(desk, '이슈').click();
+    await showBacklog(desk);
+    await win.getByText('알파 로그인 고치기').first().waitFor();
+    const chip = win.locator('[data-testid="task-worktree"][data-worktree="login"]');
+    await chip.waitFor({ timeout: 20_000 });
+    check(
+      (await win.getByText('베타 문서 쓰기').count()) === 0 && (await chip.innerText()).includes('login'),
+      'W1: 이슈 shows alpha’s Task only, with its task worktree on the card',
+    );
+    await shotW1(desk, 'desktop-tasks');
+    await pickProject(desk, 'beta', click);
+    await showBacklog(desk);
+    await win.getByText('베타 문서 쓰기').first().waitFor();
+    check(
+      (await win.getByText('알파 로그인 고치기').count()) === 0 && (await win.getByTestId('task-worktree').count()) === 0,
+      'W1: 이슈 follows the picked project (beta: its own Task, no worktree)',
+    );
+    // Remembered per device: left on beta / 이슈, a reload and the icon bring it back.
+    await desk.reload();
+    await desk.addStyleTag({ content: FONT_CSS });
+    await openProjects(desk, click);
+    await win.locator('[data-testid="project-head"][data-project="beta"]').waitFor();
+    check((await tab(desk, '이슈').getAttribute('aria-pressed')) === 'true', 'W1: the project and the tab are remembered per device (a reload reopens beta / 이슈)');
+    await shotW1(desk, 'desktop-remembered');
     await deskCtx.close();
 
     // The phone: the Dock between 현황판 and 메신저, a full page.
@@ -475,38 +481,22 @@ async function main() {
       `UI-DASH: the Dock has no 작업실 tab; 메신저 follows 현황판 (${dockOrder.join(', ')})`,
     );
     await ph.locator('[data-dock="board"]').tap();
-    const pBoard = ph.getByLabel('현황판 화면');
-    const pAlpha = pBoard.locator('article').filter({ has: ph.getByRole('heading', { name: 'alpha', exact: true }) });
-    await pAlpha.waitFor();
-    if ((await pAlpha.getByRole('button', { name: 'alpha' }).first().getAttribute('aria-expanded')) !== 'true')
-      await pAlpha.getByRole('button', { name: 'alpha' }).first().tap();
-    check(
-      (await pAlpha.getByRole('button', { name: '저장소' }).count()) === 0 && (await pAlpha.getByRole('button', { name: '개발 현황', exact: true }).count()) === 1,
-      'W1: phone: the 현황판 card has the 개발 현황 button, no repository button',
-    );
-    await shotW1(ph, 'phone-card');
-    await pAlpha.getByRole('button', { name: '개발 현황', exact: true }).tap();
-    const page2 = ph.getByLabel('현황판 화면');
-    await page2.waitFor();
+    await ph.getByLabel('현황판 화면').waitFor();
+    await openProjects(ph, tap);
+    await pickProject(ph, 'alpha', tap);
     check(
       (await ph.getByTestId('mobile-dock').locator('[aria-current="page"]').getAttribute('data-dock')) === 'board' &&
-        (await page2.getByRole('combobox', { name: '개발 프로젝트' }).inputValue()) === 'alpha',
-      'W1: phone: the button opens the 현황판 개발 tab on alpha (the Dock marks 현황판)',
+        (await ph.getByLabel('현황판 화면').getByTestId('project-name').innerText()).trim() === 'alpha',
+      'W1: phone: the 현황판 page opens the 프로젝트 tab on alpha (the Dock marks 현황판)',
     );
-    await page2.getByTestId('workbench-agent').first().waitFor();
-    check((await page2.getByTestId('workbench-agent').count()) === 3, 'W1: phone: 에이전트 lists the Lead and both Workers');
-    await shotW1(ph, 'phone-agents');
+    await shotW1(ph, 'phone-project-head');
     await tab(ph, '이슈').tap();
-    await page2.getByText('알파 로그인 고치기').first().waitFor();
-    check((await page2.getByText('베타 문서 쓰기').count()) === 0, 'W1: phone: Task shows alpha’s task only');
+    await showBacklog(ph);
+    const pBoard = ph.getByLabel('현황판 화면');
+    await pBoard.getByText('알파 로그인 고치기').first().waitFor();
+    await pBoard.locator('[data-testid="task-worktree"][data-worktree="login"]').waitFor({ timeout: 20_000 });
+    check((await pBoard.getByText('베타 문서 쓰기').count()) === 0, 'W1: phone: 이슈 shows alpha’s Task only, with its task worktree');
     await shotW1(ph, 'phone-tasks');
-    await tab(ph, 'worktree').tap();
-    await page2.getByText('워크트리 (1)').waitFor();
-    await shotW1(ph, 'phone-worktree');
-    await tab(ph, '변경').tap();
-    await page2.getByText('main → origin/main').waitFor();
-    check((await page2.getByRole('button', { name: 'src/app.ts', exact: true }).count()) === 1, 'W1: phone: 변경 shows the changed files');
-    await shotW1(ph, 'phone-changes');
     const overflow = await ph.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(overflow <= 0, `W1: phone: nothing wider than the screen (${overflow})`);
     await phoneCtx.close();
@@ -548,12 +538,18 @@ async function main() {
       return () => (clearInterval(timer), seenMax);
     };
     const { ctx: d3Ctx, p: d3 } = await newPage({ viewport: { width: 1280, height: 800 } });
-    const wb = d3.locator('[data-hud-window="office"]');
-    await openWorkbenchTab(d3, '에이전트', { project: 'alpha' });
-    await wb.getByTestId('workbench-agent').first().waitFor();
 
-    // "+ Worker": a refusal in the form (the name check, then the engine's), then alpha-c.
-    await wb.getByRole('button', { name: '+ Worker', exact: true }).click();
+    // "+ Worker" is the 개발실's: 워크트리 view, the `+` (새 워크트리), 새 에이전트 만들기…. A refusal in the form
+    // (the name check, then the engine's), then alpha-c.
+    await d3.locator('[data-hud-id="icon:devroom"]').getByRole('button').click();
+    const dev = d3.locator('[data-hud-window="devroom"]');
+    await dev.waitFor();
+    await dev.getByRole('button', { name: '보여 줄 프로젝트' }).click();
+    await dev.getByRole('menuitemradio', { name: 'alpha', exact: true }).click();
+    await dev.locator('[data-testid="devroom-view"][data-view="tree"]').click();
+    await dev.getByTestId('devroom-new-space').click();
+    const sheet = d3.getByTestId('newspace-sheet');
+    await sheet.getByRole('button', { name: '새 에이전트 만들기…' }).click();
     const form = d3.getByRole('form', { name: 'alpha 에 Worker 추가' });
     await form.waitFor();
     await form.getByLabel('이름').fill('beta');
@@ -575,18 +571,23 @@ async function main() {
     await shot(d3, 'add-worker-form');
     await form.getByRole('button', { name: '추가', exact: true }).click();
     await form.waitFor({ state: 'detached', timeout: 20_000 });
-    await wb.locator('[data-testid="workbench-agent"][data-name="alpha-c"]').waitFor({ timeout: 20_000 });
+    // Its row in the sheet's agent list (the engine's state), then its character in the office.
+    await sheet.locator('[data-testid="newspace-agent"][data-agent="alpha-c"]').waitFor({ timeout: 20_000 });
     await d3.locator('[data-testid="agent-overlay"] [data-testid="agent-name"]').getByText('alpha-c', { exact: true }).first().waitFor({ timeout: 20_000 });
     const listedC = (json(cli('worker', 'list')).workers as Array<{ name: string; role: string; permissionMode?: string }>).find((w) => w.name === 'alpha-c');
-    check(listedC?.role === 'reviewer' && listedC.permissionMode === 'plan', 'D3b + Worker: alpha-c added (reviewer, plan): its row in 에이전트 and its character in the office');
+    check(listedC?.role === 'reviewer' && listedC.permissionMode === 'plan', 'D3b + Worker: alpha-c added (reviewer, plan): its row in the 개발실 sheet and its character in the office');
     await shot(d3, 'agents-with-alpha-c');
+    await sheet.getByRole('button', { name: '취소', exact: true }).last().click();
+    await d3.getByTestId('hud-title-devroom').getByRole('button').last().click(); // close the 개발실: it covers the party column
+    await dev.waitFor({ state: 'hidden' });
 
-    // EX-7a, oldLead worker, through the 작업실: 'Lead 로' on alpha-a.
+    // EX-7a, oldLead worker, through the member card's ⋯ menu: 'Lead 로' on alpha-a.
     const ids0 = { lead: assignmentId('alpha'), a: assignmentId('alpha-a'), b: assignmentId('alpha-b') };
     const leadSid0 = session('alpha')!.sessionId;
-    const rowA = wb.locator('[data-testid="workbench-agent"][data-name="alpha-a"]');
-    await rowA.getByRole('button', { name: 'Lead 로', exact: true }).click();
-    const dialog = d3.getByRole('alertdialog', { name: "'alpha-a' 을(를) Lead 로" });
+    const cardPromote = await openCard(d3, 'alpha-a');
+    await cardPromote.getByTestId('member-more').click();
+    await cardPromote.getByRole('menuitem', { name: 'Lead 로', exact: true }).click();
+    const dialog = d3.getByRole('alertdialog', { name: /^'alpha-a'(을|를) Lead 로$/ }); // the title's particle follows the name
     await dialog.waitFor();
     check(
       (await dialog.getByLabel("Worker 'alpha-a' 로 계속").isChecked()) && (await dialog.innerText()).includes('@alpha'),
@@ -610,20 +611,16 @@ async function main() {
     check(json(cli('send', 'alpha', 'EX-7a 뒤 CLI 에서 프로젝트에게')).ok === true, 'agty send alpha after the swap');
     await eventually('the CLI message typed', () => typedTo('alpha').length > toNew, 30_000);
     check(typed().filter((x) => x.text.includes('EX-7a 뒤 CLI 에서')).every((x) => x.who === 'alpha'), 'EX-7a: agty send alpha reaches the new Lead');
-    await eventually('the agents tab after the swap', () => true);
-    await wb.locator('[data-testid="workbench-agent"][data-name="alpha"]').getByText('Lead').first().waitFor();
+    await portrait(d3, 'alpha').waitFor();
+    await portrait(d3, 'alpha-a').waitFor();
     await d3.waitForTimeout(1_000);
-    await shot(d3, 'agents-after-swap');
-    check(true, 'D3b: 에이전트 tab after the swap (screenshot)');
+    await shot(d3, 'party-after-swap');
+    check(true, 'D3b: the party column after the swap (screenshot)');
 
     // EX-7b: the Lead stopped; Worker alpha-b finishes a Task with its own token; then the swap.
     cli('task', 'update', 'login', '--assignee', 'alpha-b');
-    await openOfficeWindow(d3);
-    const leadCard = d3.locator('[data-hud-window="office"] article').filter({ has: d3.getByRole('heading', { name: 'alpha', exact: true }) });
-    await leadCard.waitFor();
-    const leadHead = leadCard.getByRole('button', { name: 'alpha' }).first();
-    if ((await leadHead.getAttribute('aria-expanded')) !== 'true') await leadHead.click();
-    await leadCard.getByRole('button', { name: '끄기', exact: true }).click();
+    const cardLead = await openCard(d3, 'alpha');
+    await cardLead.getByTestId('member-stop').click();
     await d3.getByRole('alertdialog').getByRole('button', { name: '끄기', exact: true }).click();
     await eventually('the Lead stopped', () => liveNamed('alpha') === 0, 30_000);
     // alpha-b is a terminal session: its token is a variable of its process, not in an argv. ponytail: Linux (/proc).
@@ -634,7 +631,7 @@ async function main() {
       cwd: tree,
       timeout: 60_000,
     });
-    check(JSON.parse(asWorker.stdout || '{}').ok === true, `EX-7b: Worker alpha-b marks its Task done with its own token while the Lead is off (${asWorker.stdout.trim().slice(0, 120)})`);
+    check(JSON.parse(asWorker.stdout || '{}').ok === true, `EX-7b: Worker alpha-b finishes its Task (agty task done) with its own token while the Lead is off (${asWorker.stdout.trim().slice(0, 120)})`);
     const termLead = session('alpha') ?? null; // off: none
     const typedBefore2 = typed().length;
     stopWatch = watchSwap();
@@ -665,10 +662,10 @@ async function main() {
     );
     await eventually('the second new Lead typed into', () => typed().slice(typedBefore2).some((x) => x.who === 'alpha'), 30_000);
     const second = typed().slice(typedBefore2).find((x) => x.who === 'alpha')!.text.replaceAll('\r', '\n');
-    check(/최근 끝난 Task \(24시간, \d+개\):\s+#login 알파 로그인 고치기 · done · 담당 alpha /.test(second), 'EX-7b: the new Lead’s first prompt lists the Task the Worker finished (its assignee under the name it answers to now)');
+    check(/최근 끝난 Task \(24시간, \d+개\):\s+#login 알파 로그인 고치기 · (?:done|review) · 담당 alpha /.test(second), 'EX-7b: the new Lead’s first prompt lists the Task the Worker finished, done or handed to review (its assignee under the name it answers to now)');
     console.log(`--- first prompt (EX-7b) ---\n${second}\n---`);
     const shown = json(cli('task', 'show', 'login', '--json')).task as { status: string; assignee: { assignmentId: string; name: string }; history: unknown[] };
-    check(shown.status === 'done' && shown.assignee.assignmentId === ids0.b && shown.history.length >= 3, 'EX-7b: the Task keeps its status, history and assignee (by assignment id)');
+    check((shown.status === 'done' || shown.status === 'review') && shown.assignee.assignmentId === ids0.b && shown.history.length >= 3, 'EX-7b: the Task keeps its status, history and assignee (by assignment id)');
     // The project chat scrolls back into the old Leads' turns.
     await d3.getByRole('button', { name: /^메신저/ }).first().click();
     const msgr = d3.getByRole('region', { name: '메신저', exact: true });
@@ -693,19 +690,25 @@ async function main() {
     );
     await d3Ctx.close();
     console.log(`${oks} ok`);
+  } catch (error) {
+    // What the pages showed when it failed.
+    for (const [i, p] of opened.entries()) await p.screenshot({ path: path.join(OUT, `failure-${i}.png`) }).catch(() => undefined);
+    throw error;
   } finally {
     if (replier) clearInterval(replier);
     clearTimeout(deadline);
     await browser?.close();
     await daemon.stop();
     killFakeSessions(home);
-    // The terminal host (agty-ptyhost) outlives the daemon and still writes under ptyhost/: a failure here
-    // must not hide the error that got us out.
+    // The terminal host (agty-ptyhost) outlives the daemon and still writes under ptyhost/ until it idles out
+    // (about a minute): wait for it, bounded, then remove the HOME. A failure here must not hide the error that got us out.
+    await hostGone(home);
     try {
-      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     } catch (error) {
       console.warn(`could not remove ${home}: ${String(error)}`);
     }
+    console.log(fs.existsSync(home) ? `HOME left behind: ${home}` : 'HOME removed');
   }
 }
 

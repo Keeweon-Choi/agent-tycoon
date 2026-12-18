@@ -61,3 +61,38 @@ it('POST setup returns only the selected option; unknown and read-only requests 
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+it('GET status names a saved DuckDNS name, never its token, and null without one', async () => {
+  const token = 'secret-token-1234';
+  const read = async (saved: boolean) => {
+    const prior = { registerRoutes: agtyHooks.registerRoutes, onListening: agtyHooks.onListening };
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agty-duck-status-'));
+    if (saved) {
+      fs.mkdirSync(path.join(configDir, 'tls'), { recursive: true });
+      fs.writeFileSync(path.join(configDir, 'tls', 'ddns.json'), JSON.stringify({ name: 'myoffice.duckdns.org', token }));
+    }
+    const remote = startRemote({
+      connector: 'local', allowedHosts: [], readOnly: false, configDir, token: { current: 'host-token' },
+      deps: { lanIp: null, wslMode: async () => null, tailscaleServe: async () => null, setupCommand: async () => null },
+    });
+    const app = Fastify();
+    try {
+      agtyHooks.registerRoutes?.(app, async () => undefined);
+      await app.ready();
+      const response = await app.inject({ method: 'GET', url: '/api/agty/connector', headers: { authorization: 'Bearer host-token', host: 'localhost' } });
+      return { body: response.json() as { duckdns: unknown }, text: response.body };
+    } finally {
+      await remote.dispose();
+      await app.close();
+      fs.rmSync(configDir, { recursive: true, force: true });
+      for (const key of Object.keys(prior) as Array<keyof typeof prior>) {
+        if (prior[key]) Object.assign(agtyHooks, { [key]: prior[key] });
+        else delete agtyHooks[key];
+      }
+    }
+  };
+  const saved = await read(true);
+  expect(saved.body.duckdns).toEqual({ name: 'myoffice.duckdns.org' });
+  expect(saved.text).not.toContain(token);
+  expect((await read(false)).body.duckdns).toBeNull();
+});

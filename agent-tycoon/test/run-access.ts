@@ -17,8 +17,11 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 
+import { configDirectory } from '../../server/src/agent-tycoon/configPath.js';
 import {
   assertPortFree,
+  type Daemon,
+  hostToken,
   launchBrowser,
   makeFakeHome,
   REPO_ROOT,
@@ -26,9 +29,7 @@ import {
   startDaemon,
   topBarButton,
   topBarReady,
-  type Daemon,
 } from '../../server/src/agent-tycoon/testHome.js';
-import { configDirectory } from '../../server/src/agent-tycoon/configPath.js';
 
 const port = sparePort();
 const DIRECT_PORT = sparePort(3);
@@ -144,8 +145,8 @@ async function main() {
     await page.evaluate(() => document.fonts.load("16px 'FS Pixel Sans'", '가'));
     await page.screenshot({ path: path.join(OUT, `${name}.png`) });
   };
-  const token = () =>
-    fs.readFileSync(path.join(fake.home, '.pixel-agents/standalone-token'), 'utf8').trim();
+  // The token moved to the office folder (11-01); hostToken reads it there.
+  const token = () => hostToken(fake.home) ?? '';
   const api = async () =>
     (await (
       await fetch(`http://127.0.0.1:${port}/api/agty/connector`, {
@@ -154,12 +155,27 @@ async function main() {
     ).json()) as { connector: string; start: boolean };
   const loginLink = async () => (await daemon!.loginUrl()).replace('127.0.0.1', 'localhost');
   const card = (page: Page, id: string) => page.getByTestId(`access-card-${id}`);
-  const choose = (page: Page, id: string, title: string) =>
-    card(page, id).getByRole('button', { name: `${title} — 이걸로 열기` });
+  /** T-342: each way has its own page; the rare ones sit behind 더 보기. Opens `id`'s page from the zones. */
+  const openWay = async (page: Page, id: string) => {
+    if (await page.getByTestId('access-back').isVisible()) await page.getByTestId('access-back').click();
+    const more = page.getByTestId('access-more');
+    if (!(await card(page, id).isVisible()) && (await more.isVisible())) await more.click();
+    await card(page, id).click();
+    await page.getByTestId('access-back').waitFor();
+  };
+  const choose = async (page: Page, id: string, title: string) => {
+    if (!(await page.getByTestId('access-back').isVisible()) || !(await card(page, id).isVisible())) await openWay(page, id);
+    return card(page, id).getByRole('button', { name: `${title} — 이걸로 열기` });
+  };
+  const localSwitch = async (page: Page) => {
+    await openWay(page, 'local');
+    return card(page, 'local').getByRole('button', { name: LOCAL_SWITCH });
+  };
   const openAccess = async (page: Page) => {
     await topBarButton(page, '설정');
     await page.getByRole('tab', { name: '접속', exact: true }).click();
-    await page.getByTestId('access-option').getByRole('button', { name: '열기' }).click();
+    // The phone's 접속 tab holds the zones itself; a PC opens the window.
+    if (await page.getByTestId('access-option').isVisible()) await page.getByTestId('access-option').getByRole('button', { name: '열기' }).click();
     await page.getByTestId('access-panel').getByTestId('access-current').waitFor();
   };
 
@@ -174,39 +190,40 @@ async function main() {
     await host.goto(await loginLink());
     await host.getByText('접속 방식 고르기').waitFor({ timeout: 20_000 });
     const choices = [
-      ['local', '로컬에서 기기 등록'],
+      ['local', '이 PC에서만'],
       ['direct', '직접 열기'],
       ['ssh', 'SSH'],
       ['duckdns', 'DuckDNS'],
-      ['tailscale', 'Tailscale Serve'],
+      ['tailscale', 'Tailscale'],
       ['funnel', 'Tailscale Funnel'],
       ['tunnel', '임시 주소'],
       ['lan', '같은 와이파이'],
     ] as const;
+    await card(host, 'direct').waitFor({ timeout: 10_000 });
+    await shot(host, 'start-desktop');
     for (const [id, title] of choices) {
-      await card(host, id).waitFor({ timeout: 10_000 });
-      if (id === 'local') await card(host, id).getByRole('button', { name: LOCAL_SWITCH }).waitFor();
-      else await choose(host, id, title).waitFor();
-      check(true, `start screen: ${title} card and named opener`);
+      if (id === 'local') await (await localSwitch(host)).waitFor();
+      else await (await choose(host, id, title)).waitFor();
+      check(true, `start screen: ${title} page and named opener`);
     }
+    await openWay(host, 'funnel');
     check(
       (await card(host, 'funnel').textContent())?.includes('인터넷 누구나 이 주소에 닿을 수 있어요'),
-      'the Funnel card warns that anyone on the internet can reach it',
+      'the Funnel page warns that anyone on the internet can reach it',
     );
-    await shot(host, 'start-desktop');
 
     // ── 2. A refused card says why, and suggests the viable route. ──
     const direct = card(host, 'direct');
-    await choose(host, 'direct', '직접 열기').click();
-    await direct.getByText('통신사 CGNAT에서는 공유기 직결 주소로 들어올 수 없어요.').waitFor();
+    await (await choose(host, 'direct', '직접 열기')).click();
+    await direct.getByText('통신사 CGNAT에서는 공유기 직결 주소로 들어올 수 없어요.').first().waitFor();
     check(
-      (await direct.textContent())?.includes('다른 방식: Tailscale'),
+      await direct.getByRole('button', { name: 'Tailscale 보기' }).isVisible(),
       'a refused direct choice explains CGNAT and suggests Tailscale',
     );
     await shot(host, 'direct-refused-desktop');
 
     // ── 3. Local is a choice now, and its selection survives a restart. ──
-    await card(host, 'local').getByRole('button', { name: LOCAL_SWITCH }).click();
+    await (await localSwitch(host)).click();
     await card(host, 'local').getByText('이 PC에서만 열어요').waitFor();
     check(
       await api().then((status) => status.connector === 'local' && !status.start),
@@ -226,7 +243,7 @@ async function main() {
     );
     await openAccess(host);
     check(
-      (await host.getByTestId('access-current').textContent()) === '이 PC만',
+      (await host.getByTestId('access-current').textContent()) === '지금은 이 PC에서만 열려요',
       'the saved local connector is shown after restart',
     );
 
@@ -275,7 +292,7 @@ async function main() {
     await openAccess(lan);
     const connectorSeen = () =>
       lan.evaluate(async () => ((await (await fetch('/api/agty/connector')).json()) as { connector: string }).connector);
-    await card(lan, 'local').getByRole('button', { name: LOCAL_SWITCH }).click();
+    await (await localSwitch(lan)).click();
     const dialog = lan.getByTestId('access-cut');
     await dialog.waitFor({ timeout: 10_000 });
     check(
@@ -363,7 +380,7 @@ async function main() {
     await topBarReady(strict, 20_000);
     await openAccess(strict);
     const prompt = strict.getByTestId('stepup-prompt');
-    await choose(strict, 'direct', '직접 열기').click();
+    await (await choose(strict, 'direct', '직접 열기')).click();
     await prompt.waitFor({ timeout: 10_000 });
     check(true, 'a cookie-only page trying to open "직접 열기" gets the step-up prompt');
     await shot(strict, 'stepup-prompt-desktop');
@@ -371,11 +388,12 @@ async function main() {
     await prompt.getByRole('button', { name: '취소' }).click();
     await prompt.waitFor({ state: 'detached' });
     check((await api()).connector === 'local', 'cancelled: still the same connector');
-    await choose(strict, 'direct', '직접 열기').click();
+    // T-342: the cancelled try is a failure on the page; its 다시 해 보기 asks again.
+    await card(strict, 'direct').getByRole('button', { name: '다시 해 보기' }).click();
     await prompt.waitFor({ timeout: 10_000 });
     await prompt.getByRole('button', { name: 'Face ID로 확인' }).click();
     await prompt.waitFor({ state: 'detached', timeout: 10_000 });
-    await card(strict, 'direct').getByText('통신사 CGNAT에서는 공유기 직결 주소로 들어올 수 없어요.').waitFor({ timeout: 15_000 });
+    await card(strict, 'direct').getByText('통신사 CGNAT에서는 공유기 직결 주소로 들어올 수 없어요.').first().waitFor({ timeout: 15_000 });
     check(true, 'after the passkey tap the same request went through (it was then explained as before)');
 
     console.log('all checks passed');

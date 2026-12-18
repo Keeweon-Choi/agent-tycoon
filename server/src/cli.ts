@@ -18,6 +18,7 @@ import { customFurnitureDir, registerFurnitureRoutes } from './agent-tycoon/cust
 import type { EngineMode } from './agent-tycoon/engine/engine.js';
 import { readGpuConfig } from './agent-tycoon/engine/gpu.js';
 import { AGTY_BIN_DIR, cleanEnv, findSystemdRun } from './agent-tycoon/engine/sessionEnv.js';
+import { withWindowsSystemPath } from './agent-tycoon/engine/sessionPath.js';
 import { agtyHooks } from './agent-tycoon/hooks.js';
 import { findNvidiaSmi } from './agent-tycoon/hw/nvidiaSmi.js';
 import { AGTY_PTYHOST, startOffice } from './agent-tycoon/office.js';
@@ -292,6 +293,10 @@ const REJECTION_LOG_MAX = 500;
 
 async function main(): Promise<void> {
   dropDaemonOnlyEnv();
+  // WSL under systemd: the service's PATH has no Windows folder, so netsh.exe / powershell.exe were "not found" and
+  // the remote setup misjudged the portproxy (owner 12-18). Linux entries keep precedence.
+  const withWindows = withWindowsSystemPath(process.env.PATH);
+  if (withWindows !== undefined) process.env.PATH = withWindows;
   // Node 22 ends the process on an unhandled rejection; a daemon must not die for one forgotten
   // .catch (two reached review on 11-06: the /usage probe, the 개발실 runs). Log one short line and
   // keep serving; the cause still gets fixed where it lives.
