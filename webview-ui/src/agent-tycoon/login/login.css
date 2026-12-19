@@ -38,11 +38,20 @@
   --color-danger: #ff6b72;
   --color-warning: #ffb454;
   --shadow-pixel: 2px 2px 0px #0a0a14;
-  --agty-safe-top: env(safe-area-inset-top, 0px);
+  /* T-379: clear iOS's top-edge blur in a Home-Screen web app, as index.css does. */
+  --agty-safe-top-inset: env(safe-area-inset-top, 0px);
+  --agty-status-blur-scale: 1;
+  --agty-safe-top: calc(var(--agty-safe-top-inset) * var(--agty-status-blur-scale));
   --agty-safe-right: env(safe-area-inset-right, 0px);
   --agty-safe-bottom: env(safe-area-inset-bottom, 0px);
   --agty-safe-left: env(safe-area-inset-left, 0px);
   color-scheme: dark;
+}
+
+@media (display-mode: standalone) {
+  :root {
+    --agty-status-blur-scale: 1.75;
+  }
 }
 
 * {

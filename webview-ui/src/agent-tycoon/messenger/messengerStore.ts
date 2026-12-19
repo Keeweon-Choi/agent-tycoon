@@ -48,7 +48,7 @@ import type {
   SlashCommandsList,
 } from '../../../../core/src/messages.js';
 import type { TabStatus } from '../../components/AgentCard.js';
-import { CHAT_REQUEST_TIMEOUT_MS, MSG_COMMAND_SETTLE_MS, MSG_QUEST_RECORDS_MAX } from '../../constants.js';
+import { CHAT_REQUEST_TIMEOUT_MS, MOBILE_MEDIA_QUERY, MSG_COMMAND_SETTLE_MS, MSG_QUEST_RECORDS_MAX } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 // Called only when a result arrives (officeStore imports this module too).
 import { STEPUP_REQUIRED, stepUpFailedText } from '../auth/authApi.js';
@@ -160,8 +160,9 @@ export interface MessengerSnapshot {
   /** MSG-UI2: rooms kept as tabs beside the open conversations (a room left for the list stays here). */
   openRooms: string[];
   /** T-240: the 맡긴 일 panel beside a Lead's conversation, by the Lead's name: there while open, with the run
-   *  chosen in it (null: its list). This page only. */
-  runPanel: Record<string, string | null>;
+   *  chosen in it (its execution; null: its list). T-376: a number is one of its Workers (agentId), whose own
+   *  conversation the panel shows. This page only. */
+  runPanel: Record<string, string | number | null>;
   items: Record<number, ChatItem[]>;
   canSend: Record<number, boolean>;
   slashCommands: Record<number, SlashCommandsList['commands']>;
@@ -856,7 +857,9 @@ const paneKeys = (): string[] => {
 const nameOf = (agentId: number) => snapshot.contacts.find((x) => x.agentId === agentId)?.name;
 const reading = (agentId: number) =>
   inSight() &&
-  (snapshot.active === agentId || paneKeys().includes(nameOf(agentId) ?? `#${agentId}`));
+  (snapshot.active === agentId ||
+    paneKeys().includes(nameOf(agentId) ?? `#${agentId}`) ||
+    panelWorkers(snapshot).includes(agentId));
 /** Lead `agentId`'s conversation is on screen (T-0039's chatOpenFor: you are looking at it). */
 export const messengerShowing = reading;
 
@@ -1236,6 +1239,9 @@ function syncRead(): void {
   // T-238: the active conversation by its agent: two can share a name (an outside claude in a project folder).
   const active = snapshot.contacts.find((x) => x.agentId === snapshot.active);
   if (active) read.push([active.name, active.replies]);
+  // T-376: a Worker shown in its Lead's 맡긴 일 panel is read as a tab is.
+  const inPanel = panelWorkers(snapshot).flatMap((id) => snapshot.contacts.find((x) => x.agentId === id) ?? []);
+  for (const w of inPanel) read.push([w.name, w.replies]);
   for (const [key, ids] of read) {
     const mark = snapshot.read[key];
     // Its newest by time, and only forward (T-238): a name two conversations share is read once both are.
@@ -1244,7 +1250,7 @@ function syncRead(): void {
     snapshot = { ...snapshot, read: saveRead({ ...snapshot.read, [key]: last }) };
   }
   const shown = keys.flatMap((key) => snapshot.contacts.find((x) => x.name === key) ?? []);
-  for (const c of active ? [...shown, active] : shown) for (const l of readListeners) l(c);
+  for (const c of [...shown, ...(active ? [active] : []), ...inPanel]) for (const l of readListeners) l(c);
 }
 
 /** MSG-SPLIT: keep the panes in step with what the store shows. A conversation brought up (list,
@@ -1269,15 +1275,40 @@ function syncPanes(prev: MessengerSnapshot): void {
     .map((k) => paneTarget(k, snapshot.contacts, snapshot.rooms))
     .flatMap((x) => (x && 'agentId' in x ? [x.agentId] : []));
   if (active !== null && active !== snapshot.active) leads.push(active);
-  open = keepOpen(open, leads, MAX_OPEN);
+  // T-376: a Worker in a 맡긴 일 panel holds a chatView too; the conversation the panel stands beside stays.
+  const workers = panelWorkers({ ...snapshot, split, active });
+  if (workers.length && active !== null) leads.push(active);
+  open = keepOpen(open, leads, MAX_OPEN - workers.length);
   if (split !== prev.split) savePanes(split);
   snapshot = { ...snapshot, split, active, activeRoom, open, openRooms };
 }
 
 // ── Actions ─────────────────────────────────────────────────
 
+/** T-376: the Workers (agentIds) shown in a 맡긴 일 panel beside a conversation on screen: the active one, or
+ *  (MSG-SPLIT) each pane on screen. Each holds a chatView, as a tab does. */
+export function panelWorkers(s: MessengerSnapshot): number[] {
+  const keys = panesShown(s.split, s.splitWide) > 1 ? s.split.panes.slice(0, s.split.layout) : [s.contacts.find((c) => c.agentId === s.active)?.name];
+  const out = new Set<number>();
+  for (const key of keys) {
+    const c = s.contacts.find((x) => x.name === key);
+    const w = c && s.runPanel[c.project ?? c.name];
+    if (typeof w === 'number' && w !== c?.agentId) out.add(w);
+  }
+  return [...out];
+}
+
+/** T-376: the Lead whose 맡긴 일 panel shows Worker `agentId` when it is opened: on a desktop showing one
+ *  conversation, a Worker not open as a tab whose Lead has a conversation here. Else none (its own tab or pane). */
+function panelHost(agentId: number): MessengerContact | undefined {
+  const c = snapshot.contacts.find((x) => x.agentId === agentId);
+  if (!c?.project || snapshot.open.includes(agentId) || panesShown(snapshot.split, snapshot.splitWide) > 1) return undefined;
+  if (typeof matchMedia === 'function' && matchMedia(MOBILE_MEDIA_QUERY).matches) return undefined; // the phone: its own page
+  return snapshot.contacts.find((x) => !x.project && x.name === c.project);
+}
+
 /** The 메신저 tab, a card's 대화 or a notice (with its lead; `terminal`: a
- *  permission ask that may need the terminal). */
+ *  permission ask that may need the terminal). T-376: a Worker comes up in its Lead's 맡긴 일 panel (panelHost). */
 export function openMessenger(
   agentId?: number,
   /** `query`: the words a search found it by; the conversation shows them marked, as its own search does. */
@@ -1285,10 +1316,13 @@ export function openMessenger(
 ): void {
   openWindow('messenger'); // in front, as it was (a minimized one comes back)
   if (agentId === undefined) return;
+  const host = panelHost(agentId);
+  const shown = host?.agentId ?? agentId;
   set({
-    open: openConversation(snapshot.open, agentId),
-    active: agentId,
+    open: openConversation(snapshot.open, shown),
+    active: shown,
     activeRoom: null,
+    ...(host && { runPanel: { ...snapshot.runPanel, [host.name]: agentId } }),
     terminalHint: opts.terminal ? agentId : null,
     pendingJump:
       opts.at === undefined

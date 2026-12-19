@@ -14,13 +14,15 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { createPortal } from 'react-dom';
 
 import { compareVersions } from '../../../../core/src/agent-tycoon/versionCompare.js';
+import type { EngineProject } from '../../../../core/src/messages.js';
 import { CC_BAR_SEGMENTS, CC_FOLDED_AGENTS, MEMBER_SHEET_Z } from '../../constants.js';
 import { t } from '../../i18n/index.js';
 import { writeClipboardText } from '../../terminal/clipboard.js';
+import { transport } from '../../transport/index.js';
 import { AddDeviceButton } from '../auth/AddDevice.js';
 import { SecurityButton } from '../auth/SecurityPanel.js';
 import { capsOf, cliLatestOf, cliVersionOf, meteredTag, noLimitsText, staleSessions } from '../engine.js';
-import { useEngineStore } from '../engineStore.js';
+import { engineRestartAllWhenIdle, useEngineStore } from '../engineStore.js';
 import { ActivityLegend } from '../ez/ActivityLegend.js';
 import { resetClock } from '../format.js';
 import { useGameLooks } from '../game/gameLooks.js';
@@ -177,9 +179,36 @@ function UpdateResult({ view }: { view: AgentUpdateView }) {
   );
 }
 
+export function StaleCliLine({
+  stale,
+  restartable,
+  officeReadOnly,
+}: {
+  stale: NonNullable<ReturnType<typeof staleSessions>>;
+  restartable: EngineProject[];
+  officeReadOnly: boolean;
+}) {
+  return (
+    <div className="cc-win cc-strong" data-testid="cc-stale">
+      <span>{t('staleCli.usage', { count: stale.count, version: stale.version })}</span>
+      {!officeReadOnly && restartable.length > 0 && (
+        <button
+          type="button"
+          className="cc-btn cc-btn-text"
+          title={t('staleCli.restartAllTitle', { min: restartable[0].cliUpdate!.waitMin })}
+          onClick={() => engineRestartAllWhenIdle((m) => transport.send(m), transport.state === 'connected')}
+          data-testid="cc-stale-restart-all"
+        >
+          {t('staleCli.restartAllShort')}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** One agent: the same row shape for every agent the usage store knows. */
 function AgentRows({ agent }: { agent: AgentUsage }) {
-  const engine = useEngineStore().state;
+  const { state: engine, busy } = useEngineStore();
   const caps = capsOf(engine, agent.id);
   const update = useAgentUpdate(agent.id);
   const { officeReadOnly } = useAgtyStore();
@@ -190,6 +219,7 @@ function AgentRows({ agent }: { agent: AgentUsage }) {
   const newest = !!version && !!latest && !newer;
   // STALE-CLI: "newest" is about the installed CLI; sessions started before its update still run the old one.
   const stale = staleSessions(engine, agent.id);
+  const restartable = engine?.projects.filter((project) => project.cliUpdate && project.restartWhenIdle !== 'waiting' && !busy[project.name]) ?? [];
   const metered = meteredTag(caps);
   const asOf = usageAsOf(agent.reportedAt, useNow());
   const running = update?.phase === 'running';
@@ -240,9 +270,7 @@ function AgentRows({ agent }: { agent: AgentUsage }) {
         )}
       </div>
       {stale && (
-        <div className="cc-win cc-strong" data-testid="cc-stale">
-          {t('staleCli.usage', { count: stale.count, version: stale.version })}
-        </div>
+        <StaleCliLine stale={stale} restartable={restartable} officeReadOnly={officeReadOnly} />
       )}
       {agent.windows.length ? (
         agent.windows.map((w) => <WindowRow key={w.id} w={w} />)

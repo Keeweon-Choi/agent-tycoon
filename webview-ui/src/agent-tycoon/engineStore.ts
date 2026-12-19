@@ -204,6 +204,14 @@ export function engineRestartWhenIdle(
   send(out, connected, 'restart', name, { whenIdle });
 }
 
+/** STALE-CLI: ask every eligible stale session to restart in its existing conversation when idle. */
+export function engineRestartAllWhenIdle(out: (msg: EngineAction) => void, connected: boolean): void {
+  const names = snapshot.state?.projects
+    .filter((project) => project.cliUpdate && project.restartWhenIdle !== 'waiting' && !snapshot.busy[project.name])
+    .map((project) => project.name);
+  for (const name of names ?? []) engineRestartWhenIdle(out, connected, name, 'wait');
+}
+
 /** The socket dropped: results of running actions can no longer arrive. */
 export function engineConnectionLost(): void {
   const names = Object.keys(snapshot.busy);

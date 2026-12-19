@@ -282,7 +282,13 @@
      under the iOS status bar / Dynamic Island and beside the notch in
      landscape). Defined once so a test can override them; env() is 0 in
      browser tabs and on desktop. */
-  --agty-safe-top: env(safe-area-inset-top, 0px);
+  --agty-safe-top-inset: env(safe-area-inset-top, 0px);
+  /* T-379: iOS 27 draws a frosted blur under the status bar of a Home-Screen web app that reaches past
+     the inset (WebKit bug 301994: still soft 67 px down on a 47 px inset; the owner's iPhone, 12-19,
+     sharp from about 82 px). In standalone the top clearance is this many insets; the inset is 0 on
+     Android (the page starts under its status bar) and in landscape, so no gap there. */
+  --agty-status-blur-scale: 1;
+  --agty-safe-top: calc(var(--agty-safe-top-inset) * var(--agty-status-blur-scale));
   --agty-safe-right: env(safe-area-inset-right, 0px);
   --agty-safe-bottom: env(safe-area-inset-bottom, 0px);
   /* UI-FIX 2: the one place for pop-up notices, under the clock bar (the bar's measured bottom replaces this). */
@@ -419,6 +425,12 @@
   --win-line: #3c3b5c;
   --hud-line: #3a3958;
   --color-devroom-card-line: #47466a;
+}
+/* T-379: a Home-Screen web app (the only place iOS blurs the top edge; a Safari tab stays sharp). */
+@media (display-mode: standalone) {
+  :root {
+    --agty-status-blur-scale: 1.75;
+  }
 }
 /* FIX-PHONE-UI-TEXT (owner 11-06 21:50, an iPhone): the screens' own unitless line heights (party,
    notices, usage, messenger, quests, ...) were set for the pixel faces, so in 모던 they drew at 1.43x

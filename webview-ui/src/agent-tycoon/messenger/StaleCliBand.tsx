@@ -7,15 +7,17 @@
 import { Button } from '../../components/ui/Button.js';
 import { t } from '../../i18n/index.js';
 import { transport } from '../../transport/index.js';
-import { engineRestartWhenIdle, useEngineStore } from '../engineStore.js';
+import { engineRestartAllWhenIdle, engineRestartWhenIdle, useEngineStore } from '../engineStore.js';
 import { useCanAct } from '../useCanAct.js';
 
 export function StaleCliBand({ name }: { name: string }) {
   const { state, busy } = useEngineStore();
   const canAct = useCanAct();
   const p = state?.projects.find((x) => x.name === name);
-  if (!p?.cliUpdate) return null;
+  if (!state || !p?.cliUpdate) return null;
   const waiting = p.restartWhenIdle === 'waiting';
+  const stale = state.projects.filter((project) => project.cliUpdate);
+  const restartable = stale.filter((project) => project.restartWhenIdle !== 'waiting' && !busy[project.name]);
   const min = p.cliUpdate.waitMin;
   const text = waiting
     ? t('staleCli.waiting')
@@ -43,6 +45,18 @@ export function StaleCliBand({ name }: { name: string }) {
           }
         >
           {waiting ? t('staleCli.cancel') : t('staleCli.restart')}
+        </Button>
+      )}
+      {canAct && stale.length >= 2 && restartable.length > 0 && (
+        <Button
+          size="sm"
+          variant="accent"
+          className="shrink-0"
+          title={t('staleCli.restartAllTitle', { min: restartable[0].cliUpdate!.waitMin })}
+          data-testid="stale-cli-restart-all"
+          onClick={() => engineRestartAllWhenIdle((m) => transport.send(m), transport.state === 'connected')}
+        >
+          {t('staleCli.restartAll', { count: restartable.length })}
         </Button>
       )}
     </div>

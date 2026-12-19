@@ -4,12 +4,14 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { EngineProject, EngineState } from '../../../../core/src/messages.js';
+import type { EngineAction, EngineProject, EngineState } from '../../../../core/src/messages.js';
 
 let StaleCliBand: typeof import('./StaleCliBand.js').StaleCliBand;
 let EngineNotes: typeof import('../EngineControls.js').EngineNotes;
 let staleSessions: typeof import('../engine.js').staleSessions;
+let StaleCliLine: typeof import('../hud/ControlCenter.js').StaleCliLine;
 let engineHandleMessage: typeof import('../engineStore.js').engineHandleMessage;
+let engineRestartAllWhenIdle: typeof import('../engineStore.js').engineRestartAllWhenIdle;
 let engineResetForTests: typeof import('../engineStore.js').engineResetForTests;
 let agtyHandleMessage: typeof import('../officeStore.js').agtyHandleMessage;
 let agtyResetForTests: typeof import('../officeStore.js').agtyResetForTests;
@@ -24,7 +26,8 @@ beforeAll(async () => {
   ({ StaleCliBand } = await import('./StaleCliBand.js'));
   ({ EngineNotes } = await import('../EngineControls.js'));
   ({ staleSessions } = await import('../engine.js'));
-  ({ engineHandleMessage, engineResetForTests } = await import('../engineStore.js'));
+  ({ StaleCliLine } = await import('../hud/ControlCenter.js'));
+  ({ engineHandleMessage, engineRestartAllWhenIdle, engineResetForTests } = await import('../engineStore.js'));
   ({ agtyHandleMessage, agtyResetForTests } = await import('../officeStore.js'));
   ({ setLanguage } = await import('../../i18n/index.js'));
 });
@@ -51,6 +54,14 @@ beforeEach(() => {
 
 const band = () => renderToStaticMarkup(createElement(StaleCliBand, { name: 'alpha' }));
 const notes = (p: EngineProject) => renderToStaticMarkup(createElement(EngineNotes, { project: p }));
+const staleLine = () =>
+  renderToStaticMarkup(
+    createElement(StaleCliLine, {
+      stale: { count: 3, version: OLD.running },
+      restartable: [project({ cliUpdate: OLD }), project({ name: 'gamma', cliUpdate: OLD })],
+      officeReadOnly: false,
+    }),
+  );
 
 describe('STALE-CLI: shown only for an older running session', () => {
   it('the same or an unknown version: no band, no mark, no usage line', () => {
@@ -66,7 +77,7 @@ describe('STALE-CLI: shown only for an older running session', () => {
     engineHandleMessage(state(p, project({ name: 'beta', cliUpdate: { ...OLD, running: '2.1.300' } }), project({ name: 'gamma' })));
     const html = band();
     expect(html).toContain('Update installed · restart for the new version (2.1.319 → 2.1.322)');
-    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html.match(/<button/g)).toHaveLength(2);
     expect(html).toContain('>Restart<');
     expect(html).toContain('waits up to 45 minutes'); // the button's title: the daemon's limit
     expect(notes(p)).toContain('2.1.319 → 2.1.322');
@@ -88,6 +99,34 @@ describe('STALE-CLI: shown only for an older running session', () => {
     engineHandleMessage(state(project({ cliUpdate: OLD })));
     expect(band()).toContain('2.1.319 → 2.1.322');
     expect(band()).not.toContain('<button');
+  });
+});
+
+describe('STALE-CLI: restart every eligible older session', () => {
+  it('shows both controls and sends wait restarts for the two eligible sessions', () => {
+    engineHandleMessage(
+      state(
+        project({ cliUpdate: OLD }),
+        project({ name: 'beta', cliUpdate: OLD, restartWhenIdle: 'waiting' }),
+        project({ name: 'gamma', cliUpdate: OLD }),
+      ),
+    );
+
+    expect(band()).toContain('data-testid="stale-cli-restart-all"');
+    expect(band()).toContain('Restart all (2)');
+    expect(staleLine()).toContain('data-testid="cc-stale-restart-all"');
+
+    const sent: EngineAction[] = [];
+    engineRestartAllWhenIdle((message) => sent.push(message), true);
+    expect(sent.map(({ action, name, whenIdle }) => ({ action, name, whenIdle }))).toEqual([
+      { action: 'restart', name: 'alpha', whenIdle: 'wait' },
+      { action: 'restart', name: 'gamma', whenIdle: 'wait' },
+    ]);
+  });
+
+  it('does not show a restart-all control for one stale session', () => {
+    engineHandleMessage(state(project({ cliUpdate: OLD })));
+    expect(band()).not.toContain('stale-cli-restart-all');
   });
 });
 

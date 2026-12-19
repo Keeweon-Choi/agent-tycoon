@@ -10,6 +10,7 @@ import {
   type PasskeyVerifyOptions,
   passkeyVerifyOptions,
   type StepUpOutcome,
+  stepUpText,
   verifyPasskey,
 } from '../auth/authApi.js';
 import { deviceKeySettled, idbStore, type KeyStore, loadDevice, proveDevice } from '../auth/deviceKey.js';
@@ -159,13 +160,27 @@ export function ensureShellProof(force: boolean): Promise<boolean> {
   if (!force && Date.now() - lastProofAt < PROOF_REUSE_MS) return Promise.resolve(true);
   // Every pane reconnecting at once shares one proof (one nonce, not one per pane).
   proofInflight ??= authFetch<Me>('/api/auth/me')
-    .then(async (me) => (await deviceStepUp(me)) === 'ok')
+    .then(async (me) => (lastRefusal = await deviceStepUp(me)) === 'ok')
     .finally(() => {
       proofInflight = null;
     });
   return proofInflight;
 }
 let proofInflight: Promise<boolean> | null = null;
+/** How ensureShellProof's last device-key step-up went: why the pane it refused could not prove. */
+let lastRefusal: StepUpOutcome = 'failed';
+
+/**
+ * When the device key could not prove this device: what the terminal says, or '' where a Face ID
+ * tap can (a passkey here). Without one (always on the internet listener, where passkeys are off)
+ * the tap could only fail with passkey_not_here, so the key's own reason is said instead; a lost
+ * key's sentence brings its way out (Relogin: sign out, log in again with a 기기 추가 code). 12-19:
+ * a Home-Screen app on the direct address carried the browser's cookie but not its key.
+ */
+export function proofBlocked(passkeyHere: boolean | undefined, why: StepUpOutcome = lastRefusal): string {
+  if (passkeyHere) return '';
+  return why === 'lostKey' || why === 'rate' || why === 'required' ? stepUpText(why) : t('terminal.noProof');
+}
 
 /**
  * S5.1: an agent's terminal socket (TerminalPane `prepare`). The server asks a step-up only of a

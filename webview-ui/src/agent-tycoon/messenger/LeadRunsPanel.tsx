@@ -6,9 +6,11 @@
  * midnight); a row turns the panel into that run's conversation (RunConversation), ‹ 맡긴 일 back.
  * Nothing is read for the list.
  * T-248: a Lead's Workers are in it too, as a first group of the people's own rows (ContactRow), so they are told
- * apart from the runs, which are pieces of work.
+ * apart from the runs, which are pieces of work. T-376: on a desktop showing one conversation a Worker's row (and
+ * any other way to its conversation, messengerStore panelHost) turns the panel into that Worker's own conversation,
+ * as a run's; a phone and split panes open it in its own page or pane.
  */
-import { useContext } from 'react';
+import { type ReactNode, useContext } from 'react';
 
 import type { MessengerContact } from '../../../../core/src/messages.js';
 import { Button } from '../../components/ui/Button.js';
@@ -107,7 +109,8 @@ export function LeadRunsButton({ lead }: { lead: string }) {
   );
 }
 
-export function LeadRunsPanel({ lead, phone }: { lead: string; phone: boolean }) {
+/** `worker`: draws the conversation of a Worker chosen in it (T-376: on a desktop it opens here, not in a tab). */
+export function LeadRunsPanel({ lead, phone, worker }: { lead: string; phone: boolean; worker: (agentId: number) => ReactNode }) {
   const chosen = useMessenger().runPanel[lead];
   const now = useNow();
   const runs = useLeadRuns(lead, now);
@@ -151,11 +154,11 @@ export function LeadRunsPanel({ lead, phone }: { lead: string; phone: boolean })
         role="complementary"
         aria-label={t('msgRun.panelTitle')}
         data-testid="lead-runs-panel"
-        className={`runs-panel flex flex-col min-h-0 ${phone ? `runs-sheet absolute inset-x-0 bottom-0 z-30 ${chosen ? 'top-56' : 'max-h-[88%]'}` : 'runs-side w-384 shrink-0'}`}
+        className={`runs-panel flex flex-col min-h-0 ${phone ? `runs-sheet absolute inset-x-0 bottom-0 z-30 ${chosen !== null ? 'top-56' : 'max-h-[88%]'}` : 'runs-side w-384 shrink-0'}`}
       >
         {phone && <span className="sideq-handle shrink-0 self-center mt-8 mb-2" aria-hidden="true" />}
         <header className="runs-head shrink-0 h-46 flex items-center gap-8 pl-16 pr-10">
-          {chosen ? (
+          {chosen !== null ? (
             <button
               type="button"
               className="runs-back inline-flex items-center gap-4 text-sm pointer-coarse:min-h-44"
@@ -174,7 +177,11 @@ export function LeadRunsPanel({ lead, phone }: { lead: string; phone: boolean })
             <Icon name="x" size={15} pixel="×" />
           </Button>
         </header>
-        {chosen ? (
+        {typeof chosen === 'number' ? (
+          <div className="flex-1 min-h-0 flex flex-col" data-testid="runs-worker-conversation">
+            {worker(chosen)}
+          </div>
+        ) : chosen !== null ? (
           <RunConversation key={chosen} execution={chosen} />
         ) : (
           <div className="min-h-0 overflow-y-auto px-8 pt-8 pb-12 flex flex-col gap-2" data-testid="runs-list">

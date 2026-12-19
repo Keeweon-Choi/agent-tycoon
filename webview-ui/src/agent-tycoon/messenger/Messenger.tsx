@@ -22,6 +22,7 @@ import {
   closeRoomTab,
   conversationSections,
   focusMessengerPane,
+  panelWorkers,
   roomKey,
   setMessengerLayout,
   setMessengerWide,
@@ -65,7 +66,8 @@ export function Messenger(props: MessengerProps) {
 function MessengerBody({ mobile, visualViewportHeight, statusFor, getAppearance }: MessengerProps) {
   const m = useMessenger();
   const pageStyle = usePageStyle('messenger');
-  const subs = m.open.map((id) => <Subscription key={id} agentId={id} />);
+  // T-376: a Worker shown in a 맡긴 일 panel holds its chatView as a tab does.
+  const subs = [...new Set([...m.open, ...panelWorkers(m)])].map((id) => <Subscription key={id} agentId={id} />);
   const room = m.rooms.find((item) => item.id === m.activeRoom);
   const wideRef = useSplitWide();
   // T-170: a room whose tab closed, or every room once the messenger goes, opens at its newest end again.

@@ -99,11 +99,15 @@ export function Conversation({
   agentId,
   visualViewportHeight,
   statusFor,
+  getAppearance,
   onClose,
   pane,
+  inPanel,
 }: {
   agentId: number;
   onClose?: () => void;
+  /** T-376: a Worker's conversation inside its Lead's 맡긴 일 panel: no panel or panel button of its own. */
+  inPanel?: boolean;
   /** DEVROOM-PANE-CHAT: inside a 개발실 pane, whose head names the agent: no head here, and the
    *  permission card's 터미널에서 보기 switches that pane (null: it has no terminal). */
   pane?: { onTerminal: (() => void) | null };
@@ -244,7 +248,7 @@ export function Conversation({
   // T-240: a Lead's own conversation (not inside a 개발실 pane) has the 맡긴 일 button and panel. T-248: so has a
   // Worker's whose Lead has a conversation here, for its Lead's name (the panel stays open from one to the next).
   const lead =
-    !pane && contact ? (contact.project ? (m.contacts.some((c) => !c.project && c.name === contact.project) ? contact.project : null) : contact.name) : null;
+    !pane && !inPanel && contact ? (contact.project ? (m.contacts.some((c) => !c.project && c.name === contact.project) ? contact.project : null) : contact.name) : null;
   // Split view (MSG-SPLIT): the project's panel is drawn by one of its conversations on screen, not by each.
   const shownKeys = panesShown(m.split, m.splitWide) > 1 ? m.split.panes.slice(0, m.split.layout) : [name];
   const activeName = m.contacts.find((c) => c.agentId === m.active)?.name ?? null;
@@ -555,6 +559,10 @@ export function Conversation({
     />
   );
 
+  // T-376: a Worker the panel shows: its whole conversation, with its own draft, files and search, as a pane's.
+  const workerInPanel = (id: number) => (
+    <Conversation key={id} agentId={id} inPanel visualViewportHeight={visualViewportHeight} statusFor={statusFor} getAppearance={getAppearance} />
+  );
   return (
     <AttachmentGallery files={viewerFiles} ticketFor={viewerTicketFor}>
       {/* T-240: a Lead's 맡긴 일 panel stands right of its whole conversation (over it where the pane is narrow). */}
@@ -1376,7 +1384,7 @@ export function Conversation({
         {sideShown && sideAvailable && (
           <SideQuestion agentId={agentId} name={shown} phone={phone} working={typing} canForward={canSend && !store.officeReadOnly} />
         )}
-        {phone && drawn && <LeadRunsPanel lead={lead} phone />}
+        {phone && drawn && <LeadRunsPanel lead={lead} phone worker={workerInPanel} />}
         </div>
         <Modal isOpen={askDelete} onClose={() => setAskDelete(false)} title={shown} zIndex={62}>
           <div className="px-10 pb-8" role="alertdialog" aria-label={t('projectData.deleteConversationQuestion')}>
@@ -1412,7 +1420,7 @@ export function Conversation({
           />
         )}
       </section>
-      {!phone && drawn && <LeadRunsPanel lead={lead} phone={false} />}
+      {!phone && drawn && <LeadRunsPanel lead={lead} phone={false} worker={workerInPanel} />}
       </div>
     </AttachmentGallery>
   );

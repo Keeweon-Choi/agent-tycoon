@@ -5,10 +5,13 @@ import { agtyHandleMessage } from '../officeStore.js';
 import {
   closeMessengerPane,
   focusMessengerPane,
+  MAX_OPEN,
   messengerGetSnapshot as snap,
   messengerResetForTests,
   messengerShowing,
   openMessenger,
+  openRunPanel,
+  panelWorkers,
   setMessengerLayout,
   setMessengerWide,
   showMessengerList,
@@ -180,5 +183,75 @@ describe('panes in the messenger store', () => {
     stored.set('agty.messenger.panes', '{oops');
     messengerResetForTests();
     expect(snap().split).toEqual(emptyPanes());
+  });
+});
+
+describe("T-376: a Worker opens in its Lead's handed-work panel on a desktop showing one conversation", () => {
+  const worker = (name: string, agentId: number, project: string, replies: number[]): MessengerContact => ({
+    ...contact(name, agentId, replies),
+    project,
+  });
+  const team = (workerReplies = [1]) => contacts([contact('alpha', 1, [1]), worker('alpha-w', 2, 'alpha', workerReplies), worker('solo-w', 3, 'gone', [1])]);
+
+  it('the Lead comes up with the Worker in its panel, the jump and the terminal hint for the Worker, its replies read', () => {
+    team();
+    team([1, 2, 3]);
+    expect(unreadCount(snap().contacts[1].replies, snap().read['alpha-w'])).toBe(2);
+    openMessenger(2, { terminal: true, at: T0 + 2_000, id: rid(2) });
+    expect(snap()).toMatchObject({ active: 1, open: [1], runPanel: { alpha: 2 }, terminalHint: 2, pendingJump: { agentId: 2, id: rid(2) } });
+    expect(panelWorkers(snap())).toEqual([2]);
+    expect(unreadCount(snap().contacts[1].replies, snap().read['alpha-w'])).toBe(0);
+    expect(messengerShowing(2)).toBe(true);
+    openRunPanel('alpha'); // ‹ 맡긴 일: back to the list, the Worker no longer shown
+    expect(panelWorkers(snap())).toEqual([]);
+    expect(messengerShowing(2)).toBe(false);
+  });
+
+  it('a Worker with no Lead here, or already a tab, opens as a tab', () => {
+    team();
+    openMessenger(3);
+    expect(snap()).toMatchObject({ active: 3, open: [3], runPanel: {} });
+    contacts([contact('alpha', 1, [1])]);
+    openMessenger(2); // not listed as a Worker yet: a tab
+    team();
+    openMessenger(2);
+    expect(snap()).toMatchObject({ active: 2, open: [3, 2], runPanel: {} });
+  });
+
+  it('the phone opens the Worker as its own page', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    try {
+      team();
+      openMessenger(2);
+      expect(snap()).toMatchObject({ active: 2, open: [2], runPanel: {} });
+    } finally {
+      vi.stubGlobal('matchMedia', undefined);
+    }
+  });
+
+  it('split in two, the Worker goes into the focused pane', () => {
+    team();
+    setMessengerWide(true);
+    setMessengerLayout(2);
+    openMessenger(1);
+    focusMessengerPane(1);
+    openMessenger(2);
+    expect(snap()).toMatchObject({ active: 2, open: [1, 2], runPanel: {} });
+    expect(snap().split.panes.slice(0, 2)).toEqual(['alpha', 'alpha-w']);
+  });
+
+  it(`tabs and the Worker in a panel hold at most ${MAX_OPEN} chatViews: the oldest tab not kept closes, never the Lead's`, () => {
+    const others = Array.from({ length: MAX_OPEN }, (_, i) => contact(`lead${i}`, 10 + i, [1]));
+    contacts([contact('alpha', 1, [1]), worker('alpha-w', 2, 'alpha', [1]), ...others]);
+    openMessenger(1);
+    for (const c of others.slice(0, MAX_OPEN - 1)) openMessenger(c.agentId);
+    expect(snap().open).toHaveLength(MAX_OPEN);
+    expect(snap().open[0]).toBe(1); // alpha is the oldest tab
+    openMessenger(2);
+    const { open } = snap();
+    expect(open).toHaveLength(MAX_OPEN - 1);
+    expect(open).toContain(1); // the tab the panel stands beside stays
+    expect(open).not.toContain(10); // the oldest other one went
+    expect(open.length + panelWorkers(snap()).length).toBe(MAX_OPEN);
   });
 });

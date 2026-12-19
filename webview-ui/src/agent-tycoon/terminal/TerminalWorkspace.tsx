@@ -24,7 +24,7 @@ import { t } from '../../i18n/index.js';
 import { readClipboardText } from '../../terminal/clipboard.js';
 import type { TerminalConnectionStatus } from '../../terminal/terminalClient.js';
 import { transport } from '../../transport/index.js';
-import { authFetch, type Me, passkeyError, stepUpText } from '../auth/authApi.js';
+import { authFetch, type Me, passkeyError } from '../auth/authApi.js';
 import { Relogin } from '../auth/Relogin.js';
 import { useEngineStore } from '../engineStore.js';
 import { FolderPicker } from '../FolderPicker.js';
@@ -39,6 +39,7 @@ import {
   openShell,
   passkeyStepUp,
   primePasskeyStepUp,
+  proofBlocked,
   type ShellList,
   shellSocketPath,
 } from '../shell/shellApi.js';
@@ -216,11 +217,9 @@ export function TerminalWorkspace({
       if (!me) throw new Error(t('terminal.loadingLogin'));
       const why = await deviceStepUp(me);
       if (why === 'ok') return then();
-      // A lost key or a busy limit says so; anything else, that nothing here can prove it.
-      if (!me.passkeyHere)
-        throw new Error(
-          why === 'lostKey' || why === 'rate' ? stepUpText(why) : t('terminal.noProof'),
-        );
+      // No passkey here: the key's own reason (a lost key with its way out), never a Face ID button.
+      const blocked = proofBlocked(me.passkeyHere, why);
+      if (blocked) throw new Error(blocked);
       setPending({ then });
     });
 
@@ -228,7 +227,9 @@ export function TerminalWorkspace({
   const proofShown = [...placed.keys()].some(
     (key) => refusal[key] === 'proof' && status[key] === 'closed',
   );
-  const asksFace = !!pending || proofShown;
+  // The refused pane's way out: a Face ID tap only where a passkey can work, else why not.
+  const proofBlock = proofShown ? proofBlocked(me?.passkeyHere) : '';
+  const asksFace = !!pending || (proofShown && !proofBlock);
   useEffect(() => (asksFace ? primePasskeyStepUp() : undefined), [asksFace]);
 
   const own = list?.shells.filter((s) => s.deviceId === list.device) ?? [];
@@ -512,7 +513,7 @@ export function TerminalWorkspace({
           {note}
         </p>
       )}
-      <Relogin note={note} />
+      <Relogin note={proofShown ? '' : note} />
       <div className="relative flex-1 min-h-0 border border-border" data-testid="terminal-area">
         {ws.tabs.map((tab) => {
           const at = placed.get(tab.key);
@@ -588,19 +589,28 @@ export function TerminalWorkspace({
                   ) : why === 'proof' ? (
                     <>
                       <span>{t('terminal.verifyReconnect')}</span>
-                      <Button
-                        size="sm"
-                        variant="accent"
-                        disabled={busy}
-                        onClick={() =>
-                          void run(async () => {
-                            await passkeyStepUp();
-                            remount(tab.key);
-                          })
-                        }
-                      >
-                        {t('terminal.verifyFace')}
-                      </Button>
+                      {proofBlock ? (
+                        <>
+                          <span className="text-yellow-300" role="status">
+                            {proofBlock}
+                          </span>
+                          <Relogin note={proofBlock} />
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="accent"
+                          disabled={busy}
+                          onClick={() =>
+                            void run(async () => {
+                              await passkeyStepUp();
+                              remount(tab.key);
+                            })
+                          }
+                        >
+                          {t('terminal.verifyFace')}
+                        </Button>
+                      )}
                       {note && (
                         <span className="text-yellow-300" role="status">
                           {note}
